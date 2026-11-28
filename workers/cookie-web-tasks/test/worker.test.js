@@ -154,6 +154,20 @@ describe('routing — /tasks/refresh', () => {
     expect(await response.json()).toEqual({ ok: true });
   });
 
+  test('POST /tasks/refresh?scheduled=1 asks the enricher for a scheduled run', async () => {
+    mockQuery
+      .mockResolvedValueOnce([{ email: 'owner@example.com' }])
+      .mockResolvedValueOnce([{ allowed: true }]);
+    const response = await worker.fetch(
+      request('/tasks/refresh?scheduled=1', { method: 'POST' }),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(200);
+    const [url] = /** @type {any[]} */ (env.ENRICHER.fetch.mock.calls.at(-1));
+    expect(String(url)).toBe('https://data-enricher/run?phase=today&scheduled=1');
+  });
+
   test('GET on /tasks/refresh returns 405', async () => {
     const response = await worker.fetch(request('/tasks/refresh'), env, ctx);
     expect(response.status).toBe(405);
@@ -248,73 +262,25 @@ describe('routing — /tasks/todoist', () => {
   });
 });
 
-describe('scheduled — Todoist sync', () => {
-  const KEY = btoa(String.fromCharCode(...Array.from({ length: 32 }, (_, i) => i + 1)));
+describe('scheduled', () => {
   const controller = /** @type {any} */ ({ scheduledTime: Date.parse('2026-12-01T09:00:00Z') });
 
-  test('still runs storage cleanup when Todoist has no encryption key', async () => {
+  test('runs storage cleanup and nothing else: the Todoist sync is not scheduled here', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
     await worker.scheduled(controller, env, ctx);
-    expect(mockQuery).not.toHaveBeenCalled();
+
     expect(runObjectCleanup).toHaveBeenCalledTimes(1);
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  test('reports a cleanup failure independently of Todoist', async () => {
+  test('reports a cleanup failure', async () => {
     const failure = new Error('cleanup unavailable');
     runObjectCleanup.mockRejectedValueOnce(failure);
     await worker.scheduled(controller, env, ctx);
     expect(captureHandledException).toHaveBeenCalledWith('scheduled', failure, env);
-  });
-
-  test('runs cleanup even when the Todoist connection query fails', async () => {
-    mockQuery.mockRejectedValueOnce(new Error('Todoist query unavailable'));
-    await worker.scheduled(controller, { ...env, TODOIST_TOKEN_ENCRYPTION_KEY: KEY }, ctx);
-    expect(runObjectCleanup).toHaveBeenCalledTimes(1);
-    expect(captureHandledException).toHaveBeenCalled();
-  });
-
-  test('syncs each enabled connection inside its local window and skips the rest', async () => {
-    const { encryptToken } = await import('../../../shared/token-crypto.js');
-    const encrypted = await encryptToken('todoist-token', KEY);
-    const row = (/** @type {string} */ userId, /** @type {string} */ timeZone) => ({
-      userId,
-      apiTokenEncrypted: encrypted,
-      tokenHint: 'oken',
-      email: null,
-      timeZone,
-      enabled: true,
-      lastSyncedAt: null,
-      lastSyncStatus: null,
-      lastSyncError: null,
-      lastSyncSummary: null,
-    });
-    // 09:00 UTC is 09:00 in London (in the window) and 01:00 in Los Angeles.
-    mockQuery.mockResolvedValueOnce([
-      row('u-london', 'Europe/London'),
-      row('u-la', 'America/Los_Angeles'),
-    ]);
-    const fetchMock = vi.fn(
-      async (/** @type {any} */ url) =>
-        new Response(
-          JSON.stringify(
-            String(url).includes('by_completion_date')
-              ? { items: [], next_cursor: null }
-              : { results: [], next_cursor: null },
-          ),
-          { headers: { 'Content-Type': 'application/json' } },
-        ),
-    );
-    vi.stubGlobal('fetch', fetchMock);
-
-    await worker.scheduled(controller, { ...env, TODOIST_TOKEN_ENCRYPTION_KEY: KEY }, ctx);
-
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    const [, firstInit] = /** @type {any[]} */ (fetchMock.mock.calls[0]);
-    expect(firstInit.headers.Authorization).toBe('Bearer todoist-token');
-    const texts = mockQuery.mock.calls.map((call) => call[0].join('?'));
-    expect(texts[0]).toContain('FROM todoist_connections');
-    expect(texts.at(-1)).toContain('UPDATE todoist_connections');
-    expect(mockQuery.mock.calls.at(-1)?.slice(1)).toContain('u-london');
-    expect(sqlEnd).toHaveBeenCalled();
   });
 });
 

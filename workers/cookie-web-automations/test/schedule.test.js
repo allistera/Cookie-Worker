@@ -102,6 +102,23 @@ describe('nextRunAt', () => {
     );
   });
 
+  test('takes the first of two for a zone on either side of UTC', () => {
+    // London repeats 01:00 to 02:00 on 25 October 2026: 01:30 comes at 00:30
+    // UTC, an hour before the instant a naive reading gives.
+    expect(
+      nextRunAt(trigger({ time: '01:30', days: ['sun'] }), new Date('2026-10-24T12:00:00Z')),
+    ).toEqual(new Date('2026-10-25T00:30:00Z'));
+    // Auckland repeats 02:00 to 03:00 on 5 April 2026 and skips it on 27
+    // September 2026.
+    const auckland = trigger({ time: '02:30', days: EVERY_DAY, timeZone: 'Pacific/Auckland' });
+    expect(nextRunAt(auckland, new Date('2026-04-04T00:00:00Z'))).toEqual(
+      new Date('2026-04-04T13:30:00Z'),
+    );
+    expect(nextRunAt(auckland, new Date('2026-09-26T00:00:00Z'))).toEqual(
+      new Date('2026-09-26T14:00:00Z'),
+    );
+  });
+
   test('runs once, at the first of the two, when its time happens twice', () => {
     // New York repeats 01:00 to 02:00 on Sunday 1 November 2026: 01:30 comes
     // at 05:30 UTC and again at 06:30 UTC.
@@ -136,6 +153,104 @@ describe('nextRunAt', () => {
     expect(
       nextRunAt(trigger({ time: '09:00', days: ['sat'] }), new Date('2026-11-28T15:00:00Z')),
     ).toEqual(new Date('2026-12-05T09:00:00Z'));
+  });
+});
+
+describe('an interval trigger', () => {
+  /** @param {Record<string, unknown>} [overrides] */
+  const interval = (overrides = {}) =>
+    normalizeTrigger({
+      type: 'interval',
+      intervalHours: 1,
+      startHour: 9,
+      endHour: 19,
+      days: EVERY_DAY,
+      timeZone: 'Europe/London',
+      ...overrides,
+    });
+  /** @param {ReturnType<typeof interval>} from @param {string} after @param {number} count */
+  const runs = (from, after, count) => {
+    const times = [];
+    let instant = new Date(after);
+    for (let index = 0; index < count; index += 1) {
+      instant = nextRunAt(from, instant);
+      times.push(instant.toISOString());
+    }
+    return times;
+  };
+
+  test('keeps a complete one and drops what does not belong to it', () => {
+    expect(interval({ days: ['fri', 'mon'], time: '07:30' })).toEqual({
+      type: 'interval',
+      intervalHours: 1,
+      startHour: 9,
+      endHour: 19,
+      days: ['mon', 'fri'],
+      timeZone: 'Europe/London',
+    });
+  });
+
+  test.each([
+    ['an interval that is not offered', { intervalHours: 5 }],
+    ['a start after the end', { startHour: 20, endHour: 7 }],
+    ['an hour past 23', { endHour: 24 }],
+    ['an hour that is not a whole number', { startHour: 9.5 }],
+    ['no days', { days: [] }],
+    ['an unknown zone', { timeZone: 'Mars/Olympus' }],
+  ])('refuses %s', (_label, overrides) => {
+    expect(() => interval(overrides)).toThrow(TriggerError);
+  });
+
+  test('runs on the hour from the start hour to the end hour, both included', () => {
+    // The hours the AI Today refresh has always kept: 09:00 to 19:00.
+    expect(runs(interval(), '2026-12-07T08:59:00Z', 3)).toEqual([
+      '2026-12-07T09:00:00.000Z',
+      '2026-12-07T10:00:00.000Z',
+      '2026-12-07T11:00:00.000Z',
+    ]);
+    expect(runs(interval(), '2026-12-07T18:30:00Z', 2)).toEqual([
+      '2026-12-07T19:00:00.000Z',
+      '2026-12-08T09:00:00.000Z',
+    ]);
+  });
+
+  test('counts the interval from the start hour, on the chosen days only', () => {
+    // Every 3 hours from 08:00 to 18:00 on Mondays: 08:00, 11:00, 14:00, 17:00.
+    const mondays = interval({ intervalHours: 3, startHour: 8, endHour: 18, days: ['mon'] });
+    expect(runs(mondays, '2026-01-05T00:00:00Z', 5)).toEqual([
+      '2026-01-05T08:00:00.000Z',
+      '2026-01-05T11:00:00.000Z',
+      '2026-01-05T14:00:00.000Z',
+      '2026-01-05T17:00:00.000Z',
+      '2026-01-12T08:00:00.000Z',
+    ]);
+  });
+
+  test('keeps its hours in the trigger’s zone across the year', () => {
+    // The Todoist sync's window, 07:00 to 20:00: 06:00 UTC in British summer.
+    const sync = interval({ startHour: 7, endHour: 20 });
+    expect(runs(sync, '2026-07-01T00:00:00Z', 1)).toEqual(['2026-07-01T06:00:00.000Z']);
+    expect(runs(sync, '2026-12-01T00:00:00Z', 1)).toEqual(['2026-12-01T07:00:00.000Z']);
+    const tokyo = interval({ startHour: 7, endHour: 20, timeZone: 'Asia/Tokyo' });
+    expect(runs(tokyo, '2026-12-01T00:00:00Z', 1)).toEqual(['2026-12-01T01:00:00.000Z']);
+  });
+
+  test('runs a repeated hour once and a skipped hour not at all', () => {
+    const allNight = interval({ startHour: 0, endHour: 3, days: ['sun'] });
+    // Clocks go back on 25 October 2026: 01:00 happens at 00:00 and 01:00 UTC.
+    expect(runs(allNight, '2026-10-24T22:30:00Z', 4)).toEqual([
+      '2026-10-24T23:00:00.000Z', // 00:00
+      '2026-10-25T00:00:00.000Z', // 01:00, the first time
+      '2026-10-25T02:00:00.000Z', // 02:00
+      '2026-10-25T03:00:00.000Z', // 03:00
+    ]);
+    // Clocks go forward on 29 March 2026: 01:00 is skipped, and falls on the
+    // same instant as 02:00.
+    expect(runs(allNight, '2026-03-28T23:30:00Z', 3)).toEqual([
+      '2026-03-29T00:00:00.000Z', // 00:00
+      '2026-03-29T01:00:00.000Z', // 02:00, which 01:00 jumps to
+      '2026-03-29T02:00:00.000Z', // 03:00
+    ]);
   });
 });
 

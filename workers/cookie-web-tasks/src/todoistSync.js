@@ -58,10 +58,7 @@ import { parseTaskRecurrence } from './taskRecurrence.js';
 import { TodoistApiError, TodoistAuthError, fetchSnapshot } from './todoistApi.js';
 import { pushPendingCompletions } from './todoistPush.js';
 
-export const DEFAULT_TIME_ZONE = 'Europe/London';
-// The hourly cron runs the sync at these local hours, inclusive.
-const SYNC_START_HOUR = 7;
-const SYNC_END_HOUR = 20;
+const DEFAULT_TIME_ZONE = 'Europe/London';
 export const SECTION_PREFIX = 'section:';
 // How far back the first run (or one after a long gap) looks for completions
 // of tasks it still holds open.
@@ -1020,25 +1017,4 @@ export async function syncConnection(sql, env, connection, deps = {}) {
     );
     throw error;
   }
-}
-
-// ---------------------------------------------------------------------------
-// Schedule
-
-/**
- * Whether an hourly tick falls inside the sync window — 07:00 to 20:00
- * inclusive — in the given zone. The window is judged where the person is,
- * so it follows their daylight-saving changes; the cron itself runs on UTC.
- *
- * @param {Date} instant
- * @param {string | null | undefined} timeZone
- */
-export function isSyncHour(instant, timeZone) {
-  const zone = isTaskTimeZone(timeZone) ? String(timeZone) : DEFAULT_TIME_ZONE;
-  const hour = Number(
-    new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', hourCycle: 'h23' })
-      .formatToParts(instant)
-      .find(({ type }) => type === 'hour')?.value,
-  );
-  return Number.isInteger(hour) && hour >= SYNC_START_HOUR && hour <= SYNC_END_HOUR;
 }

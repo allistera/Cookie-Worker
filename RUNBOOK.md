@@ -57,10 +57,14 @@ upload or embedder change is required; preserve unrelated index settings.
 
 ## AI enrichment and recovery
 
-`data-enricher` now runs inbox triage only. Its hourly cron is gated by the
-owner's saved Europe/London schedule. Authenticated `POST /run` and the existing
-`?phase=today` / `?phase=digest` aliases rebuild triage immediately. Check
-`triage_built`, `scheduled_run_skipped`, and `phase_failed` when diagnosing runs.
+`data-enricher` now runs inbox triage only. It has no cron: the
+owner's saved Europe/London schedule is the AI Today automation in
+`cookie-web-automations`, whose runs reach it through `cookie-web-tasks` as
+`POST /run?phase=today&scheduled=1`. Authenticated `POST /run` and the existing
+`?phase=today` / `?phase=digest` aliases rebuild triage immediately. When
+diagnosing runs, read the automation's entries under Automations, Recent
+activity (or `automation_runs`) for whether a run started, and `triage_built`
+and `phase_failed` in this Worker's logs for what it did.
 No news fetching/ranking or per-email task extraction runs; existing stored
 news and extracted tasks remain readable. News-source credentials are unused.
 

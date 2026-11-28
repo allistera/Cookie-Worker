@@ -18,8 +18,11 @@
     "issues": { "enabled": true },
   },
   "triggers": {
-    // Cron Triggers run on UTC.
-    "crons": ["0 * * * *"],
+    // No cron of its own: the schedule is the AI Today automation in
+    // cookie-web-automations, which calls /run through cookie-web-tasks.
+    // The empty list is deliberate. It removes the hourly trigger this
+    // Worker used to have; leaving the key out would keep it.
+    "crons": [],
   },
   "hyperdrive": [
     {

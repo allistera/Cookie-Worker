@@ -107,7 +107,12 @@ describe('routing', () => {
   });
 
   test('lists the caller’s automations with CORS headers', async () => {
-    mockQuery.mockResolvedValueOnce([{ id: ID }]);
+    // The system automations are brought in step first: the Todoist
+    // connections and the existing system rows, none of either here.
+    mockQuery
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: ID }]);
 
     const response = await send(request('/automations'));
 
@@ -234,6 +239,11 @@ describe('scheduled', () => {
 
   test('runs what is due at the tick’s own time and closes its connection', async () => {
     mockQuery
+      // Settle unfinished runs, drop old ones, then the system automations'
+      // two reads.
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
         {

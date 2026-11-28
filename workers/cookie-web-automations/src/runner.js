@@ -10,6 +10,7 @@
 
 import { HANDLERS, RunError } from './handlers.js';
 import { nextRunAt, normalizeTrigger } from './schedule.js';
+import { syncSystemAutomations } from './systemAutomations.js';
 
 // How many automations one tick runs, oldest due first; the rest wait for
 // the next tick.
@@ -17,7 +18,7 @@ const MAX_RUNS_PER_TICK = 10;
 const MAX_SUMMARY_LENGTH = 500;
 
 /**
- * @typedef {{TASKS: import('./handlers.js').InternalService}} RunnerEnv
+ * @typedef {{TASKS: import('./handlers.js').InternalService, OWNER_EMAIL?: string}} RunnerEnv
  * @typedef {{
  *   id: string, userId: string, email: string, handler: string, trigger: unknown,
  * }} RunnableAutomation
@@ -123,8 +124,9 @@ async function claimNext(sql, now, report) {
 }
 
 /**
- * The cron tick: settles runs that never finished, then claims and runs the
- * automations that have come due, one at a time.
+ * The cron tick: settles runs that never finished, drops runs older than 30
+ * days, brings the system automations in step with their settings, then
+ * claims and runs the automations that have come due, one at a time.
  *
  * Each automation is claimed only when its turn comes, so whatever stops the
  * tick early (a failed claim, the invocation ending) leaves the rest due for
@@ -144,6 +146,16 @@ export async function runDueAutomations(sql, env, now, report) {
     SET status = 'failed', summary = 'The run did not finish.', finished_at = now()
     WHERE status = 'running' AND started_at < now() - interval '15 minutes'
   `;
+  // An hourly job writes some twenty runs a day; the list shows a handful.
+  await sql`DELETE FROM automation_runs WHERE started_at < now() - interval '30 days'`;
+  // The jobs Cookie schedules itself, brought in step with their settings
+  // before anything is claimed. A failure here must not hold up the
+  // automations that are already due.
+  try {
+    await syncSystemAutomations(sql, env, now);
+  } catch (error) {
+    report('system_automations', error);
+  }
   let claimed = 0;
   while (claimed < MAX_RUNS_PER_TICK) {
     const next = await claimNext(sql, now, report);

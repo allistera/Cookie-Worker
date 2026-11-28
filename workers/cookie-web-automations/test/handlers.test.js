@@ -120,3 +120,126 @@ describe('reschedule_overdue', () => {
     expect(tasks.calls).toHaveLength(MAX_MOVES_PER_RUN);
   });
 });
+
+describe('todoist_sync', () => {
+  /** @param {any} tasks */
+  const sync = (tasks) =>
+    HANDLERS.todoist_sync.run({
+      sql: createMockSql(),
+      tasks,
+      identity,
+      timeZone: 'Europe/London',
+      now: NOW,
+    });
+
+  test('runs the same sync as Settings does, as the owner, and says what it brought', async () => {
+    const tasks = createTasksService(() => ({
+      status: 200,
+      body: { todoist: { lastSyncSummary: { tasks: 12, projects: 3, pushed: 0 } } },
+    }));
+
+    await expect(sync(tasks)).resolves.toBe('Synced 12 tasks and 3 projects from Todoist.');
+
+    expect(tasks.calls).toEqual([
+      { identity, call: { method: 'POST', path: '/tasks/todoist/sync' } },
+    ]);
+  });
+
+  test('mentions the completions it sent to Todoist', async () => {
+    const tasks = createTasksService(() => ({
+      status: 200,
+      body: { todoist: { lastSyncSummary: { tasks: 1, projects: 1, pushed: 2 } } },
+    }));
+
+    await expect(sync(tasks)).resolves.toBe(
+      'Synced 1 task and 1 project from Todoist. Sent 2 completions to Todoist.',
+    );
+  });
+
+  test.each([
+    [404, { error: 'Connect Todoist first' }, 'Todoist is not connected.'],
+    [
+      409,
+      { error: 'Todoist rejected the saved token. Enter a new one.' },
+      'Todoist rejected the saved token. Enter a new one.',
+    ],
+    [502, { error: 'Todoist responded 503.' }, 'Todoist responded 503.'],
+    [429, { error: 'Too many syncs. Try again shortly.' }, 'Too many syncs. Try again shortly.'],
+    [502, null, 'The Todoist sync failed.'],
+  ])('fails the run in words the person can act on for a %i', async (status, body, message) => {
+    const failure = await sync(createTasksService(() => ({ status, body }))).catch(
+      (error) => error,
+    );
+
+    expect(failure).toBeInstanceOf(RunError);
+    expect(failure.message).toBe(message);
+  });
+
+  test('treats any other answer as a fault to report, not one to explain', async () => {
+    const failure = await sync(createTasksService(() => ({ status: 500 }))).catch((error) => error);
+
+    expect(failure).not.toBeInstanceOf(RunError);
+    expect(failure.message).toBe('Todoist sync responded 500');
+  });
+});
+
+describe('ai_today', () => {
+  /** @param {any} tasks */
+  const refresh = (tasks) =>
+    HANDLERS.ai_today.run({
+      sql: createMockSql(),
+      tasks,
+      identity,
+      timeZone: 'Europe/London',
+      now: NOW,
+    });
+
+  test('asks the Tasks Worker for a scheduled rebuild, as the owner', async () => {
+    const tasks = createTasksService(() => ({ status: 200, body: { ok: true } }));
+
+    await expect(refresh(tasks)).resolves.toBe('Rebuilt AI Today.');
+
+    // scheduled=1 keeps a news round-up already built today.
+    expect(tasks.calls).toEqual([
+      { identity, call: { method: 'POST', path: '/tasks/refresh?scheduled=1' } },
+    ]);
+  });
+
+  test.each([
+    [
+      403,
+      { error: 'Refresh is limited to the mailbox owner' },
+      'AI Today is limited to the mailbox owner.',
+    ],
+    [
+      429,
+      { error: 'Too many refreshes. Try again shortly.' },
+      'Too many refreshes. Try again shortly.',
+    ],
+    [
+      501,
+      { error: 'Refresh is not configured for this deployment' },
+      'Refresh is not configured for this deployment',
+    ],
+    [502, { error: 'Failed to refresh' }, 'AI Today could not be rebuilt.'],
+  ])('fails the run in words the person can act on for a %i', async (status, body, message) => {
+    const failure = await refresh(createTasksService(() => ({ status, body }))).catch(
+      (error) => error,
+    );
+
+    expect(failure).toBeInstanceOf(RunError);
+    expect(failure.message).toBe(message);
+  });
+});
+
+describe('the jobs', () => {
+  test('marks the ones Cookie schedules itself', () => {
+    expect(
+      Object.entries(HANDLERS).map(([handler, job]) => [handler, Boolean(job.system)]),
+    ).toEqual([
+      ['reschedule_overdue', false],
+      ['todoist_sync', true],
+      ['ai_today', true],
+    ]);
+  });
+});

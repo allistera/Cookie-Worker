@@ -36,7 +36,6 @@ import {
   getTodoistSettings,
   postTodoistSync,
   putTodoistSettings,
-  runScheduledTodoistSyncs,
 } from './todoistSettings.js';
 import {
   createTaskItem,
@@ -363,7 +362,12 @@ async function route(url, request, sql, userId, env) {
     if (!(await isMailboxOwner(sql, userId, env))) {
       return Response.json({ error: 'Refresh is limited to the mailbox owner' }, { status: 403 });
     }
-    return postRefresh(sql, userId, env.ENRICHER, env.ENRICHER_TRIGGER_TOKEN);
+    // `scheduled=1` is the AI Today automation's run (cookie-web-automations):
+    // the same rebuild, except that a news round-up already built today is
+    // kept, as it was when data-enricher ran on its own cron.
+    return postRefresh(sql, userId, env.ENRICHER, env.ENRICHER_TRIGGER_TOKEN, {
+      scheduled: url.searchParams.get('scheduled') === '1',
+    });
   }
 
   if (sub === 'enrichment-settings') {
@@ -481,25 +485,20 @@ export function createSearchSyncQueue() {
 
 const worker = {
   /**
-   * Hourly cron: the Todoist sync for every enabled connection inside its
-   * local 07:00–20:00 window (todoistSettings.js). Per-connection failures
-   * are recorded on the connection and reported there; anything escaping is
-   * the run itself failing, left for withSentry.
+   * The hourly cron: bounded cleanup of private objects whose rows are gone
+   * (objectCleanup.js). The Todoist sync used to run here too; it is now a
+   * system automation run by cookie-web-automations.
    *
-   * @param {ScheduledController} controller
+   * @param {ScheduledController} _controller
    * @param {import('./sentry.js').TasksEnv} env
    * @param {ExecutionContext} _ctx
    */
-  async scheduled(controller, env, _ctx) {
+  async scheduled(_controller, env, _ctx) {
     tagTrigger('scheduled');
-    const results = await Promise.allSettled([
-      runScheduledTodoistSyncs(env, new Date(controller.scheduledTime)),
-      runObjectCleanup(env, (error) => captureHandledException('object_cleanup', error, env)),
-    ]);
-    for (const result of results) {
-      if (result.status === 'rejected') {
-        captureHandledException('scheduled', result.reason, env);
-      }
+    try {
+      await runObjectCleanup(env, (error) => captureHandledException('object_cleanup', error, env));
+    } catch (error) {
+      captureHandledException('scheduled', error, env);
     }
   },
 
