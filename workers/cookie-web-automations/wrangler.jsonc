@@ -29,6 +29,9 @@
   // near the browser (README, "Worker placement").
   "placement": { "region": "aws:us-east-1" },
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "a276ebeb4ec84d33b050614b6b5020e5" }],
+  // A run can wait on another Worker for minutes (AI Today is rebuilt by
+  // data-enricher, through cookie-web-tasks), which is wall-clock time, not
+  // CPU time.
   // An automation changes Cookie's data through the API Worker that owns it,
   // over that Worker's service-binding-only Internal entrypoint
   // (shared/internal-entrypoint.js), so a run goes through the same
@@ -53,5 +56,9 @@
     // Cookie-Web's production origin, for the CORS allowlist.
     "ALLOWED_ORIGIN": "https://mail.infinitywave.online",
     "SENTRY_ENVIRONMENT": "production",
+    // The one mailbox data-enricher builds AI Today for; it gets the AI
+    // Today automation (src/systemAutomations.js). Must match
+    // cookie-web-tasks' and data-enricher's OWNER_EMAIL.
+    "OWNER_EMAIL": "allisteraall@gmail.com",
   },
 }

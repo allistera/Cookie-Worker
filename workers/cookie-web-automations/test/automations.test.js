@@ -10,6 +10,7 @@ import {
 import { createMockSql, createTasksService } from './helpers.js';
 
 const NOW = new Date('2026-11-28T15:00:00Z');
+const USER = '22222222-2222-4222-8222-222222222222';
 const ID = '11111111-1111-4111-8111-111111111111';
 const TRIGGER = {
   type: 'schedule',
@@ -20,15 +21,52 @@ const TRIGGER = {
 const NEXT_MIDNIGHT = new Date('2026-11-29T00:00:00Z');
 
 describe('listAutomations', () => {
-  test('answers with the caller’s own automations, uncached', async () => {
-    const rows = [{ id: ID, name: 'Reschedule Overdue Tasks to Today' }];
-    const sql = createMockSql([rows]);
+  test('answers with the caller’s own automations, uncached, system ones last', async () => {
+    const rows = [{ id: ID, name: 'Reschedule Overdue Tasks to Today', system: false }];
+    // The Todoist connections, the existing system rows, then the list.
+    const sql = createMockSql([[], [], rows]);
 
-    const response = await listAutomations(sql, 'user-1');
+    const response = await listAutomations(sql, USER, {}, NOW, vi.fn());
 
     expect(await response.json()).toEqual({ automations: rows });
     expect(response.headers.get('Cache-Control')).toBe('no-store');
-    expect(sql.calls[0].values).toEqual(['user-1']);
+    expect(sql.calls[2].values).toEqual([USER]);
+    expect(sql.calls[2].text).toContain('ORDER BY system, created_at, id');
+  });
+
+  test('brings the caller’s system automations in step with Settings before listing', async () => {
+    const sql = createMockSql([
+      [{ userId: USER, enabled: true, timeZone: 'Europe/London' }],
+      [],
+      [], // the insert of the missing Todoist automation
+      [{ id: 'system-1', handler: 'todoist_sync', system: true }],
+    ]);
+
+    const response = await listAutomations(sql, USER, {}, NOW, vi.fn());
+
+    // Only this person's settings are read.
+    expect(sql.calls[0].values).toEqual([USER, USER]);
+    expect(sql.calls[2].text).toContain('INSERT INTO automations');
+    expect((await response.json()).automations).toEqual([
+      { id: 'system-1', handler: 'todoist_sync', system: true },
+    ]);
+  });
+
+  test('still answers with the list when that upkeep fails, and reports it', async () => {
+    const rows = [{ id: ID }];
+    const sql = createMockSql([rows]);
+    const answer = sql.getMockImplementation();
+    sql.mockImplementation((strings, ...values) =>
+      strings.join('?').includes('FROM todoist_connections')
+        ? Promise.reject(new Error('connection lost'))
+        : answer(strings, ...values),
+    );
+    const report = vi.fn();
+
+    const response = await listAutomations(sql, USER, {}, NOW, report);
+
+    expect(await response.json()).toEqual({ automations: rows });
+    expect(report).toHaveBeenCalledWith('system_automations', expect.any(Error));
   });
 });
 
@@ -75,6 +113,9 @@ describe('createAutomation', () => {
       { handler: 'reschedule_overdue', trigger: { ...TRIGGER, days: [] } },
     ],
     ['a blank name', { handler: 'reschedule_overdue', trigger: TRIGGER, name: '   ' }],
+    // Jobs Cookie schedules itself are not for creating here.
+    ['the Todoist sync', { handler: 'todoist_sync', trigger: TRIGGER }],
+    ['the AI Today refresh', { handler: 'ai_today', trigger: TRIGGER }],
   ])('refuses %s before touching the database', async (_label, body) => {
     const sql = createMockSql();
 
@@ -98,6 +139,14 @@ describe('createAutomation', () => {
     expect(sql.calls).toHaveLength(2);
   });
 
+  test('does not count system automations towards the account’s limit', async () => {
+    const sql = createMockSql([[], [{ count: 19 }], [{ id: ID }]]);
+
+    await createAutomation(sql, 'user-1', { handler: 'reschedule_overdue', trigger: TRIGGER }, NOW);
+
+    expect(sql.calls[1].text).toContain('AND NOT system');
+  });
+
   test('counts and inserts in one transaction, under a lock on the account', async () => {
     const sql = createMockSql([[], [{ count: 19 }], [{ id: ID }]]);
 
@@ -115,7 +164,7 @@ describe('createAutomation', () => {
 
 describe('updateAutomation', () => {
   const STORED_NEXT = new Date('2026-11-28T23:00:00Z');
-  /** @param {Partial<{trigger: unknown, enabled: boolean, nextRunAt: Date | null}>} [row] */
+  /** @param {Partial<{trigger: unknown, enabled: boolean, nextRunAt: Date | null, system: boolean}>} [row] */
   const stored = (row = {}) => [
     { trigger: TRIGGER, enabled: true, nextRunAt: STORED_NEXT, ...row },
   ];
@@ -231,6 +280,21 @@ describe('updateAutomation', () => {
     expect(sql.calls).toEqual([]);
   });
 
+  test.each([
+    ['switching', { enabled: false }],
+    ['rescheduling', { trigger: TRIGGER }],
+    ['renaming', { name: 'Mine now' }],
+  ])('refuses %s a system automation, whose settings live elsewhere', async (_label, change) => {
+    const sql = createMockSql([stored({ system: true })]);
+
+    const response = await updateAutomation(sql, 'user-1', { id: ID, ...change }, NOW);
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'This automation is managed in Settings' });
+    // Read under the lock, never written.
+    expect(sql.calls).toHaveLength(1);
+  });
+
   test('answers 404 for an automation that is not the caller’s', async () => {
     const sql = createMockSql([[]]);
 
@@ -253,8 +317,17 @@ describe('deleteAutomation', () => {
   });
 
   test('answers 404 when there is nothing of the caller’s to delete', async () => {
-    const response = await deleteAutomation(createMockSql([[]]), 'user-2', { id: ID });
+    const response = await deleteAutomation(createMockSql([[], []]), 'user-2', { id: ID });
     expect(response.status).toBe(404);
+  });
+
+  test('refuses to delete a system automation', async () => {
+    const sql = createMockSql([[], [{ system: true }]]);
+
+    const response = await deleteAutomation(sql, 'user-1', { id: ID });
+
+    expect(response.status).toBe(409);
+    expect(sql.calls[0].text).toContain('AND NOT system');
   });
 });
 
@@ -330,6 +403,16 @@ describe('listRuns', () => {
 
     expect(await response.json()).toEqual({ runs: rows });
     expect(response.headers.get('Cache-Control')).toBe('no-store');
-    expect(sql.calls[0].values).toEqual(['user-1', 30]);
+    expect(sql.calls[0].values).toEqual(['user-1', 5, 30]);
+  });
+
+  test('takes at most a few runs from each automation, so an hourly one cannot fill the list', async () => {
+    const sql = createMockSql([[]]);
+
+    await listRuns(sql, 'user-1');
+
+    expect(sql.calls[0].text).toMatch(
+      /PARTITION BY recent\.automation_id[\s\S]*WHERE r\.place <= \?/,
+    );
   });
 });

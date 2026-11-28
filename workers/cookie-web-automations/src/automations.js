@@ -6,10 +6,15 @@
 //   DELETE /automations        { id }
 //   POST   /automations/run    { id } — run it now and answer with the run
 //   GET    /automation-runs    the caller's latest runs, newest first
+//
+// A system automation (systemAutomations.js) is listed and can be run, but
+// its schedule and switch belong to a setting elsewhere: creating, changing
+// or deleting one here is refused.
 
 import { HANDLERS } from './handlers.js';
 import { executeRun } from './runner.js';
 import { nextRunAt, normalizeTrigger, TriggerError } from './schedule.js';
+import { syncSystemAutomations } from './systemAutomations.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_NAME_LENGTH = 120;
@@ -17,6 +22,10 @@ const MAX_NAME_LENGTH = 120;
 // filling every cron tick.
 const MAX_AUTOMATIONS = 20;
 const MAX_RUNS_LISTED = 30;
+// An hourly job would otherwise fill the whole list within a day and push
+// every other automation's runs out of it.
+const MAX_RUNS_PER_AUTOMATION = 5;
+const MANAGED_ELSEWHERE = 'This automation is managed in Settings';
 
 /** @param {string} message @param {number} [status] */
 function refuse(message, status = 400) {
@@ -28,14 +37,28 @@ function cleanName(value) {
   return typeof value === 'string' ? value.trim().slice(0, MAX_NAME_LENGTH) : '';
 }
 
-/** @param {import('postgres').Sql} sql @param {string} userId */
-export async function listAutomations(sql, userId) {
+/**
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {{OWNER_EMAIL?: string}} env
+ * @param {Date} now
+ * @param {import('./runner.js').Report} report
+ */
+export async function listAutomations(sql, userId, env, now, report) {
+  // Brought in step with Settings first, so a schedule changed there a
+  // moment ago is what the list shows. The list is still worth answering
+  // when that upkeep fails; the next tick tries again.
+  try {
+    await syncSystemAutomations(sql, env, now, userId);
+  } catch (error) {
+    report('system_automations', error);
+  }
   const automations = await sql`
     SELECT id, name, handler, trigger, enabled, next_run_at AS "nextRunAt",
-           created_at AS "createdAt"
+           created_at AS "createdAt", system
     FROM automations
     WHERE user_id = ${userId}
-    ORDER BY created_at, id
+    ORDER BY system, created_at, id
   `;
   return Response.json({ automations }, { headers: { 'Cache-Control': 'no-store' } });
 }
@@ -48,7 +71,9 @@ export async function listAutomations(sql, userId) {
  */
 export async function createAutomation(sql, userId, body, now) {
   const handler = typeof body?.handler === 'string' ? body.handler : '';
-  if (!Object.hasOwn(HANDLERS, handler)) return refuse('handler is not a known automation');
+  if (!Object.hasOwn(HANDLERS, handler) || HANDLERS[handler].system) {
+    return refuse('handler is not a known automation');
+  }
   let trigger;
   try {
     trigger = normalizeTrigger(body.trigger);
@@ -65,14 +90,14 @@ export async function createAutomation(sql, userId, body, now) {
   const automation = await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 3))`;
     const [{ count }] = await tx`
-      SELECT count(*)::int AS count FROM automations WHERE user_id = ${userId}
+      SELECT count(*)::int AS count FROM automations WHERE user_id = ${userId} AND NOT system
     `;
     if (count >= MAX_AUTOMATIONS) return null;
     const [created] = await tx`
       INSERT INTO automations (user_id, name, handler, trigger, next_run_at)
       VALUES (${userId}, ${name}, ${handler}, ${sql.json(trigger)}, ${nextRunAt(trigger, now)})
       RETURNING id, name, handler, trigger, enabled, next_run_at AS "nextRunAt",
-                created_at AS "createdAt"
+                created_at AS "createdAt", system
     `;
     return created;
   });
@@ -114,11 +139,12 @@ export async function updateAutomation(sql, userId, body, now) {
   try {
     automation = await sql.begin(async (tx) => {
       const [existing] = await tx`
-        SELECT trigger, enabled, next_run_at AS "nextRunAt"
+        SELECT trigger, enabled, next_run_at AS "nextRunAt", system
         FROM automations WHERE id = ${id} AND user_id = ${userId}
         FOR UPDATE
       `;
       if (!existing) return null;
+      if (existing.system) return { managed: true };
       const enabled = hasEnabled ? body.enabled : Boolean(existing.enabled);
       // The next run is worked out afresh only when the schedule changes or
       // the automation is switched back on: from now, never from a time in
@@ -139,7 +165,7 @@ export async function updateAutomation(sql, userId, body, now) {
           updated_at = now()
         WHERE id = ${id} AND user_id = ${userId}
         RETURNING id, name, handler, trigger, enabled, next_run_at AS "nextRunAt",
-                  created_at AS "createdAt"
+                  created_at AS "createdAt", system
       `;
       return updated;
     });
@@ -148,6 +174,7 @@ export async function updateAutomation(sql, userId, body, now) {
     throw error;
   }
   if (!automation) return refuse('Automation not found', 404);
+  if (automation.managed) return refuse(MANAGED_ELSEWHERE, 409);
   return Response.json({ automation });
 }
 
@@ -156,10 +183,13 @@ export async function deleteAutomation(sql, userId, body) {
   const id = typeof body?.id === 'string' && UUID.test(body.id) ? body.id : null;
   if (!id) return refuse('A valid automation id is required');
   const deleted = await sql`
-    DELETE FROM automations WHERE id = ${id} AND user_id = ${userId} RETURNING id
+    DELETE FROM automations WHERE id = ${id} AND user_id = ${userId} AND NOT system RETURNING id
   `;
-  if (!deleted.length) return refuse('Automation not found', 404);
-  return new Response(null, { status: 204 });
+  if (deleted.length) return new Response(null, { status: 204 });
+  const [kept] = await sql`
+    SELECT system FROM automations WHERE id = ${id} AND user_id = ${userId}
+  `;
+  return kept?.system ? refuse(MANAGED_ELSEWHERE, 409) : refuse('Automation not found', 404);
 }
 
 /**
@@ -212,8 +242,14 @@ export async function listRuns(sql, userId) {
   const runs = await sql`
     SELECT r.id, r.automation_id AS "automationId", a.name AS "automationName", r.trigger,
            r.status, r.summary, r.started_at AS "startedAt", r.finished_at AS "finishedAt"
-    FROM automation_runs r JOIN automations a ON a.id = r.automation_id
-    WHERE r.user_id = ${userId}
+    FROM (
+      SELECT recent.*, row_number() OVER (
+               PARTITION BY recent.automation_id ORDER BY recent.started_at DESC, recent.id
+             ) AS place
+      FROM automation_runs recent
+      WHERE recent.user_id = ${userId}
+    ) r JOIN automations a ON a.id = r.automation_id
+    WHERE r.place <= ${MAX_RUNS_PER_AUTOMATION}
     ORDER BY r.started_at DESC, r.id
     LIMIT ${MAX_RUNS_LISTED}
   `;

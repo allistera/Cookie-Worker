@@ -24,19 +24,18 @@
 // as not configured and nothing is stored. The browser only ever sees the
 // token's last four characters.
 //
-// The hourly cron (worker.js `scheduled`) runs runScheduledTodoistSyncs,
-// which syncs every enabled connection whose local clock reads 07:00–20:00.
+// The schedule is not kept here. cookie-web-automations holds a system
+// automation for each connection (its src/systemAutomations.js): hourly from
+// 07:00 to 20:00 in the connection's time zone while `enabled` is on. Each
+// run calls POST /tasks/todoist/sync as the connection's owner, so a
+// scheduled run and Sync now are the same run.
 
-import { createSql, endSql } from '../../../shared/db.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
 import { decryptToken, encryptToken } from '../../../shared/token-crypto.js';
-import { captureHandledException } from './sentry.js';
 import { TodoistApiError, TodoistAuthError, fetchAccount } from './todoistApi.js';
 import {
-  DEFAULT_TIME_ZONE,
   TOKEN_REJECTED_MESSAGE,
   describeSyncFailure,
-  isSyncHour,
   recordSyncResult,
   syncConnection,
 } from './todoistSync.js';
@@ -390,72 +389,4 @@ export async function postTodoistSync(sql, userId, env, deps = {}) {
   }
   const updated = await loadConnection(sql, userId);
   return Response.json({ todoist: publicSettings(env, updated) }, { headers: NO_STORE });
-}
-
-/**
- * The hourly cron's work: every enabled connection whose local hour is in
- * the window, each on its own terms — one account's failure (a revoked
- * token, a Todoist outage) is recorded on that connection and reported, and
- * the next account still runs.
- *
- * @param {TodoistEnv} env
- * @param {Date} scheduledAt
- * @param {{fetchImpl?: typeof fetch}} [deps]
- * @returns {Promise<{ran: number, failed: number, skipped: number}>}
- */
-export async function runScheduledTodoistSyncs(env, scheduledAt, deps = {}) {
-  const result = { ran: 0, failed: 0, skipped: 0 };
-  if (!isTodoistConfigured(env)) {
-    console.log(JSON.stringify({ event: 'todoist_schedule_skipped', reason: 'not configured' }));
-    return result;
-  }
-  const key = /** @type {string} */ (env.TODOIST_TOKEN_ENCRYPTION_KEY);
-  const sql = createSql(env.HYPERDRIVE.connectionString);
-  try {
-    const rows = await sql`
-      SELECT user_id AS "userId", api_token_encrypted AS "apiTokenEncrypted", token_hint AS "tokenHint",
-             todoist_user_id AS "todoistUserId", todoist_email AS email, time_zone AS "timeZone", enabled,
-             sync_projects AS "syncProjects", sync_tasks AS "syncTasks",
-             last_synced_at AS "lastSyncedAt", tasks_synced_at AS "tasksSyncedAt",
-           last_sync_status AS "lastSyncStatus",
-             last_sync_error AS "lastSyncError", last_sync_summary AS "lastSyncSummary"
-      FROM todoist_connections
-      WHERE enabled
-      ORDER BY user_id
-    `;
-    for (const row of rows) {
-      const connection = connectionFromRow(row);
-      if (!isSyncHour(scheduledAt, connection.timeZone ?? DEFAULT_TIME_ZONE)) {
-        result.skipped += 1;
-        continue;
-      }
-      let token;
-      try {
-        token = await decryptToken(connection.apiTokenEncrypted, key);
-      } catch (error) {
-        result.failed += 1;
-        await recordSyncResult(sql, connection.userId, {
-          status: 'failed',
-          error: TOKEN_UNREADABLE_MESSAGE,
-        }).catch(() => undefined);
-        captureHandledException('todoist_token_decrypt', error, env);
-        continue;
-      }
-      try {
-        await syncConnection(sql, env, { ...connection, token }, deps);
-        result.ran += 1;
-      } catch (error) {
-        result.failed += 1;
-        // A rejected token is the account's own state, already recorded on
-        // the row for Settings to show; it is not an incident.
-        if (!(error instanceof TodoistAuthError)) {
-          captureHandledException('todoist_scheduled_sync', error, env);
-        }
-      }
-    }
-  } finally {
-    await endSql(sql);
-  }
-  console.log(JSON.stringify({ event: 'todoist_schedule_ran', ...result }));
-  return result;
 }

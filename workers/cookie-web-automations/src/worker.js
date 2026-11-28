@@ -32,6 +32,7 @@ function runnerEnv(env) {
     TASKS: /** @type {import('./handlers.js').InternalService} */ (
       /** @type {unknown} */ (env.TASKS)
     ),
+    OWNER_EMAIL: env.OWNER_EMAIL,
   };
 }
 
@@ -56,7 +57,14 @@ async function route(url, request, sql, userId, env) {
   if (pathname !== '/automations' && pathname !== '/automations/run') {
     return Response.json({ error: 'Not Found' }, { status: 404 });
   }
-  if (pathname === '/automations' && method === 'GET') return listAutomations(sql, userId);
+  const report = (
+    /** @type {string} */ operation,
+    /** @type {unknown} */ error,
+    /** @type {Record<string, unknown>} */ extra = {},
+  ) => captureHandledException(operation, error, env, extra);
+  if (pathname === '/automations' && method === 'GET') {
+    return listAutomations(sql, userId, env, new Date(), report);
+  }
   const allowed = pathname === '/automations' ? ['POST', 'PATCH', 'DELETE'] : ['POST'];
   if (!allowed.includes(method)) {
     return methodNotAllowed(pathname === '/automations' ? 'GET, POST, PATCH, DELETE' : 'POST');
@@ -75,9 +83,7 @@ async function route(url, request, sql, userId, env) {
   }
   const now = new Date();
   if (pathname === '/automations/run') {
-    return runAutomationNow(sql, userId, body, runnerEnv(env), now, (operation, error, extra) =>
-      captureHandledException(operation, error, env, extra),
-    );
+    return runAutomationNow(sql, userId, body, runnerEnv(env), now, report);
   }
   if (method === 'POST') return createAutomation(sql, userId, body, now);
   if (method === 'PATCH') return updateAutomation(sql, userId, body, now);

@@ -4,11 +4,7 @@ import * as entrypoint from '../src/index.js';
 describe('Cloudflare entrypoint', () => {
   test('exports only the Worker handler', () => {
     expect(Object.keys(entrypoint)).toEqual(['default']);
-    expect(entrypoint.default).toEqual(
-      expect.objectContaining({
-        scheduled: expect.any(Function),
-        fetch: expect.any(Function),
-      }),
-    );
+    // No cron of its own: every run arrives over HTTP (/run).
+    expect(entrypoint.default).toEqual({ fetch: expect.any(Function) });
   });
 });

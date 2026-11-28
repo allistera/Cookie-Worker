@@ -25,6 +25,13 @@ afterEach(() => {
 });
 
 describe('triggerDigestRebuild', () => {
+  it('marks a scheduled run, so the enricher keeps a news round-up already built today', async () => {
+    await triggerDigestRebuild(ENRICHER, TOKEN, { scheduled: true });
+
+    const [url] = enricherFetch.mock.calls[0];
+    expect(url.toString()).toBe('https://data-enricher/run?phase=today&scheduled=1');
+  });
+
   it('asks the Worker for both AI Today cards, with the bearer secret', async () => {
     const signal = new AbortController().signal;
     const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(signal);

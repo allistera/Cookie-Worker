@@ -1,6 +1,8 @@
-// The built-in jobs an automation can run. Each is fixed code with no model
-// call: it answers with one sentence saying what the run did, which becomes
-// the run's summary, and throws when the run could not do its work.
+// The built-in jobs an automation can run. Each is fixed code, not an agent:
+// it makes no model call of its own (the AI Today job asks data-enricher for
+// a rebuild that does). It answers with one sentence saying what the run
+// did, which becomes the run's summary, and throws when the run could not do
+// its work.
 
 import { localDate } from './schedule.js';
 
@@ -113,7 +115,80 @@ async function rescheduleOverdue({ sql, tasks, identity, timeZone, now }) {
   return [lead, ...notes].join(' ');
 }
 
-/** @type {Record<string, {name: string, run: (context: RunContext) => Promise<string>}>} */
+/**
+ * What another Worker said when it refused, when it said so in words meant
+ * for the person.
+ *
+ * @param {unknown} body
+ * @param {string} fallback
+ */
+function refusal(body, fallback) {
+  const error = /** @type {{error?: unknown}} */ (body)?.error;
+  return typeof error === 'string' && error ? error : fallback;
+}
+
+/**
+ * Mirrors the person's Todoist account into Cookie: the same run as Sync now
+ * in Settings, through the same route, so it sends Cookie's completions to
+ * Todoist first and records the outcome on the connection as well.
+ *
+ * @param {RunContext} context
+ * @returns {Promise<string>}
+ */
+async function syncTodoist({ tasks, identity }) {
+  const { status, body } = await tasks.call(identity, {
+    method: 'POST',
+    path: '/tasks/todoist/sync',
+  });
+  if (status === 404) throw new RunError('Todoist is not connected.');
+  // The token was rejected or could not be read (409), Todoist failed or
+  // timed out (502), too many runs (429), or the deployment has no key (501):
+  // each answers in its own words, which Settings shows too.
+  if ([409, 429, 501, 502, 503].includes(status)) {
+    throw new RunError(refusal(body, 'The Todoist sync failed.'));
+  }
+  if (status < 200 || status >= 300) throw new Error(`Todoist sync responded ${status}`);
+  const summary = /** @type {any} */ (body)?.todoist?.lastSyncSummary ?? {};
+  const parts = [
+    `Synced ${counted(Number(summary.tasks ?? 0), 'task')} and ${counted(Number(summary.projects ?? 0), 'project')} from Todoist.`,
+  ];
+  if (Number(summary.pushed ?? 0) > 0) {
+    parts.push(`Sent ${counted(Number(summary.pushed), 'completion')} to Todoist.`);
+  }
+  return parts.join(' ');
+}
+
+/**
+ * Rebuilds AI Today for the mailbox owner: the mail triage, and the news
+ * round-up when today's has not been built yet. The Tasks Worker passes the
+ * request to data-enricher, which does the work.
+ *
+ * @param {RunContext} context
+ * @returns {Promise<string>}
+ */
+async function refreshAiToday({ tasks, identity }) {
+  const { status, body } = await tasks.call(identity, {
+    method: 'POST',
+    path: '/tasks/refresh?scheduled=1',
+  });
+  if (status === 403) throw new RunError('AI Today is limited to the mailbox owner.');
+  if ([429, 501, 503].includes(status)) {
+    throw new RunError(refusal(body, 'AI Today could not be rebuilt.'));
+  }
+  if (status === 502) throw new RunError('AI Today could not be rebuilt.');
+  if (status < 200 || status >= 300) throw new Error(`AI Today refresh responded ${status}`);
+  return 'Rebuilt AI Today.';
+}
+
+/**
+ * `system` marks a job Cookie schedules for the person itself, from a
+ * setting kept elsewhere (systemAutomations.js); it cannot be created,
+ * changed or deleted through the Automations API.
+ *
+ * @type {Record<string, {name: string, system?: boolean, run: (context: RunContext) => Promise<string>}>}
+ */
 export const HANDLERS = {
   reschedule_overdue: { name: 'Reschedule Overdue Tasks to Today', run: rescheduleOverdue },
+  todoist_sync: { name: 'Todoist Sync', system: true, run: syncTodoist },
+  ai_today: { name: 'AI Today Refresh', system: true, run: refreshAiToday },
 };

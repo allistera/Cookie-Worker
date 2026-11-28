@@ -29,12 +29,18 @@ export class EnricherNotConfiguredError extends Error {
 // along because /run also answers on data-enricher's public workers.dev URL
 // and must stay protected there; it comes from this Worker's own
 // environment, never from the request, so the browser never holds it.
-/** @param {Fetcher | undefined} enricher @param {string | undefined} token */
-export async function triggerDigestRebuild(enricher, token) {
+/**
+ * @param {Fetcher | undefined} enricher
+ * @param {string | undefined} token
+ * @param {{scheduled?: boolean}} [options] `scheduled` keeps a news round-up
+ *   already built today instead of building another.
+ */
+export async function triggerDigestRebuild(enricher, token, options = {}) {
   if (!enricher || !token) throw new EnricherNotConfiguredError();
 
   const url = new URL('https://data-enricher/run');
   url.searchParams.set('phase', 'today');
+  if (options.scheduled) url.searchParams.set('scheduled', '1');
   const response = await enricher.fetch(url.toString(), {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
@@ -46,15 +52,17 @@ export async function triggerDigestRebuild(enricher, token) {
 }
 
 // POST /tasks/refresh — rebuild AI Today's triage now instead of waiting for
-// the Worker's next configured slot. Returns 200 once it has been written, so the
+// the next scheduled run. The AI Today automation's own runs come through
+// here too, with ?scheduled=1. Returns 200 once it has been written, so the
 // caller can re-read /tasks and see the new priority groups.
 /**
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {Fetcher | undefined} enricher
  * @param {string | undefined} triggerToken
+ * @param {{scheduled?: boolean}} [options]
  */
-export async function postRefresh(sql, userId, enricher, triggerToken) {
+export async function postRefresh(sql, userId, enricher, triggerToken, options = {}) {
   let allowed;
   try {
     allowed = await allowRequest(sql, userId, 'enricher', RATE_LIMIT);
@@ -72,7 +80,7 @@ export async function postRefresh(sql, userId, enricher, triggerToken) {
   }
 
   try {
-    await triggerDigestRebuild(enricher, triggerToken);
+    await triggerDigestRebuild(enricher, triggerToken, options);
     return Response.json({ ok: true });
   } catch (err) {
     if (err instanceof EnricherNotConfiguredError) {

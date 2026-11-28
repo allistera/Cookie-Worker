@@ -4,7 +4,6 @@ import { withResponseMetrics } from '../../../shared/responseMetrics.js';
 import * as Sentry from '@sentry/cloudflare';
 import { timingSafeEqualStrings } from '../../../shared/auth.js';
 import { createSql, endSql } from '../../../shared/db.js';
-import { isEnrichmentDue } from '../../../shared/enrichmentSettings.js';
 import { retryWithBackoff } from '../../../shared/retry.js';
 import { isTransientDbError, retryWithFreshClient } from '../../../shared/transient-db.js';
 import { buildDigest, fetchDigestMessages } from './digest.js';
@@ -79,7 +78,7 @@ async function buildDailyTriage(sql, env, userId) {
  * Generates and stores the daily news round-up (GitHub repos, Product Hunt,
  * UK headlines). Uses the GitHub token when available to avoid rate limits.
  *
- * Scheduled runs build it once per UK day; a manual refresh always rebuilds.
+ * A scheduled run builds it once per UK day; a manual refresh always rebuilds.
  * An empty round-up is never stored, so a bad hour keeps the previous card.
  *
  * @param {import('postgres').Sql} _sql the run's client, unused: triage reads through it meanwhile
@@ -96,7 +95,7 @@ async function buildNewsPhase(_sql, env, userId, options = {}) {
   // runPhases already resolved the model from the user's settings into
   // env.AI_MODEL, so only the news-specific reads remain.
   const inputs = await withFreshClient(env, async (fresh) => {
-    if (options.scheduledAt && (await hasNewsForUkToday(fresh, userId))) return null;
+    if (options.keepTodaysNews && (await hasNewsForUkToday(fresh, userId))) return null;
     const interests = (await fetchInterests(fresh, userId)).filter((i) => typeof i === 'string');
     const personaliseGithub = await fetchGithubPersonalisation(fresh, userId);
     return { interests, personaliseGithub };
@@ -130,7 +129,12 @@ async function buildNewsPhase(_sql, env, userId, options = {}) {
   );
 }
 
-/** @typedef {{scheduledAt?: Date}} RunOptions */
+/**
+ * `keepTodaysNews` is set for a scheduled run: the news round-up is built
+ * once per UK day, however many runs the day has.
+ *
+ * @typedef {{keepTodaysNews?: boolean}} RunOptions
+ */
 
 /**
  * @param {Env} env
@@ -157,10 +161,6 @@ async function runPhases(env, phases, options = {}) {
       },
       { attempts: 3, isRetryable: isTransientDbError },
     );
-    if (options.scheduledAt && !isEnrichmentDue(settings, options.scheduledAt)) {
-      console.log(JSON.stringify({ event: 'scheduled_run_skipped' }));
-      return { status: 'skipped' };
-    }
     const runtimeEnv = { ...env, AI_MODEL: settings.model };
     // The phases are independent, so they run side by side: a refresh waits
     // for the slower one rather than for both in turn, and one failing
@@ -198,13 +198,6 @@ export async function runEnrichment(env) {
   return runPhases(env, [buildDailyTriage, buildNewsPhase]);
 }
 
-/** @param {Env & {OPENAI_API_KEY?: string}} env @param {Date} scheduledAt */
-export async function runScheduledEnrichment(env, scheduledAt) {
-  return runPhases(env, [buildDailyTriage, buildNewsPhase], {
-    scheduledAt,
-  });
-}
-
 /**
  * Legacy digest entry point; retained for deployed callers.
  *
@@ -215,37 +208,24 @@ export async function runDigestOnly(env) {
 }
 
 /**
- * AI Today refresh rebuilds both cards shown on the page.
+ * AI Today refresh rebuilds both cards shown on the page. With
+ * `keepTodaysNews` (a scheduled run) the news card is left alone when it has
+ * already been built today.
  *
  * @param {Env & {OPENAI_API_KEY?: string}} env
+ * @param {RunOptions} [options]
  */
-export async function runTodayRefresh(env) {
-  return runPhases(env, [buildDailyTriage, buildNewsPhase]);
+export async function runTodayRefresh(env, options = {}) {
+  return runPhases(env, [buildDailyTriage, buildNewsPhase], options);
 }
 
 const worker = {
   /**
-   * @param {ScheduledController} controller
-   * @param {Env & {OPENAI_API_KEY?: string}} env
-   * @param {ExecutionContext} _ctx
-   */
-  async scheduled(controller, env, _ctx) {
-    configureOpenAi(env);
-    tagTrigger('scheduled');
-    try {
-      await runScheduledEnrichment(env, new Date(controller.scheduledTime));
-    } catch (error) {
-      // runPhases already captured every failure inside an AggregateError;
-      // rethrowing it made withSentry report the same failure a second time
-      // (COOKIE-WEB-1D had two events per run). Anything else failed before
-      // the phases ran, so let it propagate to withSentry.
-      if (!(error instanceof AggregateError)) throw error;
-      console.log(JSON.stringify({ event: 'scheduled_run_failed', failures: error.errors.length }));
-    }
-  },
-
-  /**
-   * Manual trigger: POST /run with `Authorization: Bearer <HTTP_TRIGGER_TOKEN>`.
+   * The one way a run starts: POST /run with
+   * `Authorization: Bearer <HTTP_TRIGGER_TOKEN>`. This Worker has no cron of
+   * its own. Its schedule is the AI Today automation in
+   * cookie-web-automations, whose runs arrive here through cookie-web-tasks
+   * as `?phase=today&scheduled=1`, beside the page's own refresh button.
    * When no phase is specified, all phases run (inbox triage + news generation).
    * The today/digest aliases and response phase names remain compatible with
    * deployed callers.
@@ -275,7 +255,11 @@ const worker = {
       return new Response('Unauthorized', { status: 401 });
     }
     const phase = url.searchParams.get('phase');
-    const runners = { digest: runDigestOnly, today: runTodayRefresh };
+    const scheduled = url.searchParams.get('scheduled') === '1';
+    const runners = {
+      digest: runDigestOnly,
+      today: () => runTodayRefresh(env, { keepTodaysNews: scheduled }),
+    };
     if (phase !== null && !Object.hasOwn(runners, phase)) {
       return Response.json({ status: 'failed', error: 'unknown phase' }, { status: 400 });
     }

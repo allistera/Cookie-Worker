@@ -45,7 +45,7 @@ vi.mock('../src/store.js', () => ({
   hasNewsForUkToday: vi.fn(async () => false),
 }));
 
-import worker, { runDigestOnly, runScheduledEnrichment } from '../src/worker.js';
+import worker, { runDigestOnly } from '../src/worker.js';
 import { buildDigest } from '../src/digest.js';
 import { buildNews } from '../src/news.js';
 import {
@@ -231,11 +231,13 @@ describe('POST /run phase routing', () => {
   });
 });
 
-describe('scheduled enrichment', () => {
-  test('runs at an enabled UK-local hour', async () => {
-    await expect(
-      runScheduledEnrichment(env, new Date('2026-07-06T08:00:00Z')),
-    ).resolves.toBeUndefined();
+// The schedule is the AI Today automation in cookie-web-automations; its
+// runs arrive as ?phase=today&scheduled=1.
+describe('a scheduled run', () => {
+  test('rebuilds the triage and builds the day’s first news round-up', async () => {
+    const response = await run('?phase=today&scheduled=1');
+
+    expect(response.status).toBe(200);
     expect(storeDigest).toHaveBeenCalled();
     expect(buildNews).toHaveBeenCalled();
     expect(storeNews).toHaveBeenCalled();
@@ -246,7 +248,7 @@ describe('scheduled enrichment', () => {
   test('builds news once per UK day', async () => {
     vi.mocked(hasNewsForUkToday).mockResolvedValueOnce(true);
 
-    await runScheduledEnrichment(env, new Date('2026-07-06T08:00:00Z'));
+    await run('?phase=today&scheduled=1');
 
     expect(hasNewsForUkToday).toHaveBeenCalledWith(expect.anything(), 'user-1');
     expect(storeDigest).toHaveBeenCalled();
@@ -254,12 +256,21 @@ describe('scheduled enrichment', () => {
     expect(storeNews).not.toHaveBeenCalled();
   });
 
-  test('does no AI work outside the saved schedule', async () => {
-    await expect(runScheduledEnrichment(env, new Date('2026-07-06T07:00:00Z'))).resolves.toEqual({
-      status: 'skipped',
-    });
-    expect(buildDigest).not.toHaveBeenCalled();
-    expect(buildNews).not.toHaveBeenCalled();
+  test('runs whatever the hour: the schedule is no longer judged here', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-07-06T02:00:00Z'));
+    try {
+      const response = await run('?phase=today&scheduled=1');
+
+      expect(response.status).toBe(200);
+      expect(buildDigest).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('has no cron handler of its own', () => {
+    expect(/** @type {any} */ (worker).scheduled).toBeUndefined();
   });
 });
 
@@ -273,25 +284,19 @@ describe('stale connections and reporting', () => {
       }),
     );
 
-    await expect(
-      runScheduledEnrichment(env, new Date('2026-07-06T08:00:00Z')),
-    ).resolves.toBeUndefined();
+    expect((await run('?phase=today&scheduled=1')).status).toBe(200);
 
     expect(fetchInterests).toHaveBeenCalledTimes(2);
     expect(buildNews).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-6-luna' }));
     expect(storeNews).toHaveBeenCalled();
   });
 
-  test('a scheduled run with a failed phase does not rethrow the already-reported aggregate', async () => {
+  test('a scheduled run with a failed phase answers 500 and still stores the other', async () => {
     vi.mocked(buildNews).mockRejectedValueOnce(new Error('news down'));
 
-    await expect(
-      worker.scheduled(
-        /** @type {any} */ ({ scheduledTime: Date.parse('2026-07-06T08:00:00Z') }),
-        env,
-        ctx,
-      ),
-    ).resolves.toBeUndefined();
+    const response = await run('?phase=today&scheduled=1');
+
+    expect(response.status).toBe(500);
     expect(storeDigest).toHaveBeenCalled();
   });
 });

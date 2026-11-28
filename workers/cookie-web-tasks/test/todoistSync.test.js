@@ -6,7 +6,6 @@ import {
   applySync,
   describeSyncFailure,
   indexSyncedTasks,
-  isSyncHour,
   loadMirroredProjects,
   mapDue,
   mapLabels,
@@ -904,26 +903,5 @@ describe('describeSyncFailure', () => {
     expect(describeSyncFailure(new Error('postgres://user:pw@host'))).toBe(
       'The sync failed. Try again later.',
     );
-  });
-});
-
-describe('isSyncHour', () => {
-  it('judges the 07:00–20:00 window in the given zone, following its daylight saving', () => {
-    // British Summer Time: UTC+1.
-    expect(isSyncHour(new Date('2026-07-01T05:30:00Z'), ZONE)).toBe(false); // 06:30
-    expect(isSyncHour(new Date('2026-07-01T06:30:00Z'), ZONE)).toBe(true); // 07:30
-    expect(isSyncHour(new Date('2026-07-01T19:30:00Z'), ZONE)).toBe(true); // 20:30
-    expect(isSyncHour(new Date('2026-07-01T20:30:00Z'), ZONE)).toBe(false); // 21:30
-    // Winter: UTC+0.
-    expect(isSyncHour(new Date('2026-12-01T06:30:00Z'), ZONE)).toBe(false);
-    expect(isSyncHour(new Date('2026-12-01T07:00:00Z'), ZONE)).toBe(true);
-    expect(isSyncHour(new Date('2026-12-01T20:59:00Z'), ZONE)).toBe(true);
-    expect(isSyncHour(new Date('2026-12-01T21:00:00Z'), ZONE)).toBe(false);
-  });
-
-  it('falls back to Europe/London for a missing or unknown zone', () => {
-    expect(isSyncHour(new Date('2026-12-01T07:00:00Z'), null)).toBe(true);
-    expect(isSyncHour(new Date('2026-12-01T07:00:00Z'), 'Mars/Olympus')).toBe(true);
-    expect(isSyncHour(new Date('2026-12-01T07:00:00Z'), 'America/Los_Angeles')).toBe(false);
   });
 });

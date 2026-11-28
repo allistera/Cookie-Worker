@@ -33,12 +33,17 @@ test.skipIf(!databaseUrl)(
           trigger jsonb NOT NULL,
           enabled boolean NOT NULL DEFAULT true,
           next_run_at timestamptz,
+          system boolean NOT NULL DEFAULT false,
           created_at timestamptz NOT NULL DEFAULT now(),
           updated_at timestamptz NOT NULL DEFAULT now()
         );
         INSERT INTO ${schema}.automations (user_id, name, handler, trigger)
         SELECT '${USER_ID}', 'Existing ' || n, 'reschedule_overdue', '{}'::jsonb
         FROM generate_series(1, 19) AS n;
+        -- System automations do not count towards the limit.
+        INSERT INTO ${schema}.automations (user_id, name, handler, trigger, system)
+        VALUES ('${USER_ID}', 'Todoist Sync', 'todoist_sync', '{}'::jsonb, true),
+               ('${USER_ID}', 'AI Today Refresh', 'ai_today', '{}'::jsonb, true);
       `);
 
       // One place left, four saves racing for it.
@@ -52,7 +57,7 @@ test.skipIf(!databaseUrl)(
       const [{ count }] = await admin.unsafe(
         `SELECT count(*)::int AS count FROM ${schema}.automations`,
       );
-      expect(count).toBe(20);
+      expect(count).toBe(22);
     } finally {
       await Promise.all(clients.map((sql) => sql.end({ timeout: 2 })));
       await admin.unsafe(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
