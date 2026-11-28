@@ -359,8 +359,9 @@ automation is a row in `automations` (migration `0120`) with two parts:
 
 - **A job.** `handler` names one of the built-in jobs in
   [`src/handlers.js`](workers/cookie-web-automations/src/handlers.js). Each is
-  fixed code with no model call, and answers with one sentence saying what the
-  run did.
+  fixed code, not an agent: it makes no model call of its own, though the AI
+  Today job asks `data-enricher` for a rebuild that does. It answers with one
+  sentence saying what the run did.
 - **A schedule.** `trigger` has one of two shapes, both on chosen days of the
   week in a named time zone, so a time stays at the same local time across a
   clock change:

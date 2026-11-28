@@ -1,6 +1,8 @@
-// The built-in jobs an automation can run. Each is fixed code with no model
-// call: it answers with one sentence saying what the run did, which becomes
-// the run's summary, and throws when the run could not do its work.
+// The built-in jobs an automation can run. Each is fixed code, not an agent:
+// it makes no model call of its own (the AI Today job asks data-enricher for
+// a rebuild that does). It answers with one sentence saying what the run
+// did, which becomes the run's summary, and throws when the run could not do
+// its work.
 
 import { localDate } from './schedule.js';
 
