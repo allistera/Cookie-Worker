@@ -36,7 +36,7 @@ export function createMockSql(results = []) {
  * @param {(call: {method: string, path: string, body?: any}) => {status: number, body?: unknown}} [respond]
  */
 export function createTasksService(respond = () => ({ status: 200, body: {} })) {
-  /** @type {{identity: unknown, call: {method: string, path: string, body?: any}}[]} */
+  /** @type {{identity: any, call: {method: string, path: string, body?: any}}[]} */
   const calls = [];
   return {
     calls,

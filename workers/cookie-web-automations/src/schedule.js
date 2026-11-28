@@ -56,9 +56,27 @@ export function localDate(timeZone, instant) {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+const MINUTE = 60_000;
+
 /**
- * The instant a wall-clock time falls on in a zone. A time the clocks skip
- * (the hour lost in spring) lands on the instant the clocks jump to.
+ * How far a zone's wall clock is ahead of UTC at an instant, in milliseconds.
+ *
+ * @param {string} timeZone
+ * @param {number} instant A whole minute.
+ */
+function offsetAt(timeZone, instant) {
+  const shown = wallClock(timeZone, instant);
+  return Date.UTC(shown.year, shown.month - 1, shown.day, shown.hour, shown.minute) - instant;
+}
+
+/**
+ * The instant a wall-clock time falls on in a zone.
+ *
+ * - A time that happens twice (the hour repeated in autumn) is its first
+ *   occurrence.
+ * - A time that never happens (inside the hour skipped in spring) is the
+ *   instant the clocks jump: 02:30 on a day that goes from 02:00 straight to
+ *   03:00 runs at 03:00.
  *
  * @param {string} timeZone
  * @param {number} year @param {number} month @param {number} day
@@ -66,14 +84,26 @@ export function localDate(timeZone, instant) {
  */
 function instantOf(timeZone, year, month, day, hour, minute) {
   const wanted = Date.UTC(year, month - 1, day, hour, minute);
-  let guess = wanted;
-  // The zone's offset at the first guess can differ from its offset at the
-  // answer when a clock change lies between them; a second pass settles it.
-  for (let pass = 0; pass < 2; pass += 1) {
-    const shown = wallClock(timeZone, guess);
-    guess += wanted - Date.UTC(shown.year, shown.month - 1, shown.day, shown.hour, shown.minute);
+  // The wall time read with the offset in force a little before it, then
+  // with the offset in force at that answer. When the two agree the time
+  // exists and this is it (the earlier of two, for a repeated time).
+  const before = offsetAt(timeZone, wanted);
+  const first = wanted - before;
+  const after = offsetAt(timeZone, first);
+  if (after === before) return first;
+  const second = wanted - after;
+  if (offsetAt(timeZone, second) === after) return second;
+  // Neither reading shows the wanted time, so the clocks skip it. The jump
+  // lies between the two readings: find the first minute on its far side.
+  let low = Math.min(first, second);
+  let high = Math.max(first, second);
+  const settled = offsetAt(timeZone, high);
+  while (high - low > MINUTE) {
+    const middle = low + Math.floor((high - low) / (2 * MINUTE)) * MINUTE;
+    if (offsetAt(timeZone, middle) === settled) high = middle;
+    else low = middle;
   }
-  return guess;
+  return high;
 }
 
 /**

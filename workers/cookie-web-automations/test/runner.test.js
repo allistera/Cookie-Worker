@@ -16,31 +16,31 @@ const AUTOMATION = {
   handler: 'reschedule_overdue',
   trigger: TRIGGER,
 };
+const ONE_TASK = [[{ mirrored: 0, own: 1 }], [{ id: 'task-1', dueDate: '2026-11-20' }]];
+// One claim: the due row, moving its schedule on, and its run row.
+const claim = (automation, runId) => [[automation], [], [{ id: runId }]];
 
 describe('runDueAutomations', () => {
   test('claims a due automation, moves its schedule on, runs it and records the outcome', async () => {
     const sql = createMockSql([
       [], // settle unfinished runs
-      [AUTOMATION], // due
-      [], // move next_run_at on
-      [{ id: 'run-1' }], // the run row
-      [{ id: 'task-1', mirrored: false }], // the handler's overdue read
+      ...claim(AUTOMATION, 'run-1'),
+      ...ONE_TASK,
       [], // settle the run
+      [], // nothing else is due
     ]);
     const tasks = createTasksService();
     const report = vi.fn();
 
     await expect(runDueAutomations(sql, { TASKS: tasks }, NOW, report)).resolves.toBe(1);
 
-    // Claimed inside one transaction, before any work is done.
-    expect(sql.begin).toHaveBeenCalledTimes(1);
     expect(sql.calls[1].text).toContain('FOR UPDATE OF a SKIP LOCKED');
     expect(sql.calls[1].values[0]).toEqual(NOW);
     // The schedule moves to the next midnight, never staying due.
     expect(sql.calls[2].values).toEqual([new Date('2026-11-29T00:00:00Z'), true, 'automation-1']);
     expect(sql.calls[3].values).toEqual(['automation-1', 'user-1']);
     expect(tasks.calls).toHaveLength(1);
-    expect(sql.calls[5].values).toEqual(['succeeded', 'Moved 1 overdue task to today.', 'run-1']);
+    expect(sql.calls[6].values).toEqual(['succeeded', 'Moved 1 overdue task to today.', 'run-1']);
     expect(report).not.toHaveBeenCalled();
   });
 
@@ -61,12 +61,92 @@ describe('runDueAutomations', () => {
     expect(sql.calls[0].text).toContain("SET status = 'failed'");
   });
 
+  test('claims each automation in a transaction of its own, only when its turn comes', async () => {
+    const second = { ...AUTOMATION, id: 'automation-2', userId: 'user-2' };
+    const sql = createMockSql([
+      [],
+      ...claim(AUTOMATION, 'run-1'),
+      ...ONE_TASK,
+      [],
+      ...claim(second, 'run-2'),
+      ...ONE_TASK,
+      [],
+      [],
+    ]);
+    const tasks = createTasksService();
+
+    await expect(runDueAutomations(sql, { TASKS: tasks }, NOW, vi.fn())).resolves.toBe(2);
+
+    // Two claims and the look that found nothing left.
+    expect(sql.begin).toHaveBeenCalledTimes(3);
+    // The second automation's schedule moved only after the first had run.
+    const firstSettled = sql.calls.findIndex((call) => call.values.includes('run-1'));
+    const secondClaimed = sql.calls.findIndex((call) => call.values.includes('automation-2'));
+    expect(firstSettled).toBeGreaterThan(-1);
+    expect(secondClaimed).toBeGreaterThan(firstSettled);
+  });
+
+  test('still runs the next automation when recording the first one’s outcome fails', async () => {
+    const second = { ...AUTOMATION, id: 'automation-2', userId: 'user-2' };
+    const sql = createMockSql([
+      [],
+      ...claim(AUTOMATION, 'run-1'),
+      ...ONE_TASK,
+      [], // the write that fails below
+      ...claim(second, 'run-2'),
+      ...ONE_TASK,
+      [],
+      [],
+    ]);
+    const answer = sql.getMockImplementation();
+    sql.mockImplementation((strings, ...values) => {
+      const result = answer(strings, ...values);
+      return values.includes('run-1')
+        ? result.then(() => Promise.reject(new Error('connection lost')))
+        : result;
+    });
+    const tasks = createTasksService();
+    const report = vi.fn();
+
+    await expect(runDueAutomations(sql, { TASKS: tasks }, NOW, report)).resolves.toBe(2);
+
+    expect(tasks.calls.map(({ identity }) => identity.userId)).toEqual(['user-1', 'user-2']);
+    expect(sql.calls.at(-2).values).toEqual([
+      'succeeded',
+      'Moved 1 overdue task to today.',
+      'run-2',
+    ]);
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report).toHaveBeenCalledWith('run_outcome', expect.any(Error), {
+      handler: 'reschedule_overdue',
+    });
+  });
+
+  test('leaves the automations it never reached due when a claim fails', async () => {
+    const sql = createMockSql([[], ...claim(AUTOMATION, 'run-1'), ...ONE_TASK, []]);
+    let claims = 0;
+    sql.begin.mockImplementation(async (callback) => {
+      claims += 1;
+      if (claims === 2) throw new Error('connection lost');
+      return callback(sql);
+    });
+    const tasks = createTasksService();
+
+    await expect(runDueAutomations(sql, { TASKS: tasks }, NOW, vi.fn())).rejects.toThrow(
+      'connection lost',
+    );
+
+    // Only the first automation's schedule was moved on; nothing was written
+    // for the ones behind it, so the next tick finds them still due.
+    expect(tasks.calls).toHaveLength(1);
+    expect(sql.calls.filter((call) => call.text.includes('UPDATE automations'))).toHaveLength(1);
+  });
+
   test('switches off an automation whose stored schedule cannot be read, and fails its run', async () => {
     const sql = createMockSql([
       [],
-      [{ ...AUTOMATION, trigger: { type: 'schedule', time: 'whenever' } }],
+      ...claim({ ...AUTOMATION, trigger: { type: 'schedule', time: 'whenever' } }, 'run-1'),
       [],
-      [{ id: 'run-1' }],
       [],
     ]);
     const report = vi.fn();
@@ -83,7 +163,7 @@ describe('runDueAutomations', () => {
 
 describe('executeRun', () => {
   test('records a failure the person can act on in the handler’s own words', async () => {
-    const sql = createMockSql([[{ id: 'task-1', mirrored: false }], []]);
+    const sql = createMockSql([...ONE_TASK, []]);
     const tasks = createTasksService(() => ({ status: 500 }));
     const report = vi.fn();
 
@@ -93,7 +173,7 @@ describe('executeRun', () => {
       status: 'failed',
       summary: 'Moved 0 tasks to today; 1 could not be moved.',
     });
-    expect(sql.calls[1].values).toEqual([
+    expect(sql.calls[2].values).toEqual([
       'failed',
       'Moved 0 tasks to today; 1 could not be moved.',
       'run-1',
@@ -103,7 +183,7 @@ describe('executeRun', () => {
   });
 
   test('reports an unexpected failure and keeps its detail out of the summary', async () => {
-    const sql = createMockSql([[{ id: 'task-1', mirrored: false }], []]);
+    const sql = createMockSql([...ONE_TASK, []]);
     const tasks = {
       call: vi.fn(async () => {
         throw new Error('binding exploded: postgres://secret');

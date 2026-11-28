@@ -58,18 +58,25 @@ export async function createAutomation(sql, userId, body, now) {
   }
   if (Object.hasOwn(body, 'name') && !cleanName(body.name)) return refuse('name cannot be empty');
   const name = cleanName(body.name) || HANDLERS[handler].name;
-  const [{ count }] = await sql`
-    SELECT count(*)::int AS count FROM automations WHERE user_id = ${userId}
-  `;
-  if (count >= MAX_AUTOMATIONS) {
-    return refuse(`An account can have ${MAX_AUTOMATIONS} automations`, 409);
-  }
-  const [automation] = await sql`
-    INSERT INTO automations (user_id, name, handler, trigger, next_run_at)
-    VALUES (${userId}, ${name}, ${handler}, ${sql.json(trigger)}, ${nextRunAt(trigger, now)})
-    RETURNING id, name, handler, trigger, enabled, next_run_at AS "nextRunAt",
-              created_at AS "createdAt"
-  `;
+  // The count and the insert are one decision, so they run under a lock on
+  // the account: two saves at once cannot both see room for the last one.
+  // (Seeds 1 and 2 of this per-user lock belong to cookie-web-tasks.)
+  /** @type {any} */
+  const automation = await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 3))`;
+    const [{ count }] = await tx`
+      SELECT count(*)::int AS count FROM automations WHERE user_id = ${userId}
+    `;
+    if (count >= MAX_AUTOMATIONS) return null;
+    const [created] = await tx`
+      INSERT INTO automations (user_id, name, handler, trigger, next_run_at)
+      VALUES (${userId}, ${name}, ${handler}, ${sql.json(trigger)}, ${nextRunAt(trigger, now)})
+      RETURNING id, name, handler, trigger, enabled, next_run_at AS "nextRunAt",
+                created_at AS "createdAt"
+    `;
+    return created;
+  });
+  if (!automation) return refuse(`An account can have ${MAX_AUTOMATIONS} automations`, 409);
   return Response.json({ automation }, { status: 201 });
 }
 
@@ -89,35 +96,57 @@ export async function updateAutomation(sql, userId, body, now) {
   if (hasName && !cleanName(body.name)) return refuse('name cannot be empty');
   if (hasEnabled && typeof body.enabled !== 'boolean') return refuse('enabled must be a boolean');
 
-  const [existing] = await sql`
-    SELECT trigger, enabled FROM automations WHERE id = ${id} AND user_id = ${userId}
-  `;
-  if (!existing) return refuse('Automation not found', 404);
-  let trigger;
+  /** @type {ReturnType<typeof normalizeTrigger> | null} */
+  let requested = null;
+  if (hasTrigger) {
+    try {
+      requested = normalizeTrigger(body.trigger);
+    } catch (error) {
+      if (error instanceof TriggerError) return refuse(error.message);
+      throw error;
+    }
+  }
+  // The row is locked while it is read and written, and only the fields the
+  // request names are changed, so a rename can neither undo a switch-off
+  // made at the same moment nor move the next run.
+  /** @type {any} */
+  let automation;
   try {
-    // The stored schedule is read again when it is only being switched on,
-    // so one this code can no longer read is refused rather than left due.
-    trigger = normalizeTrigger(hasTrigger ? body.trigger : existing.trigger);
+    automation = await sql.begin(async (tx) => {
+      const [existing] = await tx`
+        SELECT trigger, enabled, next_run_at AS "nextRunAt"
+        FROM automations WHERE id = ${id} AND user_id = ${userId}
+        FOR UPDATE
+      `;
+      if (!existing) return null;
+      const enabled = hasEnabled ? body.enabled : Boolean(existing.enabled);
+      // The next run is worked out afresh only when the schedule changes or
+      // the automation is switched back on: from now, never from a time in
+      // the past that the next tick would run at once. Any other change
+      // leaves it as it is.
+      let next = enabled ? existing.nextRunAt : null;
+      if (enabled && (requested || !existing.enabled)) {
+        // A stored schedule is read again when it is only being switched on,
+        // so one this code can no longer read is refused rather than left due.
+        next = nextRunAt(requested ?? normalizeTrigger(existing.trigger), now);
+      }
+      const [updated] = await tx`
+        UPDATE automations SET
+          name = CASE WHEN ${hasName}::boolean THEN ${cleanName(body.name)} ELSE name END,
+          trigger = CASE WHEN ${hasTrigger}::boolean THEN ${sql.json(requested)} ELSE trigger END,
+          enabled = ${enabled},
+          next_run_at = ${next},
+          updated_at = now()
+        WHERE id = ${id} AND user_id = ${userId}
+        RETURNING id, name, handler, trigger, enabled, next_run_at AS "nextRunAt",
+                  created_at AS "createdAt"
+      `;
+      return updated;
+    });
   } catch (error) {
     if (error instanceof TriggerError) return refuse(error.message);
     throw error;
   }
-  const enabled = hasEnabled ? body.enabled : Boolean(existing.enabled);
-  // Worked out afresh on every save: switching an automation back on, or
-  // changing its time, must never leave a time in the past that the next
-  // tick would run at once.
-  const next = enabled ? nextRunAt(trigger, now) : null;
-  const [automation] = await sql`
-    UPDATE automations SET
-      name = CASE WHEN ${hasName}::boolean THEN ${cleanName(body.name)} ELSE name END,
-      trigger = ${sql.json(trigger)},
-      enabled = ${enabled},
-      next_run_at = ${next},
-      updated_at = now()
-    WHERE id = ${id} AND user_id = ${userId}
-    RETURNING id, name, handler, trigger, enabled, next_run_at AS "nextRunAt",
-              created_at AS "createdAt"
-  `;
   if (!automation) return refuse('Automation not found', 404);
   return Response.json({ automation });
 }

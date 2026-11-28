@@ -366,28 +366,46 @@ automation is a row in `automations` (migration `0120`) with two parts:
   a wall-clock time on chosen days of the week in the person's own zone, so it
   stays at the same local time across a clock change.
 
+A time the clocks skip runs at the instant they jump: 02:30 on a night that
+goes from 02:00 straight to 03:00 runs at 03:00. A time that happens twice,
+when the clocks go back, runs once, at the first of the two.
+
 The one job so far is `reschedule_overdue`. It moves every open task whose due
 date has passed to today, changing only the date: a repeating task keeps its
-schedule and a timed task keeps its time. It moves up to 100 tasks a run. Tasks
-mirrored from Todoist are left alone while that connection syncs tasks, because
-a mirror's date comes from Todoist and the next sync would put it back.
+schedule and a timed task keeps its time. It moves up to 100 tasks a run,
+oldest first. Tasks mirrored from Todoist are left alone while that connection
+syncs tasks, because a mirror's date comes from Todoist and the next sync would
+put it back; they are left out before the 100 are chosen, so a backlog of them
+never holds the other tasks up. Each move carries the due date the run read
+(`ifDueDate`) and `ifOpen`, and `PATCH /task-items` refuses it with `409` when
+the person has since given the task another date or completed it, so their
+newer edit wins.
 
-The Worker's cron runs every five minutes. Each tick claims the automations
-whose `next_run_at` has passed, at most ten, in one transaction that moves
-`next_run_at` on to the schedule's next time and writes an `automation_runs` row
-as `running`. The runs happen after that transaction commits, so a scheduled
-time is run at most once, and a run whose invocation died is marked failed by a
-later tick once it is 15 minutes old. `POST /automations/run` runs one
-automation straight away, recorded as a `manual` run, without moving its
-schedule.
+The Worker's cron runs every five minutes. Each tick takes the automations
+whose `next_run_at` has passed one at a time, oldest first and at most ten. For
+each, one transaction moves `next_run_at` on to the schedule's next time and
+writes an `automation_runs` row as `running`; the job runs after that
+transaction commits. So a scheduled time is run at most once, an automation the
+tick never reached is still due at the next tick, and a run whose invocation
+died is marked failed by a later tick once it is 15 minutes old. A failure to
+record one run's outcome is reported and does not stop the automations after
+it. `POST /automations/run` runs one automation straight away, recorded as a
+`manual` run, without moving its schedule.
+
+`PATCH /automations` changes only the fields it is given, with the row locked
+while it is read and written. The next run is worked out again only when the
+schedule changes or the automation is switched back on, so a rename never moves
+it. `POST /automations` counts and inserts under a per-account lock, so the
+limit of 20 holds when two saves arrive together.
 
 A job changes Cookie's data as the automation's owner through the owning
 Worker's `Internal` entrypoint, not with SQL of its own, so a run goes through
 the same validation, search indexing and Todoist handling as the same change
 made in the app. Only `cookie-web-tasks` is bound so far.
 
-To deploy, merge the migration first, then deploy `cookie-web-tasks` if it has
-changed, then `cookie-web-automations`. The Worker needs no secret beyond
+To deploy, merge the migration first, then deploy `cookie-web-tasks`, which has
+to know `ifDueDate` and `ifOpen` (an older one ignores them and would let a run
+overwrite a newer edit), then `cookie-web-automations`. The Worker needs no secret beyond
 `SENTRY_DSN`. Its custom domain, `automations-api.infinitywave.online`, is
 created by the first deploy.
 

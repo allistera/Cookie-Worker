@@ -47,26 +47,46 @@ function counted(count, noun) {
  */
 async function rescheduleOverdue({ sql, tasks, identity, timeZone, now }) {
   const today = localDate(timeZone, now);
-  const overdue = await sql`
-    SELECT t.id,
-           (t.todoist_id IS NOT NULL AND EXISTS (
-              SELECT 1 FROM todoist_connections c
-              WHERE c.user_id = t.user_id AND c.sync_tasks)) AS mirrored
-    FROM task_items t
-    WHERE t.user_id = ${identity.userId} AND t.kind = 'task' AND t.completed_at IS NULL
-      AND t.due_date < ${today}::date
-    ORDER BY t.due_date, t.position
-    LIMIT 1000
+  // Counted apart from the rows below, so the tasks this run may move are
+  // chosen before any limit applies: a long backlog of Todoist mirrors can
+  // never crowd them out.
+  const [counts] = await sql`
+    SELECT count(*) FILTER (WHERE mirrored)::int AS mirrored,
+           count(*) FILTER (WHERE NOT mirrored)::int AS own
+    FROM (
+      SELECT (t.todoist_id IS NOT NULL AND EXISTS (
+                SELECT 1 FROM todoist_connections c
+                WHERE c.user_id = t.user_id AND c.sync_tasks)) AS mirrored
+      FROM task_items t
+      WHERE t.user_id = ${identity.userId} AND t.kind = 'task' AND t.completed_at IS NULL
+        AND t.due_date < ${today}::date
+    ) overdue
   `;
-  const mirrored = overdue.filter((task) => task.mirrored).length;
-  const own = overdue.filter((task) => !task.mirrored);
+  const mirrored = Number(counts?.mirrored ?? 0);
+  const waiting = Number(counts?.own ?? 0);
+  const own = waiting
+    ? await sql`
+        SELECT t.id, to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate"
+        FROM task_items t
+        WHERE t.user_id = ${identity.userId} AND t.kind = 'task' AND t.completed_at IS NULL
+          AND t.due_date < ${today}::date
+          AND NOT (t.todoist_id IS NOT NULL AND EXISTS (
+                SELECT 1 FROM todoist_connections c
+                WHERE c.user_id = t.user_id AND c.sync_tasks))
+        ORDER BY t.due_date, t.position, t.id
+        LIMIT ${MAX_MOVES_PER_RUN}
+      `
+    : [];
   let moved = 0;
   let failed = 0;
-  for (const task of own.slice(0, MAX_MOVES_PER_RUN)) {
+  for (const task of own) {
+    // ifDueDate and ifOpen carry what this run read to the Tasks Worker,
+    // which refuses the move with 409 when the person has since given the
+    // task another date or completed it: their newer edit wins.
     const { status } = await tasks.call(identity, {
       method: 'PATCH',
       path: '/task-items',
-      body: { id: task.id, dueDate: today },
+      body: { id: task.id, dueDate: today, ifDueDate: task.dueDate, ifOpen: true },
     });
     if (status >= 200 && status < 300) moved += 1;
     // 404 and 409: the task was deleted or changed while the run was under
@@ -74,10 +94,8 @@ async function rescheduleOverdue({ sql, tasks, identity, timeZone, now }) {
     else if (status !== 404 && status !== 409) failed += 1;
   }
   const notes = [];
-  if (own.length > MAX_MOVES_PER_RUN) {
-    notes.push(
-      `${counted(own.length - MAX_MOVES_PER_RUN, 'more task')} will move on the next run.`,
-    );
+  if (waiting > own.length) {
+    notes.push(`${counted(waiting - own.length, 'more task')} will move on the next run.`);
   }
   if (mirrored) {
     notes.push(

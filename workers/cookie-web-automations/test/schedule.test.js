@@ -84,6 +84,47 @@ describe('nextRunAt', () => {
     );
   });
 
+  test('runs at the instant the clocks jump when its time falls in the skipped hour', () => {
+    // New York goes from 02:00 straight to 03:00 on Sunday 8 March 2026, at
+    // 07:00 UTC. 02:30 never happens that day: the run is at 03:00 local,
+    // not at 01:30, an hour before the time asked for.
+    const sunday = trigger({ time: '02:30', days: ['sun'], timeZone: 'America/New_York' });
+    expect(nextRunAt(sunday, new Date('2026-03-07T12:00:00Z'))).toEqual(
+      new Date('2026-03-08T07:00:00Z'),
+    );
+    // London skips 01:00 to 02:00 on 29 March 2026, at 01:00 UTC.
+    expect(
+      nextRunAt(trigger({ time: '01:30', days: ['sun'] }), new Date('2026-03-28T12:00:00Z')),
+    ).toEqual(new Date('2026-03-29T01:00:00Z'));
+    // The week after, 02:30 exists again and is kept exactly.
+    expect(nextRunAt(sunday, new Date('2026-03-08T07:00:00Z'))).toEqual(
+      new Date('2026-03-15T06:30:00Z'),
+    );
+  });
+
+  test('runs once, at the first of the two, when its time happens twice', () => {
+    // New York repeats 01:00 to 02:00 on Sunday 1 November 2026: 01:30 comes
+    // at 05:30 UTC and again at 06:30 UTC.
+    const sunday = trigger({ time: '01:30', days: ['sun'], timeZone: 'America/New_York' });
+    expect(nextRunAt(sunday, new Date('2026-10-31T12:00:00Z'))).toEqual(
+      new Date('2026-11-01T05:30:00Z'),
+    );
+    expect(nextRunAt(sunday, new Date('2026-11-01T05:30:00Z'))).toEqual(
+      new Date('2026-11-08T06:30:00Z'),
+    );
+  });
+
+  test('keeps a half-hour clock change exact', () => {
+    // Lord Howe Island goes from 02:00 to 02:30 on 4 October 2026, at 15:30
+    // UTC the day before, so 02:30 exists and is the jump itself.
+    expect(
+      nextRunAt(
+        trigger({ time: '02:30', days: ['sun'], timeZone: 'Australia/Lord_Howe' }),
+        new Date('2026-10-03T00:00:00Z'),
+      ),
+    ).toEqual(new Date('2026-10-03T15:30:00Z'));
+  });
+
   test('skips to the next chosen day of the week', () => {
     // 28 November 2026 is a Saturday.
     expect(nextRunAt(trigger({ days: ['mon', 'wed'] }), new Date('2026-11-28T15:00:00Z'))).toEqual(

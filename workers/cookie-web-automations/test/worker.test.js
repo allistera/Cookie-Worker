@@ -117,7 +117,10 @@ describe('routing', () => {
   });
 
   test('creates an automation from a JSON body', async () => {
-    mockQuery.mockResolvedValueOnce([{ count: 0 }]).mockResolvedValueOnce([{ id: ID }]);
+    mockQuery
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ count: 0 }])
+      .mockResolvedValueOnce([{ id: ID }]);
 
     const response = await send(
       request('/automations', {
@@ -131,7 +134,7 @@ describe('routing', () => {
 
   test('routes PATCH and DELETE to the caller’s automation', async () => {
     mockQuery
-      .mockResolvedValueOnce([{ trigger: TRIGGER, enabled: true }])
+      .mockResolvedValueOnce([{ trigger: TRIGGER, enabled: true, nextRunAt: null }])
       .mockResolvedValueOnce([{ id: ID, enabled: false }]);
     const patched = await send(
       request('/automations', { method: 'PATCH', json: { id: ID, enabled: false } }),
@@ -156,7 +159,8 @@ describe('routing', () => {
         },
       ])
       .mockResolvedValueOnce([{ id: 'run-1', startedAt: '2026-11-28T15:00:00.000Z' }])
-      .mockResolvedValueOnce([{ id: 'task-1', mirrored: false }]);
+      .mockResolvedValueOnce([{ mirrored: 0, own: 1 }])
+      .mockResolvedValueOnce([{ id: 'task-1', dueDate: '2026-11-20' }]);
 
     const response = await send(request('/automations/run', { method: 'POST', json: { id: ID } }));
 
@@ -242,13 +246,14 @@ describe('scheduled', () => {
       ])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ id: 'run-1' }])
-      .mockResolvedValueOnce([{ id: 'task-1', mirrored: false }]);
+      .mockResolvedValueOnce([{ mirrored: 0, own: 1 }])
+      .mockResolvedValueOnce([{ id: 'task-1', dueDate: '2026-11-20' }]);
 
     await tick();
 
     expect(tasksCall).toHaveBeenCalledTimes(1);
     expect(tasksCall.mock.calls[0][1]).toMatchObject({
-      body: { id: 'task-1', dueDate: '2026-11-30' },
+      body: { id: 'task-1', dueDate: '2026-11-30', ifDueDate: '2026-11-20', ifOpen: true },
     });
     expect(sqlEnd).toHaveBeenCalled();
   });
