@@ -1,0 +1,63 @@
+/// <reference types="vite/client" />
+import postgres from 'postgres';
+import { expect, test } from 'vitest';
+import { createAutomation } from '../src/automations.js';
+
+const databaseUrl = import.meta.env.SCREENING_RETENTION_TEST_DATABASE_URL;
+
+const USER_ID = '11111111-1111-4111-8111-111111111111';
+const TRIGGER = { type: 'schedule', time: '00:00', days: ['mon'], timeZone: 'Europe/London' };
+const NOW = new Date('2026-11-28T15:00:00Z');
+
+// Real Postgres, two connections: the account limit has to hold when two
+// saves arrive together, which a mocked sql cannot show.
+test.skipIf(!databaseUrl)(
+  'two saves at once cannot take an account past its limit',
+  async () => {
+    const schema = `automation_limit_${Date.now()}`;
+    const admin = postgres(/** @type {string} */ (databaseUrl), { max: 1, onnotice: () => {} });
+    const connect = () =>
+      postgres(/** @type {string} */ (databaseUrl), {
+        max: 1,
+        connection: { search_path: schema },
+      });
+    const clients = [connect(), connect(), connect(), connect()];
+    try {
+      await admin.unsafe(`
+        CREATE SCHEMA ${schema};
+        CREATE TABLE ${schema}.automations (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          user_id uuid NOT NULL,
+          name text NOT NULL,
+          handler text NOT NULL,
+          trigger jsonb NOT NULL,
+          enabled boolean NOT NULL DEFAULT true,
+          next_run_at timestamptz,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now()
+        );
+        INSERT INTO ${schema}.automations (user_id, name, handler, trigger)
+        SELECT '${USER_ID}', 'Existing ' || n, 'reschedule_overdue', '{}'::jsonb
+        FROM generate_series(1, 19) AS n;
+      `);
+
+      // One place left, four saves racing for it.
+      const responses = await Promise.all(
+        clients.map((sql) =>
+          createAutomation(sql, USER_ID, { handler: 'reschedule_overdue', trigger: TRIGGER }, NOW),
+        ),
+      );
+
+      expect(responses.map((response) => response.status).sort()).toEqual([201, 409, 409, 409]);
+      const [{ count }] = await admin.unsafe(
+        `SELECT count(*)::int AS count FROM ${schema}.automations`,
+      );
+      expect(count).toBe(20);
+    } finally {
+      await Promise.all(clients.map((sql) => sql.end({ timeout: 2 })));
+      await admin.unsafe(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await admin.end({ timeout: 2 });
+    }
+  },
+  20_000,
+);

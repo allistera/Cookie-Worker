@@ -422,7 +422,9 @@ function fetchOwnedTaskItem(sql, userId, id) {
 
 /**
  * PATCH /task-items — { id, content?, description?, projectId?, parentId?,
- * dueDate?, dueTime?, timeZone?, durationMinutes?, labels?, priority?, completed?, recurrence?, today?, expectedDueDate? }. projectId: null moves the task to the
+ * dueDate?, dueTime?, timeZone?, durationMinutes?, labels?, priority?, completed?, recurrence?, today?, expectedDueDate?,
+ * ifDueDate?, ifOpen? }. ifDueDate and ifOpen are preconditions: the change is refused with 409 when the
+ * task's due date is no longer ifDueDate, or ifOpen is true and the task is completed. projectId: null moves the task to the
  * Inbox; priority: null resets it to the default (4). List order is not a
  * per-row field: see reorderTaskItems. A divider only ever moves between
  * projects; every other change is refused.
@@ -586,6 +588,20 @@ async function updateTaskItemUnlocked(sql, userId, body, env) {
   ) {
     return Response.json(
       { error: 'This occurrence has already changed. Reload the tasks.' },
+      { status: 409 },
+    );
+  }
+  // Preconditions for a caller that chose this task from a read of its own
+  // (an automation moving overdue tasks): `ifDueDate` is the due date it
+  // saw, `ifOpen` that the task was not completed. The person may have
+  // changed the task since, and their newer edit wins. The UPDATE below
+  // refuses a change made after this handler's own read.
+  if (
+    (Object.hasOwn(body, 'ifDueDate') && (body.ifDueDate ?? null) !== (existing.dueDate ?? null)) ||
+    (body.ifOpen === true && existing.completedAt)
+  ) {
+    return Response.json(
+      { error: 'The task changed. Reload the tasks and try again.' },
       { status: 409 },
     );
   }

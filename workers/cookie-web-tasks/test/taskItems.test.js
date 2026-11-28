@@ -248,6 +248,60 @@ describe('PATCH /task-items', () => {
     expect((await response.json()).item.content).toBe('Renamed');
   });
 
+  describe('preconditions from a caller that chose the task earlier', () => {
+    const overdue = { id: ITEM_ID, kind: 'task', dueDate: '2026-11-20', completedAt: null };
+    const move = { id: ITEM_ID, dueDate: '2026-11-28', ifDueDate: '2026-11-20', ifOpen: true };
+
+    it('moves the task when it is still open on the date the caller saw', async () => {
+      const sql = createMockSql([[overdue], [{ id: ITEM_ID, dueDate: '2026-11-28' }]]);
+
+      const response = await updateTaskItem(sql, USER_ID, move);
+
+      expect(response.status).toBe(200);
+      // The write also refuses a change made after this handler's own read.
+      expect(sql.calls[1].text).toContain('t.due_date IS NOT DISTINCT FROM');
+    });
+
+    it('keeps a date the person set after the caller chose the task', async () => {
+      // Moved to next week between the automation's read and its PATCH.
+      const sql = createMockSql([[{ ...overdue, dueDate: '2026-12-05' }]]);
+
+      const response = await updateTaskItem(sql, USER_ID, move);
+
+      expect(response.status).toBe(409);
+      expect(sql.calls).toHaveLength(1);
+    });
+
+    it('keeps a cleared date, and matches a task that had none', async () => {
+      const cleared = createMockSql([[{ ...overdue, dueDate: null }]]);
+      expect((await updateTaskItem(cleared, USER_ID, move)).status).toBe(409);
+
+      const undated = createMockSql([[{ ...overdue, dueDate: null }], [{ id: ITEM_ID }]]);
+      const response = await updateTaskItem(undated, USER_ID, { ...move, ifDueDate: null });
+      expect(response.status).toBe(200);
+    });
+
+    it('leaves a task completed after the caller chose it', async () => {
+      const sql = createMockSql([[{ ...overdue, completedAt: '2026-11-27 09:00:00+00' }]]);
+
+      const response = await updateTaskItem(sql, USER_ID, move);
+
+      expect(response.status).toBe(409);
+      expect(sql.calls).toHaveLength(1);
+    });
+
+    it('asks nothing of a request that names no precondition', async () => {
+      const sql = createMockSql([
+        [{ ...overdue, dueDate: '2026-12-05', completedAt: '2026-11-27 09:00:00+00' }],
+        [{ id: ITEM_ID, dueDate: '2026-11-28' }],
+      ]);
+
+      const response = await updateTaskItem(sql, USER_ID, { id: ITEM_ID, dueDate: '2026-11-28' });
+
+      expect(response.status).toBe(200);
+    });
+  });
+
   // Completion stamps a time rather than deleting, so history survives and
   // un-completing is clearing the column.
   it('stamps completed_at when completed is true and clears it when false', async () => {
