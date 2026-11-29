@@ -29,9 +29,9 @@
   // near the browser (README, "Worker placement").
   "placement": { "region": "aws:us-east-1" },
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "a276ebeb4ec84d33b050614b6b5020e5" }],
-  // A run can wait on another Worker for minutes (AI Today is rebuilt by
-  // data-enricher, through cookie-web-tasks), which is wall-clock time, not
-  // CPU time.
+  // A run waits on OpenAI, and can wait on another Worker for minutes (AI
+  // Today is rebuilt by data-enricher, through cookie-web-tasks). That is
+  // wall-clock time, not CPU time.
   // An automation changes Cookie's data through the API Worker that owns it,
   // over that Worker's service-binding-only Internal entrypoint
   // (shared/internal-entrypoint.js), so a run goes through the same
@@ -60,5 +60,11 @@
     // Today automation (src/systemAutomations.js). Must match
     // cookie-web-tasks' and data-enricher's OWNER_EMAIL.
     "OWNER_EMAIL": "allisteraall@gmail.com",
+    // Every run asks an OpenAI model to carry out the automation's AI Task
+    // (src/agent.js), with the OPENAI_API_KEY secret. Calls go through
+    // Cloudflare AI Gateway once AI_GATEWAY_ID names a gateway, as in
+    // cookie-web-tasks. OPENAI_AUTOMATION_MODEL overrides gpt-6-luna.
+    "CLOUDFLARE_ACCOUNT_ID": "b581e48529728e578cea1d0b0a2ecab3",
+    "AI_GATEWAY_ID": "cookie",
   },
 }

@@ -1,24 +1,32 @@
-// When an automation runs. A trigger is stored in one of two shapes, both on
-// chosen days of the week in a named time zone, so a wall-clock time stays
-// where it is across a clock change:
+// When an automation runs. A trigger is a cron expression read in a named
+// time zone, so a wall-clock time stays where it is across a clock change:
+//
+//   {type: 'cron', expression: 'minute hour day-of-month month day-of-week',
+//    timeZone}
+//
+// The five fields are standard cron: a number, a range (9-17), a list
+// (1,15), a step (*/2, 9-17/2) or *. Days of the week are 0 to 7 (0 and 7
+// are Sunday) or sun to sat. When both day fields are restricted a day
+// matching either one runs, as cron has it. The minute is a single number:
+// every run asks a model to do the work, so an automation runs at most once
+// an hour.
+//
+// The two shapes this Worker stored before cron are still read, as the cron
+// expression they amount to:
 //
 //   {type: 'schedule', time: 'HH:MM', days, timeZone}
-//     once a day, at that time.
 //   {type: 'interval', intervalHours, startHour, endHour, days, timeZone}
-//     on the hour, every intervalHours from startHour up to and including
-//     endHour: 09:00, 11:00 ... for every 2 hours from 9 to 19.
 
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
-const INTERVALS = [1, 2, 3, 4, 6, 12];
+const MAX_EXPRESSION_LENGTH = 100;
 
 /**
- * @typedef {{type: 'schedule', time: string, days: string[], timeZone: string}} ScheduleTrigger
+ * @typedef {{type: 'cron', expression: string, timeZone: string}} Trigger
  * @typedef {{
- *   type: 'interval', intervalHours: number, startHour: number, endHour: number,
- *   days: string[], timeZone: string,
- * }} IntervalTrigger
- * @typedef {ScheduleTrigger | IntervalTrigger} Trigger
+ *   minute: number, hours: number[], daysOfMonth: Set<number>, months: Set<number>,
+ *   daysOfWeek: Set<number>, anyDayOfMonth: boolean, anyDayOfWeek: boolean,
+ * }} Cron
  */
 
 /** A trigger the API cannot accept; the message is shown to the person. */
@@ -122,41 +130,121 @@ function instantOf(timeZone, year, month, day, hour, minute) {
   return high;
 }
 
-/** @param {unknown} value */
-function isHour(value) {
-  return Number.isInteger(value) && Number(value) >= 0 && Number(value) <= 23;
+/**
+ * The numbers one cron field names, in order.
+ *
+ * @param {string} field
+ * @param {string} name What the field is called in a refusal.
+ * @param {number} min @param {number} max
+ * @param {readonly string[]} [words] Names for the values from `min` up.
+ * @returns {number[]}
+ */
+function fieldValues(field, name, min, max, words = []) {
+  const refuse = () => new TriggerError(`The ${name} "${field}" is not a cron value`);
+  /** @param {string} text */
+  const number = (text) => {
+    const word = words.indexOf(text);
+    if (word !== -1) return min + word;
+    if (!/^\d{1,2}$/.test(text)) throw refuse();
+    return Number(text);
+  };
+  /** @type {Set<number>} */
+  const values = new Set();
+  for (const part of field.split(',')) {
+    const [range, stepText, ...rest] = part.split('/');
+    if (rest.length || stepText === '') throw refuse();
+    const step = stepText === undefined ? 1 : number(stepText);
+    let low = min;
+    let high = max;
+    if (range !== '*') {
+      const ends = range.split('-');
+      if (ends.length > 2) throw refuse();
+      low = number(ends[0]);
+      // A lone number with a step runs from it to the end: 9/2 is 9-23/2.
+      high = ends.length === 2 ? number(ends[1]) : stepText === undefined ? low : max;
+    }
+    if (step < 1 || low < min || high > max || low > high) throw refuse();
+    for (let value = low; value <= high; value += step) values.add(value);
+  }
+  return [...values].sort((a, b) => a - b);
 }
 
 /**
+ * Reads a five-field cron expression.
+ *
+ * @param {string} expression
+ * @returns {Cron}
+ */
+function parseCron(expression) {
+  const fields = expression.split(' ');
+  if (fields.length !== 5) {
+    throw new TriggerError(
+      'A schedule is five cron fields: minute, hour, day of month, month and day of week',
+    );
+  }
+  const [minute, hour, dayOfMonth, month, dayOfWeek] = fields;
+  if (!/^\d{1,2}$/.test(minute) || Number(minute) > 59) {
+    throw new TriggerError(
+      'The minute must be one number from 0 to 59: an automation runs at most once an hour',
+    );
+  }
+  return {
+    minute: Number(minute),
+    hours: fieldValues(hour, 'hour', 0, 23),
+    daysOfMonth: new Set(fieldValues(dayOfMonth, 'day of the month', 1, 31)),
+    months: new Set(fieldValues(month, 'month', 1, 12)),
+    // 7 is Sunday too.
+    daysOfWeek: new Set(
+      fieldValues(dayOfWeek, 'day of the week', 0, 7, DAYS).map((day) => day % 7),
+    ),
+    anyDayOfMonth: dayOfMonth.startsWith('*'),
+    anyDayOfWeek: dayOfWeek.startsWith('*'),
+  };
+}
+
+/**
+ * The cron expression one of the two earlier trigger shapes amounts to, or
+ * null when it is not a complete one.
+ *
+ * @param {any} input
+ * @returns {string | null}
+ */
+function earlierShape(input) {
+  const days = Array.isArray(input.days) ? DAYS.filter((day) => input.days.includes(day)) : [];
+  if (!days.length) return null;
+  const on = days.length === DAYS.length ? '*' : days.map((day) => DAYS.indexOf(day)).join(',');
+  if (input.type === 'schedule') {
+    const time = typeof input.time === 'string' ? TIME.exec(input.time) : null;
+    return time ? `${Number(time[2])} ${Number(time[1])} * * ${on}` : null;
+  }
+  const { intervalHours, startHour, endHour } = input;
+  if (![intervalHours, startHour, endHour].every(Number.isInteger)) return null;
+  const hours = `${startHour}-${endHour}${intervalHours > 1 ? `/${intervalHours}` : ''}`;
+  return `0 ${hours} * * ${on}`;
+}
+
+// Any instant: whether an expression ever runs does not depend on when it is
+// asked.
+const EPOCH = new Date(0);
+
+/**
  * Reads a trigger from a request body or a stored row, refusing anything
- * that is not a complete schedule of one of the two shapes.
+ * that is not a cron expression that runs at some time.
  *
  * @param {any} input
  * @returns {Trigger}
  */
 export function normalizeTrigger(input) {
   const type = input && typeof input === 'object' ? input.type : null;
-  if (type !== 'schedule' && type !== 'interval') {
-    throw new TriggerError('trigger must be a schedule');
+  /** @type {string | null} */
+  let expression = null;
+  if (type === 'cron' && typeof input.expression === 'string') {
+    expression = input.expression.trim().toLowerCase().split(/\s+/).join(' ');
+  } else if (type === 'schedule' || type === 'interval') {
+    expression = earlierShape(input);
   }
-  if (type === 'schedule' && (typeof input.time !== 'string' || !TIME.test(input.time))) {
-    throw new TriggerError('trigger.time must be a 24-hour HH:MM time');
-  }
-  if (type === 'interval') {
-    if (!INTERVALS.includes(input.intervalHours)) {
-      throw new TriggerError('trigger.intervalHours must be 1, 2, 3, 4, 6 or 12');
-    }
-    if (!isHour(input.startHour) || !isHour(input.endHour) || input.startHour > input.endHour) {
-      throw new TriggerError(
-        'trigger.startHour and trigger.endHour must be hours from 0 to 23, start first',
-      );
-    }
-  }
-  const days = Array.isArray(input.days) ? DAYS.filter((day) => input.days.includes(day)) : [];
-  if (!days.length || days.length !== new Set(input.days).size) {
-    throw new TriggerError(
-      'trigger.days must list at least one of sun, mon, tue, wed, thu, fri, sat',
-    );
+  if (!expression || expression.length > MAX_EXPRESSION_LENGTH) {
+    throw new TriggerError('trigger must be a cron schedule');
   }
   const timeZone = typeof input.timeZone === 'string' ? input.timeZone.trim() : '';
   try {
@@ -165,34 +253,16 @@ export function normalizeTrigger(input) {
   } catch {
     throw new TriggerError('trigger.timeZone must be an IANA time zone such as Europe/London');
   }
-  if (type === 'schedule') return { type, time: input.time, days, timeZone };
-  return {
-    type,
-    intervalHours: input.intervalHours,
-    startHour: input.startHour,
-    endHour: input.endHour,
-    days,
-    timeZone,
-  };
+  /** @type {Trigger} */
+  const trigger = { type: 'cron', expression, timeZone };
+  // Parsed here, and run forward once, so a schedule that never falls on a
+  // real date (30 February) is refused when it is saved.
+  nextRunAt(trigger, EPOCH);
+  return trigger;
 }
 
-/**
- * The wall-clock times a trigger falls on within one day, earliest first.
- *
- * @param {Trigger} trigger
- * @returns {{hour: number, minute: number}[]}
- */
-function timesOfDay(trigger) {
-  if (trigger.type === 'schedule') {
-    const [hour, minute] = trigger.time.split(':').map(Number);
-    return [{ hour, minute }];
-  }
-  const times = [];
-  for (let hour = trigger.startHour; hour <= trigger.endHour; hour += trigger.intervalHours) {
-    times.push({ hour, minute: 0 });
-  }
-  return times;
-}
+// Far enough to reach 29 February from any day.
+const DAYS_AHEAD = 8 * 366;
 
 /**
  * The first instant after `after` that the trigger falls on.
@@ -202,26 +272,30 @@ function timesOfDay(trigger) {
  * @returns {Date}
  */
 export function nextRunAt(trigger, after) {
-  const times = timesOfDay(trigger);
+  const cron = parseCron(trigger.expression);
   const start = wallClock(trigger.timeZone, after);
-  // Today and the seven days after it: a schedule with one day whose times
-  // have all passed today next falls a week on.
-  for (let offset = 0; offset <= 7; offset += 1) {
+  for (let offset = 0; offset <= DAYS_AHEAD; offset += 1) {
     const date = new Date(Date.UTC(start.year, start.month - 1, start.day + offset));
-    if (!trigger.days.includes(DAYS[date.getUTCDay()])) continue;
-    for (const { hour, minute } of times) {
+    if (!cron.months.has(date.getUTCMonth() + 1)) continue;
+    const dayOfMonth = cron.daysOfMonth.has(date.getUTCDate());
+    const dayOfWeek = cron.daysOfWeek.has(date.getUTCDay());
+    // Cron's rule: with both day fields restricted, either one is enough.
+    const runs =
+      cron.anyDayOfMonth || cron.anyDayOfWeek ? dayOfMonth && dayOfWeek : dayOfMonth || dayOfWeek;
+    if (!runs) continue;
+    for (const hour of cron.hours) {
       const instant = instantOf(
         trigger.timeZone,
         date.getUTCFullYear(),
         date.getUTCMonth() + 1,
         date.getUTCDate(),
         hour,
-        minute,
+        cron.minute,
       );
       // Strictly after: an hour the clocks skip lands on the same instant as
       // the hour that follows it, and runs once.
       if (instant > after.getTime()) return new Date(instant);
     }
   }
-  throw new RangeError('The trigger has no day to run on');
+  throw new TriggerError('That schedule never falls on a real date');
 }

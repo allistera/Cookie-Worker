@@ -46,3 +46,60 @@ export function createTasksService(respond = () => ({ status: 200, body: {} })) 
     }),
   };
 }
+
+/**
+ * A final answer from an automation's model, as the Responses API sends it.
+ *
+ * @param {{succeeded: boolean, summary: string}} outcome
+ */
+export function modelAnswer(outcome) {
+  return {
+    status: 'completed',
+    output: [
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: JSON.stringify(outcome) }],
+      },
+    ],
+  };
+}
+
+/**
+ * One tool call from an automation's model, as the Responses API sends it.
+ *
+ * @param {string} callId @param {string} name @param {unknown} [args]
+ */
+export function modelToolCall(callId, name, args = {}) {
+  return {
+    type: 'function_call',
+    id: `fc_${callId}`,
+    call_id: callId,
+    name,
+    arguments: JSON.stringify(args),
+  };
+}
+
+/**
+ * A stand-in for the Responses API, passed as `fetchImpl`: it answers each
+ * request with the next payload (a model that says it is done once they run
+ * out) and keeps each request with its body parsed as it was sent.
+ *
+ * @param {unknown[]} [payloads]
+ */
+export function createResponsesApi(payloads = []) {
+  const queue = [...payloads];
+  /** @type {{method: string, headers: Record<string, string>, body: any}[]} */
+  const requests = [];
+  const fetchImpl = vi.fn(async (/** @type {unknown} */ _url, /** @type {any} */ init) => {
+    requests.push({ method: init.method, headers: init.headers, body: JSON.parse(init.body) });
+    return Response.json(
+      queue.length ? queue.shift() : modelAnswer({ succeeded: true, summary: 'Done.' }),
+    );
+  });
+  return {
+    fetchImpl: /** @type {typeof fetch} */ (/** @type {unknown} */ (fetchImpl)),
+    mock: fetchImpl,
+    requests,
+  };
+}

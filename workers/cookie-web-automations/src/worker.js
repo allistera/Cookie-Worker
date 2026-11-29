@@ -22,17 +22,21 @@ const SERVICE = 'cookie-web-automations';
 
 /**
  * The bindings a run uses. Wrangler types a service binding as a plain
- * fetcher; the entrypoint's `call` method is declared in handlers.js.
+ * fetcher; the entrypoint's `call` method is declared in jobTools.js.
  *
  * @param {import('./sentry.js').AutomationsEnv} env
  * @returns {import('./runner.js').RunnerEnv}
  */
 function runnerEnv(env) {
   return {
-    TASKS: /** @type {import('./handlers.js').InternalService} */ (
+    TASKS: /** @type {import('./jobTools.js').InternalService} */ (
       /** @type {unknown} */ (env.TASKS)
     ),
     OWNER_EMAIL: env.OWNER_EMAIL,
+    OPENAI_API_KEY: env.OPENAI_API_KEY,
+    OPENAI_AUTOMATION_MODEL: env.OPENAI_AUTOMATION_MODEL,
+    CLOUDFLARE_ACCOUNT_ID: env.CLOUDFLARE_ACCOUNT_ID,
+    AI_GATEWAY_ID: env.AI_GATEWAY_ID,
   };
 }
 

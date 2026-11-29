@@ -129,6 +129,7 @@ async function openAiErrorCode(response) {
  *   reasoningEffort?: 'none' | 'low' | 'medium' | 'high',
  *   format?: {name: string, schema: object},
  *   store?: boolean,
+ *   tools?: object[],
  * }} ResponsesBodyOptions
  */
 
@@ -137,10 +138,20 @@ async function openAiErrorCode(response) {
  * output cap, so every caller names its cap, and a reasoning effort is sent
  * only to models that accept one. Leaving the effort out keeps the model's
  * default, which can spend a small cap before any answer is written.
+ * `tools` are function tools the model may call; its calls come back as
+ * `function_call` items of the output.
  *
  * @param {ResponsesBodyOptions} options
  */
-export function responsesBody({ model, input, maxOutputTokens, reasoningEffort, format, store }) {
+export function responsesBody({
+  model,
+  input,
+  maxOutputTokens,
+  reasoningEffort,
+  format,
+  store,
+  tools,
+}) {
   return {
     model,
     ...(store === undefined ? {} : { store }),
@@ -149,6 +160,7 @@ export function responsesBody({ model, input, maxOutputTokens, reasoningEffort, 
       ? { reasoning: { effort: reasoningEffort } }
       : {}),
     input,
+    ...(tools?.length ? { tools } : {}),
     ...(format
       ? {
           text: {

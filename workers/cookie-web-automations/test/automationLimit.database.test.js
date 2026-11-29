@@ -6,7 +6,12 @@ import { createAutomation } from '../src/automations.js';
 const databaseUrl = import.meta.env.SCREENING_RETENTION_TEST_DATABASE_URL;
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';
-const TRIGGER = { type: 'schedule', time: '00:00', days: ['mon'], timeZone: 'Europe/London' };
+const TRIGGER = { type: 'cron', expression: '0 0 * * 1', timeZone: 'Europe/London' };
+const BODY = {
+  name: 'Clean slate',
+  instruction: 'Move every overdue task to today.',
+  trigger: TRIGGER,
+};
 const NOW = new Date('2026-11-28T15:00:00Z');
 
 // Real Postgres, two connections: the account limit has to hold when two
@@ -30,6 +35,7 @@ test.skipIf(!databaseUrl)(
           user_id uuid NOT NULL,
           name text NOT NULL,
           handler text NOT NULL,
+          instruction text NOT NULL DEFAULT '' CHECK (length(instruction) <= 2000),
           trigger jsonb NOT NULL,
           enabled boolean NOT NULL DEFAULT true,
           next_run_at timestamptz,
@@ -48,9 +54,7 @@ test.skipIf(!databaseUrl)(
 
       // One place left, four saves racing for it.
       const responses = await Promise.all(
-        clients.map((sql) =>
-          createAutomation(sql, USER_ID, { handler: 'reschedule_overdue', trigger: TRIGGER }, NOW),
-        ),
+        clients.map((sql) => createAutomation(sql, USER_ID, BODY, NOW)),
       );
 
       expect(responses.map((response) => response.status).sort()).toEqual([201, 409, 409, 409]);

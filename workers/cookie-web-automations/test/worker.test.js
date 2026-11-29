@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createResponsesApi, modelAnswer, modelToolCall } from './helpers.js';
 
 // Routing, CORS and auth wiring are what this file tests; the handlers have
 // their own tests against a mock sql, so the database is stubbed here.
@@ -42,14 +43,33 @@ const env = /** @type {any} */ ({
   AUTH0_AUDIENCE: 'https://cookie-web/api',
   ALLOWED_ORIGIN: PRODUCTION,
   TASKS: { call: tasksCall },
+  OPENAI_API_KEY: 'test-key',
 });
 const ID = '11111111-1111-4111-8111-111111111111';
-const TRIGGER = {
-  type: 'schedule',
-  time: '00:00',
-  days: ['mon'],
-  timeZone: 'Europe/London',
+const TRIGGER = { type: 'cron', expression: '0 0 * * 1', timeZone: 'Europe/London' };
+const INSTRUCTION = 'Move every overdue task to today.';
+const AUTOMATION = {
+  id: ID,
+  name: 'Clean slate',
+  userId: 'user-1',
+  email: 'owner@example.com',
+  handler: 'agent',
+  instruction: INSTRUCTION,
+  trigger: TRIGGER,
 };
+
+/**
+ * Stands in for OpenAI through the global fetch, which is what a run uses
+ * in the deployed Worker: a model that moves the overdue tasks and says so.
+ */
+function stubModel() {
+  const model = createResponsesApi([
+    { status: 'completed', output: [modelToolCall('call_1', 'cookie_reschedule_overdue_tasks')] },
+    modelAnswer({ succeeded: true, summary: 'Moved 1 overdue task to today.' }),
+  ]);
+  vi.stubGlobal('fetch', model.fetchImpl);
+  return model;
+}
 
 /** @param {string} path @param {RequestInit & {json?: unknown}} [init] */
 function request(path, { json, ...init } = {}) {
@@ -81,6 +101,10 @@ beforeEach(() => {
   mockQuery.mockReset().mockResolvedValue([]);
   tasksCall.mockClear();
   captureHandledException.mockClear();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe('routing', () => {
@@ -130,11 +154,19 @@ describe('routing', () => {
     const response = await send(
       request('/automations', {
         method: 'POST',
-        json: { handler: 'reschedule_overdue', trigger: TRIGGER },
+        json: { name: 'Clean slate', instruction: INSTRUCTION, trigger: TRIGGER },
       }),
     );
 
     expect(response.status).toBe(201);
+    expect(mockQuery.mock.calls[2].slice(1)).toEqual([
+      'user-1',
+      'Clean slate',
+      INSTRUCTION,
+      TRIGGER,
+      // The first run is worked out from the moment of the request.
+      expect.any(Date),
+    ]);
   });
 
   test('routes PATCH and DELETE to the caller’s automation', async () => {
@@ -151,18 +183,10 @@ describe('routing', () => {
     expect(deleted.status).toBe(204);
   });
 
-  test('runs an automation now through the tasks binding', async () => {
+  test('runs an automation now through the model, with the tasks binding as its tools', async () => {
+    const model = stubModel();
     mockQuery
-      .mockResolvedValueOnce([
-        {
-          id: ID,
-          name: 'Clean slate',
-          userId: 'user-1',
-          email: 'owner@example.com',
-          handler: 'reschedule_overdue',
-          trigger: TRIGGER,
-        },
-      ])
+      .mockResolvedValueOnce([AUTOMATION])
       .mockResolvedValueOnce([{ id: 'run-1', startedAt: '2026-11-28T15:00:00.000Z' }])
       .mockResolvedValueOnce([{ mirrored: 0, own: 1 }])
       .mockResolvedValueOnce([{ id: 'task-1', dueDate: '2026-11-20' }]);
@@ -177,6 +201,8 @@ describe('routing', () => {
       { userId: 'user-1', email: 'owner@example.com' },
       expect.objectContaining({ method: 'PATCH', path: '/task-items' }),
     );
+    expect(model.requests[0].headers.Authorization).toBe('Bearer test-key');
+    expect(model.requests[0].body.input[1].content).toBe(INSTRUCTION);
   });
 
   test('lists the caller’s runs', async () => {
@@ -238,6 +264,7 @@ describe('scheduled', () => {
   }
 
   test('runs what is due at the tick’s own time and closes its connection', async () => {
+    const model = stubModel();
     mockQuery
       // Settle unfinished runs, drop old ones, then the system automations'
       // two reads.
@@ -245,15 +272,7 @@ describe('scheduled', () => {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([
-        {
-          id: ID,
-          userId: 'user-1',
-          email: 'owner@example.com',
-          handler: 'reschedule_overdue',
-          trigger: TRIGGER,
-        },
-      ])
+      .mockResolvedValueOnce([AUTOMATION])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ id: 'run-1' }])
       .mockResolvedValueOnce([{ mirrored: 0, own: 1 }])
@@ -265,6 +284,7 @@ describe('scheduled', () => {
     expect(tasksCall.mock.calls[0][1]).toMatchObject({
       body: { id: 'task-1', dueDate: '2026-11-30', ifDueDate: '2026-11-20', ifOpen: true },
     });
+    expect(model.requests).toHaveLength(2);
     expect(sqlEnd).toHaveBeenCalled();
   });
 

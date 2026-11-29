@@ -131,6 +131,23 @@ describe('responsesBody', () => {
     expect(body).toEqual({ model: 'gpt-4o-mini', max_output_tokens: 100, input });
   });
 
+  test('sends function tools when there are some, and no tools option when there are none', () => {
+    const tools = [{ type: 'function', name: 'lookup', parameters: { type: 'object' } }];
+
+    expect(responsesBody({ model: 'gpt-6-luna', input, maxOutputTokens: 100, tools })).toEqual({
+      model: 'gpt-6-luna',
+      max_output_tokens: 100,
+      input,
+      tools,
+    });
+    expect(
+      responsesBody({ model: 'gpt-6-luna', input, maxOutputTokens: 100, tools: [] }),
+    ).not.toHaveProperty('tools');
+    expect(responsesBody({ model: 'gpt-6-luna', input, maxOutputTokens: 100 })).not.toHaveProperty(
+      'tools',
+    );
+  });
+
   test('keeps the model default when no effort is given', () => {
     expect(responsesBody({ model: 'gpt-6-luna', input, maxOutputTokens: 100 })).not.toHaveProperty(
       'reasoning',
