@@ -24,6 +24,8 @@ export class RunError extends Error {}
  *   identity: {userId: string, email: string},
  *   timeZone: string,
  *   now: Date,
+ *   mcpTools?: import('./mcpTools.js').McpRunTool[],
+ *   mcpServers?: string[],
  * }} RunContext
  */
 

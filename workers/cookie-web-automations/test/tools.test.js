@@ -182,3 +182,52 @@ describe('callTool', () => {
     expect(note).toBe('[Cut short: the result was longer than a run can read. Ask for less.]');
   });
 });
+
+describe('the tools of an MCP connection', () => {
+  const mcpTool = (/** @type {any} */ result) => ({
+    name: 'todoist__find-tasks',
+    description: 'Todoist: Finds tasks.',
+    parameters: { type: 'object', properties: { query: { type: 'string' } } },
+    call: vi.fn(async () => result),
+  });
+
+  test('are offered after Cookie’s own, as the server describes them', () => {
+    const definitions = toolDefinitions([mcpTool({ text: '', isError: false })]);
+
+    expect(definitions).toHaveLength(TOOLS.length + 1);
+    expect(definitions.at(-1)).toEqual({
+      type: 'function',
+      name: 'todoist__find-tasks',
+      description: 'Todoist: Finds tasks.',
+      parameters: { type: 'object', properties: { query: { type: 'string' } } },
+      strict: false,
+    });
+  });
+
+  test('are called with the model’s arguments and answer with the server’s text', async () => {
+    const tool = mcpTool({ text: '2 tasks', isError: false });
+    const run = { ...context(createTasksService()), mcpTools: [tool] };
+
+    await expect(
+      callTool(call('todoist__find-tasks', { query: 'today' }), run, vi.fn()),
+    ).resolves.toBe('2 tasks');
+    expect(tool.call).toHaveBeenCalledWith({ query: 'today' });
+  });
+
+  test('answer a failure as an error the model can read, reporting only the unexpected', async () => {
+    const report = vi.fn();
+    const failing = mcpTool({ text: 'No such project.', isError: true });
+    const run = { ...context(createTasksService()), mcpTools: [failing] };
+    await expect(callTool(call('todoist__find-tasks'), run, report)).resolves.toBe(
+      'Error: No such project.',
+    );
+
+    const broken = { ...failing, call: vi.fn().mockRejectedValue(new Error('socket closed')) };
+    await expect(
+      callTool(call('todoist__find-tasks'), { ...run, mcpTools: [broken] }, report),
+    ).resolves.toBe('Error: the tool could not be reached.');
+    expect(report).toHaveBeenCalledWith('mcp_tool', expect.any(Error), {
+      tool: 'todoist__find-tasks',
+    });
+  });
+});

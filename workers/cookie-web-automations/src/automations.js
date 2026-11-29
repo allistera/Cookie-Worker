@@ -1,10 +1,12 @@
 // The Automations app's API: the person's automations, and what they did.
-// An automation is a name, an AI Task (`instruction`) and a cron schedule
-// (`trigger`).
+// An automation is a name, an AI Task (`instruction`), a cron schedule
+// (`trigger`) and the MCP connections it may use (`mcpServers`, server ids
+// from mcpServers.js).
 //
 //   GET    /automations        the caller's automations
-//   POST   /automations        { name, instruction, trigger }
-//   PATCH  /automations        { id, name?, instruction?, enabled?, trigger? }
+//   POST   /automations        { name, instruction, trigger, mcpServers? }
+//   PATCH  /automations        { id, name?, instruction?, enabled?, trigger?,
+//                                mcpServers? }
 //   DELETE /automations        { id }
 //   POST   /automations/run    { id } — run it now and answer with the run
 //   GET    /automation-runs    the caller's latest runs, newest first
@@ -13,6 +15,7 @@
 // Cookie sets it up itself, so deleting one is refused: it is switched off
 // instead.
 
+import { MCP_SERVERS } from './mcpServers.js';
 import { executeRun } from './runner.js';
 import { nextRunAt, normalizeTrigger, TriggerError } from './schedule.js';
 import { syncSystemAutomations } from './systemAutomations.js';
@@ -53,6 +56,21 @@ function cleanInstruction(value) {
 const INSTRUCTION_RULE = `instruction must be 1 to ${MAX_INSTRUCTION_LENGTH} characters`;
 
 /**
+ * The MCP connections a request gives an automation: server ids from the
+ * directory, each once. Null when it is anything else.
+ *
+ * @param {unknown} value
+ * @returns {string[] | null}
+ */
+function cleanMcpServers(value) {
+  if (!Array.isArray(value)) return null;
+  const known = value.every((id) => typeof id === 'string' && Object.hasOwn(MCP_SERVERS, id));
+  return known ? [...new Set(/** @type {string[]} */ (value))] : null;
+}
+
+const MCP_SERVERS_RULE = 'mcpServers must be a list of servers from Connections';
+
+/**
  * A row as the API answers it: its schedule as the cron trigger it is,
  * whichever shape it was stored in.
  *
@@ -84,7 +102,8 @@ export async function listAutomations(sql, userId, env, now, report) {
   }
   const automations = await sql`
     SELECT id, name, handler, instruction, trigger, enabled, next_run_at AS "nextRunAt",
-           created_at AS "createdAt", system
+           created_at AS "createdAt", system,
+           mcp_servers AS "mcpServers"
     FROM automations
     WHERE user_id = ${userId}
     ORDER BY system, created_at, id
@@ -106,6 +125,8 @@ export async function createAutomation(sql, userId, body, now) {
   if (!name) return refuse('name cannot be empty');
   const instruction = cleanInstruction(body.instruction);
   if (!instruction) return refuse(INSTRUCTION_RULE);
+  const mcpServers = Object.hasOwn(body, 'mcpServers') ? cleanMcpServers(body.mcpServers) : [];
+  if (!mcpServers) return refuse(MCP_SERVERS_RULE);
   let trigger;
   try {
     trigger = normalizeTrigger(body.trigger);
@@ -124,11 +145,13 @@ export async function createAutomation(sql, userId, body, now) {
     `;
     if (count >= MAX_AUTOMATIONS) return null;
     const [created] = await tx`
-      INSERT INTO automations (user_id, name, handler, instruction, trigger, next_run_at)
+      INSERT INTO automations (user_id, name, handler, instruction, trigger, next_run_at,
+                               mcp_servers)
       VALUES (${userId}, ${name}, 'agent', ${instruction}, ${sql.json(trigger)},
-              ${nextRunAt(trigger, now)})
+              ${nextRunAt(trigger, now)}, ${sql.json(mcpServers)})
       RETURNING id, name, handler, instruction, trigger, enabled, next_run_at AS "nextRunAt",
-           created_at AS "createdAt", system
+           created_at AS "createdAt", system,
+           mcp_servers AS "mcpServers"
     `;
     return created;
   });
@@ -149,9 +172,12 @@ export async function updateAutomation(sql, userId, body, now) {
   const hasEnabled = Object.hasOwn(body, 'enabled');
   const hasTrigger = Object.hasOwn(body, 'trigger');
   const hasInstruction = Object.hasOwn(body, 'instruction');
-  if (!hasName && !hasEnabled && !hasTrigger && !hasInstruction) {
+  const hasMcpServers = Object.hasOwn(body, 'mcpServers');
+  if (!hasName && !hasEnabled && !hasTrigger && !hasInstruction && !hasMcpServers) {
     return refuse('At least one change is required');
   }
+  const mcpServers = hasMcpServers ? cleanMcpServers(body.mcpServers) : null;
+  if (hasMcpServers && !mcpServers) return refuse(MCP_SERVERS_RULE);
   if (hasName && !cleanName(body.name)) return refuse('name cannot be empty');
   const instruction = hasInstruction ? cleanInstruction(body.instruction) : null;
   if (hasInstruction && !instruction) return refuse(INSTRUCTION_RULE);
@@ -200,10 +226,13 @@ export async function updateAutomation(sql, userId, body, now) {
           trigger = CASE WHEN ${hasTrigger}::boolean THEN ${sql.json(requested)} ELSE trigger END,
           enabled = ${enabled},
           next_run_at = ${next},
+          mcp_servers = CASE WHEN ${hasMcpServers}::boolean THEN ${sql.json(mcpServers ?? [])}
+                             ELSE mcp_servers END,
           updated_at = now()
         WHERE id = ${id} AND user_id = ${userId}
         RETURNING id, name, handler, instruction, trigger, enabled, next_run_at AS "nextRunAt",
-           created_at AS "createdAt", system
+           created_at AS "createdAt", system,
+           mcp_servers AS "mcpServers"
       `;
       return updated;
     });
@@ -245,7 +274,7 @@ export async function runAutomationNow(sql, userId, body, env, now, report) {
   if (!id) return refuse('A valid automation id is required');
   const [automation] = await sql`
     SELECT a.id, a.name, a.user_id AS "userId", lower(u.email) AS email, a.handler,
-           a.instruction, a.trigger
+           a.instruction, a.trigger, a.mcp_servers AS "mcpServers"
     FROM automations a JOIN users u ON u.id = a.user_id
     WHERE a.id = ${id} AND a.user_id = ${userId}
   `;

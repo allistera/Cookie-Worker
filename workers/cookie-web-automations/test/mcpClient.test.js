@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { listTools, McpError, responseJson } from '../src/mcpClient.js';
+import { listTools, McpError, openSession, responseJson } from '../src/mcpClient.js';
 import { createMcpServer, createPublicRequest, MCP_URL } from './helpers.js';
 
 describe('responseJson', () => {
@@ -84,5 +84,60 @@ describe('listTools', () => {
         : { json: { id: body.id, error: { code: -32601, message: 'Method not found' } } },
     );
     await expect(listTools(MCP_URL, { request })).rejects.toThrow('did not list its tools');
+  });
+});
+
+describe('a session’s tool calls', () => {
+  test('sends the name and arguments and answers with the text the tool wrote', async () => {
+    const { request, requests } = createMcpServer({
+      call: () => ({
+        content: [
+          { type: 'text', text: 'Added 1 task.' },
+          { type: 'image', data: '...' },
+          { type: 'text', text: 'It is due today.' },
+        ],
+      }),
+    });
+    const session = await openSession(MCP_URL, { token: 'access-1', request });
+
+    await expect(session.call('add-tasks', { content: 'Buy milk' })).resolves.toEqual({
+      text: 'Added 1 task.\nIt is due today.',
+      isError: false,
+    });
+    expect(requests.at(-1)?.body).toMatchObject({
+      method: 'tools/call',
+      params: { name: 'add-tasks', arguments: { content: 'Buy milk' } },
+    });
+  });
+
+  test('passes on a tool’s own failure, and structured results that carry no text', async () => {
+    const failing = createMcpServer({
+      call: () => ({ content: [{ type: 'text', text: 'No such project.' }], isError: true }),
+    });
+    const failed = await openSession(MCP_URL, { token: 'access-1', request: failing.request });
+    await expect(failed.call('add-tasks', {})).resolves.toEqual({
+      text: 'No such project.',
+      isError: true,
+    });
+
+    const structured = createMcpServer({ call: () => ({ structuredContent: { count: 2 } }) });
+    const session = await openSession(MCP_URL, { token: 'access-1', request: structured.request });
+    await expect(session.call('find-tasks', undefined)).resolves.toEqual({
+      text: '{"count":2}',
+      isError: false,
+    });
+    expect(structured.requests.at(-1)?.body.params.arguments).toEqual({});
+  });
+
+  test('throws the server’s words when it refuses the call itself', async () => {
+    const { request } = createPublicRequest(({ body }) =>
+      body.method === 'initialize'
+        ? { json: { id: body.id, result: {} } }
+        : { json: { id: body.id, error: { code: -32602, message: 'Unknown tool: nope' } } },
+    );
+    const session = await openSession(MCP_URL, { request });
+    const error = await session.call('nope', {}).catch((thrown) => thrown);
+    expect(error).toBeInstanceOf(McpError);
+    expect(error.message).toBe('Unknown tool: nope');
   });
 });

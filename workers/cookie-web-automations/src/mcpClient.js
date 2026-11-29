@@ -1,5 +1,5 @@
 // The little of an MCP client Cookie needs: start a session with a server
-// over streamable HTTP and list the tools it offers.
+// over streamable HTTP, list the tools it offers and call one.
 //
 // Every request goes through shared/safe-https.js, which refuses anything
 // but public https hosts, never follows a redirect (one could carry the
@@ -101,15 +101,24 @@ function text(value, max) {
 }
 
 /**
- * The tools a server offers, as the directory shows them. `readOnly` is the
- * server's own hint that a tool changes nothing; a tool without the hint is
- * taken to change things.
+ * A session with a server: `tools()` lists what it offers as the server
+ * describes it, and `call()` runs one tool and answers with its text.
+ *
+ * @typedef {{
+ *   tools(): Promise<any[]>,
+ *   call(name: string, args: unknown): Promise<{text: string, isError: boolean}>,
+ * }} McpSession
+ */
+
+/**
+ * Starts a session. Throws McpError, carrying the server's status, when the
+ * server turns the session away.
  *
  * @param {string} url
  * @param {{token?: string | null, request?: PublicRequest}} [options]
- * @returns {Promise<McpTool[]>}
+ * @returns {Promise<McpSession>}
  */
-export async function listTools(url, options = {}) {
+export async function openSession(url, options = {}) {
   const { token = null, request } = options;
   const started = await postMessage(url, INITIALIZE, { token, request });
   if (started.status < 200 || started.status >= 300) {
@@ -121,34 +130,79 @@ export async function listTools(url, options = {}) {
   const version = text(hello.result.protocolVersion, 40) || PROTOCOL_VERSION;
   const common = { token, session, version, request };
   await postMessage(url, { method: 'notifications/initialized' }, common);
+  let nextId = INITIALIZE.id;
 
-  /** @type {McpTool[]} */
-  const tools = [];
-  let cursor;
-  for (let page = 0; page < MAX_PAGES && tools.length < MAX_TOOLS; page += 1) {
-    const id = page + 2;
-    const response = await postMessage(
-      url,
-      { id, method: 'tools/list', params: cursor ? { cursor } : {} },
-      common,
-    );
+  /** @param {string} method @param {Record<string, unknown>} params @param {string} doing */
+  const ask = async (method, params, doing) => {
+    nextId += 1;
+    const id = nextId;
+    const response = await postMessage(url, { id, method, params }, common);
     if (response.status < 200 || response.status >= 300) {
-      throw new McpError('The server refused to list its tools', response.status);
+      throw new McpError(`The server refused to ${doing}`, response.status);
     }
-    const result = responseJson(response, id)?.result;
-    if (!Array.isArray(result?.tools)) throw new McpError('The server did not list its tools');
-    for (const tool of result.tools) {
-      const name = text(tool?.name, MAX_NAME_LENGTH);
-      if (!name) continue;
-      tools.push({
-        name,
-        title: text(tool.title ?? tool.annotations?.title, MAX_NAME_LENGTH),
-        description: text(tool.description, MAX_DESCRIPTION_LENGTH),
-        readOnly: tool.annotations?.readOnlyHint === true,
-      });
+    const message = responseJson(response, id);
+    if (!message?.result) {
+      throw new McpError(text(message?.error?.message, 300) || `The server did not ${doing}`);
     }
-    cursor = typeof result.nextCursor === 'string' ? result.nextCursor : undefined;
-    if (!cursor) break;
-  }
-  return tools.slice(0, MAX_TOOLS);
+    return message.result;
+  };
+
+  return {
+    async tools() {
+      /** @type {any[]} */
+      const tools = [];
+      let cursor;
+      for (let page = 0; page < MAX_PAGES && tools.length < MAX_TOOLS; page += 1) {
+        const result = await ask('tools/list', cursor ? { cursor } : {}, 'list its tools');
+        if (!Array.isArray(result.tools)) throw new McpError('The server did not list its tools');
+        tools.push(...result.tools.filter((/** @type {any} */ tool) => text(tool?.name, 200)));
+        cursor = typeof result.nextCursor === 'string' ? result.nextCursor : undefined;
+        if (!cursor) break;
+      }
+      return tools.slice(0, MAX_TOOLS);
+    },
+    async call(name, args) {
+      const result = await ask('tools/call', { name, arguments: args ?? {} }, 'run the tool');
+      const parts = Array.isArray(result.content) ? result.content : [];
+      const written = parts
+        .filter((/** @type {any} */ part) => part?.type === 'text' && typeof part.text === 'string')
+        .map((/** @type {any} */ part) => part.text)
+        .join('\n');
+      return {
+        text:
+          written ||
+          (result.structuredContent ? JSON.stringify(result.structuredContent) : '') ||
+          'The tool returned nothing.',
+        isError: result.isError === true,
+      };
+    },
+  };
+}
+
+/**
+ * A server's tools as the directory shows them. `readOnly` is the server's
+ * own hint that a tool changes nothing; a tool without the hint is taken to
+ * change things.
+ *
+ * @param {any[]} tools
+ * @returns {McpTool[]}
+ */
+export function displayTools(tools) {
+  return tools.map((tool) => ({
+    name: text(tool.name, MAX_NAME_LENGTH),
+    title: text(tool.title ?? tool.annotations?.title, MAX_NAME_LENGTH),
+    description: text(tool.description, MAX_DESCRIPTION_LENGTH),
+    readOnly: tool.annotations?.readOnlyHint === true,
+  }));
+}
+
+/**
+ * The tools a server offers, as the directory shows them.
+ *
+ * @param {string} url
+ * @param {{token?: string | null, request?: PublicRequest}} [options]
+ * @returns {Promise<McpTool[]>}
+ */
+export async function listTools(url, options = {}) {
+  return displayTools(await (await openSession(url, options)).tools());
 }

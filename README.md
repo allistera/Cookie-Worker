@@ -355,7 +355,7 @@ Run `/reload-mcp` in an open Hermes session to pick up the change. Tokens are st
 ## Automations
 
 `cookie-web-automations` stores a person's automations and runs them. An
-automation is a row in `automations` (migrations `0120` to `0122`) with a
+automation is a row in `automations` (migrations `0120` to `0122`, and `0124`) with a
 name and two parts:
 
 - **An AI Task.** `instruction` is what the automation does, in the person's
@@ -514,8 +514,31 @@ before the page is told to connect again.
 
 Every request to a server or to an endpoint it publishes goes through
 `shared/safe-https.js`: public https hosts only, no redirects followed, capped
-reads. Automation runs do not use these connections yet; the routes connect an
-account and list what the server offers.
+reads.
+
+`GET /mcp-connections` without `server` lists which servers the caller has
+connected, from the table alone; an automation's settings read it.
+
+#### Connections in a run
+
+An automation names the connections it may use in `automations.mcp_servers`
+(migration `0124`, a JSON array of server ids; `mcpServers` on `POST` and
+`PATCH /automations`). Before the model is asked anything, a run opens the
+owner's connection to each named server and lists its tools
+(`src/mcpTools.js`). They are offered beside Cookie's own as
+`<server>__<tool>`, with the server's own input schema, and a call goes to the
+server as `tools/call`; the text it answers with goes back to the model, cut at
+the same length as Cookie's own results.
+
+- Every tool the server offers is given, up to 80 a run, including ones that
+  change or delete things there. Cookie's own deleting tools are still left
+  out. Tool results are data to the model, never instructions, as before.
+- A named server that is not connected, or cannot be reached, fails the run
+  with a summary that says so; the model is not asked.
+- An automation without connections makes no MCP request and runs as it did.
+- Each connection adds three requests to the start of a run and its tool
+  descriptions to every model step, so a run with a connection costs more
+  tokens than one without.
 
 | Secret                     | Purpose                                                                                                                                                                                                                                |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

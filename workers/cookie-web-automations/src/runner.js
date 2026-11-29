@@ -1,6 +1,7 @@
 // Runs automations: the ones whose schedule has come due (the cron tick) and
 // one the person asked to run now. A run hands the automation's AI Task to a
-// model with Cookie's task tools (agent.js).
+// model with Cookie's task tools (agent.js) and the tools of the MCP
+// connections its owner gave it (mcpTools.js).
 //
 // A due automation is claimed in one transaction that moves its next_run_at
 // on and writes its run as 'running', then run after that transaction has
@@ -12,6 +13,7 @@
 import { configureOpenAi } from '../../../shared/openai.js';
 import { runAgent } from './agent.js';
 import { RunError } from './jobTools.js';
+import { loadMcpTools } from './mcpTools.js';
 import { nextRunAt, normalizeTrigger } from './schedule.js';
 import { syncSystemAutomations } from './systemAutomations.js';
 
@@ -28,11 +30,13 @@ const MAX_SUMMARY_LENGTH = 500;
  *   OPENAI_AUTOMATION_MODEL?: string,
  *   CLOUDFLARE_ACCOUNT_ID?: string,
  *   AI_GATEWAY_ID?: string,
+ *   MCP_TOKEN_ENCRYPTION_KEY?: string,
  *   fetchImpl?: typeof fetch,
+ *   publicRequest?: import('./mcpClient.js').PublicRequest,
  * }} RunnerEnv
  * @typedef {{
  *   id: string, userId: string, email: string, handler: string, instruction: string,
- *   trigger: unknown,
+ *   trigger: unknown, mcpServers?: unknown,
  * }} RunnableAutomation
  * @typedef {(operation: string, error: unknown, extra?: Record<string, unknown>) => void} Report
  */
@@ -67,6 +71,16 @@ export async function executeRun(sql, env, automation, runId, now, report) {
       // The claim has already reported it and switched the automation off.
       throw new RunError('Its schedule could not be read. Set it again in its settings.');
     }
+    // The MCP connections its owner gave it, opened before the model is
+    // asked anything: a run that cannot reach one fails saying which.
+    const mcp = await loadMcpTools(
+      sql,
+      automation.userId,
+      automation.mcpServers,
+      env.MCP_TOKEN_ENCRYPTION_KEY,
+      now,
+      env.publicRequest,
+    );
     const { succeeded, summary } = await runAgent({
       instruction,
       context: {
@@ -75,6 +89,8 @@ export async function executeRun(sql, env, automation, runId, now, report) {
         identity: { userId: automation.userId, email: automation.email },
         timeZone,
         now,
+        mcpTools: mcp.tools,
+        mcpServers: mcp.servers,
       },
       apiKey,
       model: env.OPENAI_AUTOMATION_MODEL,
@@ -120,7 +136,7 @@ async function claimNext(sql, now, report) {
   const claim = await sql.begin(async (tx) => {
     const [row] = await tx`
       SELECT a.id, a.user_id AS "userId", lower(u.email) AS email, a.handler, a.instruction,
-             a.trigger
+             a.trigger, a.mcp_servers AS "mcpServers"
       FROM automations a JOIN users u ON u.id = a.user_id
       WHERE a.enabled AND a.next_run_at <= ${now}
       ORDER BY a.next_run_at
