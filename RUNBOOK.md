@@ -226,6 +226,8 @@ Update GitHub environment secrets first, then rerun the `Deploy` workflow. Confi
 
 `cookie-web-tasks`'s `TODOIST_TOKEN_ENCRYPTION_KEY` is likewise not in GitHub. Rotating it makes every stored Todoist token undecryptable — the next sync records "The saved token could not be read" on each connection and Settings asks for the token again; truncate `todoist_connections` first if the old ciphertext should not linger. Mirrored tasks and projects keep their `todoist_id` and are picked up in place once a token is saved again.
 
+`cookie-web-automations`'s `MCP_TOKEN_ENCRYPTION_KEY` is likewise not in GitHub. Rotating it makes every stored MCP connection undecryptable — Automations, Connections shows "The saved sign-in could not be read. Connect again." and the person signs in again; truncate `mcp_connections` first if the old ciphertext should not linger.
+
 `blog-email-publish`'s `BLOG_GITHUB_TOKEN` is not in GitHub either. Create a new fine-grained token for the blog repository (Contents: Read and write), store it with `wrangler secret put`, and delete the old one. Emails sent in between are accepted and not published; send them again.
 
 When rotating the database password, update the Cloudflare Hyperdrive origin and the local connection string separately.

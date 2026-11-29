@@ -474,6 +474,53 @@ automation starts switched on.
 `GET /automation-runs` returns at most five runs per automation, so an hourly
 job cannot fill the list, and each tick deletes runs older than 30 days.
 
+### MCP connections
+
+`cookie-web-automations` also holds a person's connections to third-party MCP
+servers, shown in Cookie-Web under Automations, Connections. The servers are a
+fixed directory in `src/mcpServers.js` (Todoist, `https://ai.todoist.net/mcp`);
+the browser names a server by id and never supplies an address.
+
+| Route                                                  | What it does                                                                                                                                                          |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /mcp-connections?server=<id>`                     | How the server is signed in to (`oauth`, `token` or `none`), whether the caller is connected, and the tools it offers (`tools/list`, with each tool's read-only hint) |
+| `POST /mcp-connections/oauth/start` `{ server }`       | Registers Cookie with the server's authorization server and answers with the address to sign in at. Ten starts per ten minutes per user                               |
+| `POST /mcp-connections/oauth/finish` `{ state, code }` | Trades the code the sign-in came back with for tokens                                                                                                                 |
+| `PUT /mcp-connections` `{ server, token }`             | Connects with a pasted token, checked by listing the server's tools                                                                                                   |
+| `DELETE /mcp-connections` `{ server }`                 | Forgets the connection. The server is not told                                                                                                                        |
+
+How a server is signed in to is found out each time, not configured
+(`src/mcpOauth.js`): an unauthenticated `initialize` that is answered needs no
+sign-in; a `401` leads to the server's protected resource metadata (RFC 9728)
+and its authorization server's metadata (RFC 8414). When that names
+authorization, token and registration endpoints and offers S256, the sign-in is
+OAuth: dynamic client registration (RFC 7591) as a public client, then the
+authorization code flow with PKCE and the `resource` parameter. Anything less
+falls back to a pasted token.
+
+A sign-in comes back to Cookie-Web at
+`<ALLOWED_ORIGIN>/automations/connection?code=...&state=...`, and the page
+posts both to `/oauth/finish` as the signed-in person. The state is matched
+against that person's own rows, so a code is only traded for the account that
+started the sign-in; a started sign-in is good for ten minutes and one
+callback.
+
+`mcp_connections` (migration `0123`) holds one row per person and server. The
+tokens, the registered client and a pending sign-in's PKCE verifier are JSON
+encrypted with AES-256-GCM under the `MCP_TOKEN_ENCRYPTION_KEY` secret
+(`shared/token-crypto.js`) and are never sent to the browser. An OAuth access
+token that has run out, or that the server turns away, is refreshed once
+before the page is told to connect again.
+
+Every request to a server or to an endpoint it publishes goes through
+`shared/safe-https.js`: public https hosts only, no redirects followed, capped
+reads. Automation runs do not use these connections yet; the routes connect an
+account and list what the server offers.
+
+| Secret                     | Purpose                                                                                                                                                                                                                                |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MCP_TOKEN_ENCRYPTION_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`), set once with `wrangler secret put`. Without it the sign-in routes answer `503` and everything else works. Rotating it invalidates every stored connection; people connect again. |
+
 ### Deploying
 
 Merge the migrations first, then deploy `cookie-web-automations`. It binds

@@ -15,6 +15,13 @@ import {
   runAutomationNow,
   updateAutomation,
 } from './automations.js';
+import {
+  deleteConnection,
+  finishOauth,
+  getConnection,
+  saveToken,
+  startOauth,
+} from './mcpConnections.js';
 import { runDueAutomations } from './runner.js';
 import { captureHandledException, createSentryOptions, tagTrigger } from './sentry.js';
 
@@ -46,6 +53,63 @@ function methodNotAllowed(allow) {
 }
 
 /**
+ * A request's JSON object, or the response that refuses anything else.
+ *
+ * @param {Request} request
+ * @returns {Promise<{body: any, refusal?: undefined} | {refusal: Response, body?: undefined}>}
+ */
+async function readObject(request) {
+  let body;
+  try {
+    body = await readJsonBody(request);
+  } catch (error) {
+    const refusal = bodyErrorResponse(error);
+    if (refusal) return { refusal };
+    throw error;
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { refusal: Response.json({ error: 'Expected a JSON object' }, { status: 400 }) };
+  }
+  return { body };
+}
+
+const MCP_ROUTES = /** @type {Record<string, string[]>} */ ({
+  '/mcp-connections': ['GET', 'PUT', 'DELETE'],
+  '/mcp-connections/oauth/start': ['POST'],
+  '/mcp-connections/oauth/finish': ['POST'],
+});
+
+/**
+ * @param {URL} url
+ * @param {Request} request
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {import('./sentry.js').AutomationsEnv} env
+ * @param {import('./runner.js').Report} report
+ */
+async function routeMcpConnections(url, request, sql, userId, env, report) {
+  const { pathname } = url;
+  const { method } = request;
+  const allowed = MCP_ROUTES[pathname];
+  if (!allowed.includes(method)) return methodNotAllowed(allowed.join(', '));
+  const now = new Date();
+  if (method === 'GET') {
+    return getConnection(sql, userId, url.searchParams.get('server'), env, now);
+  }
+  const { body, refusal } = await readObject(request);
+  if (refusal) return refusal;
+  if (pathname === '/mcp-connections/oauth/start') {
+    return startOauth(sql, userId, body, env, now, report);
+  }
+  if (pathname === '/mcp-connections/oauth/finish') {
+    return finishOauth(sql, userId, body, env, now, report);
+  }
+  return method === 'PUT'
+    ? saveToken(sql, userId, body, env, now)
+    : deleteConnection(sql, userId, body);
+}
+
+/**
  * @param {URL} url
  * @param {Request} request
  * @param {import('postgres').Sql} sql
@@ -55,17 +119,20 @@ function methodNotAllowed(allow) {
 async function route(url, request, sql, userId, env) {
   const { pathname } = url;
   const { method } = request;
+  const report = (
+    /** @type {string} */ operation,
+    /** @type {unknown} */ error,
+    /** @type {Record<string, unknown>} */ extra = {},
+  ) => captureHandledException(operation, error, env, extra);
+  if (Object.hasOwn(MCP_ROUTES, pathname)) {
+    return routeMcpConnections(url, request, sql, userId, env, report);
+  }
   if (pathname === '/automation-runs') {
     return method === 'GET' ? listRuns(sql, userId) : methodNotAllowed('GET');
   }
   if (pathname !== '/automations' && pathname !== '/automations/run') {
     return Response.json({ error: 'Not Found' }, { status: 404 });
   }
-  const report = (
-    /** @type {string} */ operation,
-    /** @type {unknown} */ error,
-    /** @type {Record<string, unknown>} */ extra = {},
-  ) => captureHandledException(operation, error, env, extra);
   if (pathname === '/automations' && method === 'GET') {
     return listAutomations(sql, userId, env, new Date(), report);
   }
@@ -74,17 +141,8 @@ async function route(url, request, sql, userId, env) {
     return methodNotAllowed(pathname === '/automations' ? 'GET, POST, PATCH, DELETE' : 'POST');
   }
 
-  let body;
-  try {
-    body = await readJsonBody(request);
-  } catch (error) {
-    const errorResponse = bodyErrorResponse(error);
-    if (errorResponse) return errorResponse;
-    throw error;
-  }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    return Response.json({ error: 'Expected a JSON object' }, { status: 400 });
-  }
+  const { body, refusal } = await readObject(request);
+  if (refusal) return refusal;
   const now = new Date();
   if (pathname === '/automations/run') {
     return runAutomationNow(sql, userId, body, runnerEnv(env), now, report);

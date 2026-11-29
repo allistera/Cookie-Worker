@@ -7,7 +7,10 @@
   "workers_dev": true,
   "routes": [{ "pattern": "automations-api.infinitywave.online", "custom_domain": true }],
   "compatibility_date": "2026-08-26",
-  "compatibility_flags": ["nodejs_compat"],
+  // global_fetch_strictly_public: this Worker calls MCP servers and the
+  // OAuth endpoints they publish (shared/safe-https.js), so a host in our
+  // own zone is reached through its public front door, never the origin.
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   // Cron Triggers run on UTC. Each tick runs the automations whose schedule
   // has come due since the last one, so a scheduled time is kept to within
   // five minutes.
