@@ -1,31 +1,33 @@
 // The Automations app's API: the person's automations, and what they did.
+// An automation is a name, an AI Task (`instruction`) and a cron schedule
+// (`trigger`).
 //
 //   GET    /automations        the caller's automations
-//   POST   /automations        { handler, trigger, name? }
-//   PATCH  /automations        { id, name?, enabled?, trigger? }
+//   POST   /automations        { name, instruction, trigger }
+//   PATCH  /automations        { id, name?, instruction?, enabled?, trigger? }
 //   DELETE /automations        { id }
 //   POST   /automations/run    { id } — run it now and answer with the run
 //   GET    /automation-runs    the caller's latest runs, newest first
 //
-// A system automation (systemAutomations.js) is listed and can be run, but
-// its schedule and switch belong to a setting elsewhere: creating, changing
-// or deleting one here is refused.
+// A system automation (systemAutomations.js) is changed like any other, but
+// Cookie sets it up itself, so deleting one is refused: it is switched off
+// instead.
 
-import { HANDLERS } from './handlers.js';
 import { executeRun } from './runner.js';
 import { nextRunAt, normalizeTrigger, TriggerError } from './schedule.js';
 import { syncSystemAutomations } from './systemAutomations.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_NAME_LENGTH = 120;
-// Far more than the built-in jobs give a use for; it keeps one account from
-// filling every cron tick.
+const MAX_INSTRUCTION_LENGTH = 2000;
+// Every run is a model call, and a tick runs ten: this keeps one account
+// from filling every tick.
 const MAX_AUTOMATIONS = 20;
 const MAX_RUNS_LISTED = 30;
 // An hourly job would otherwise fill the whole list within a day and push
 // every other automation's runs out of it.
 const MAX_RUNS_PER_AUTOMATION = 5;
-const MANAGED_ELSEWHERE = 'This automation is managed in Settings';
+const KEPT_BY_COOKIE = 'Cookie sets this automation up itself. Switch it off instead.';
 
 /** @param {string} message @param {number} [status] */
 function refuse(message, status = 400) {
@@ -38,6 +40,33 @@ function cleanName(value) {
 }
 
 /**
+ * The AI Task from a request body: null when it is missing, empty or too
+ * long to keep whole.
+ *
+ * @param {unknown} value
+ */
+function cleanInstruction(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return text && text.length <= MAX_INSTRUCTION_LENGTH ? text : null;
+}
+
+const INSTRUCTION_RULE = `instruction must be 1 to ${MAX_INSTRUCTION_LENGTH} characters`;
+
+/**
+ * A row as the API answers it: its schedule as the cron trigger it is,
+ * whichever shape it was stored in.
+ *
+ * @param {any} row
+ */
+function present(row) {
+  try {
+    return { ...row, trigger: normalizeTrigger(row.trigger) };
+  } catch {
+    return row;
+  }
+}
+
+/**
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {{OWNER_EMAIL?: string}} env
@@ -45,22 +74,25 @@ function cleanName(value) {
  * @param {import('./runner.js').Report} report
  */
 export async function listAutomations(sql, userId, env, now, report) {
-  // Brought in step with Settings first, so a schedule changed there a
-  // moment ago is what the list shows. The list is still worth answering
-  // when that upkeep fails; the next tick tries again.
+  // The automations Cookie sets up itself are seen to first, so one for a
+  // Todoist account connected a moment ago is listed. The list is still
+  // worth answering when that upkeep fails; the next tick tries again.
   try {
     await syncSystemAutomations(sql, env, now, userId);
   } catch (error) {
     report('system_automations', error);
   }
   const automations = await sql`
-    SELECT id, name, handler, trigger, enabled, next_run_at AS "nextRunAt",
+    SELECT id, name, handler, instruction, trigger, enabled, next_run_at AS "nextRunAt",
            created_at AS "createdAt", system
     FROM automations
     WHERE user_id = ${userId}
     ORDER BY system, created_at, id
   `;
-  return Response.json({ automations }, { headers: { 'Cache-Control': 'no-store' } });
+  return Response.json(
+    { automations: automations.map(present) },
+    { headers: { 'Cache-Control': 'no-store' } },
+  );
 }
 
 /**
@@ -70,10 +102,10 @@ export async function listAutomations(sql, userId, env, now, report) {
  * @param {Date} now
  */
 export async function createAutomation(sql, userId, body, now) {
-  const handler = typeof body?.handler === 'string' ? body.handler : '';
-  if (!Object.hasOwn(HANDLERS, handler) || HANDLERS[handler].system) {
-    return refuse('handler is not a known automation');
-  }
+  const name = cleanName(body.name);
+  if (!name) return refuse('name cannot be empty');
+  const instruction = cleanInstruction(body.instruction);
+  if (!instruction) return refuse(INSTRUCTION_RULE);
   let trigger;
   try {
     trigger = normalizeTrigger(body.trigger);
@@ -81,8 +113,6 @@ export async function createAutomation(sql, userId, body, now) {
     if (error instanceof TriggerError) return refuse(error.message);
     throw error;
   }
-  if (Object.hasOwn(body, 'name') && !cleanName(body.name)) return refuse('name cannot be empty');
-  const name = cleanName(body.name) || HANDLERS[handler].name;
   // The count and the insert are one decision, so they run under a lock on
   // the account: two saves at once cannot both see room for the last one.
   // (Seeds 1 and 2 of this per-user lock belong to cookie-web-tasks.)
@@ -94,15 +124,16 @@ export async function createAutomation(sql, userId, body, now) {
     `;
     if (count >= MAX_AUTOMATIONS) return null;
     const [created] = await tx`
-      INSERT INTO automations (user_id, name, handler, trigger, next_run_at)
-      VALUES (${userId}, ${name}, ${handler}, ${sql.json(trigger)}, ${nextRunAt(trigger, now)})
-      RETURNING id, name, handler, trigger, enabled, next_run_at AS "nextRunAt",
-                created_at AS "createdAt", system
+      INSERT INTO automations (user_id, name, handler, instruction, trigger, next_run_at)
+      VALUES (${userId}, ${name}, 'agent', ${instruction}, ${sql.json(trigger)},
+              ${nextRunAt(trigger, now)})
+      RETURNING id, name, handler, instruction, trigger, enabled, next_run_at AS "nextRunAt",
+           created_at AS "createdAt", system
     `;
     return created;
   });
   if (!automation) return refuse(`An account can have ${MAX_AUTOMATIONS} automations`, 409);
-  return Response.json({ automation }, { status: 201 });
+  return Response.json({ automation: present(automation) }, { status: 201 });
 }
 
 /**
@@ -117,8 +148,13 @@ export async function updateAutomation(sql, userId, body, now) {
   const hasName = Object.hasOwn(body, 'name');
   const hasEnabled = Object.hasOwn(body, 'enabled');
   const hasTrigger = Object.hasOwn(body, 'trigger');
-  if (!hasName && !hasEnabled && !hasTrigger) return refuse('At least one change is required');
+  const hasInstruction = Object.hasOwn(body, 'instruction');
+  if (!hasName && !hasEnabled && !hasTrigger && !hasInstruction) {
+    return refuse('At least one change is required');
+  }
   if (hasName && !cleanName(body.name)) return refuse('name cannot be empty');
+  const instruction = hasInstruction ? cleanInstruction(body.instruction) : null;
+  if (hasInstruction && !instruction) return refuse(INSTRUCTION_RULE);
   if (hasEnabled && typeof body.enabled !== 'boolean') return refuse('enabled must be a boolean');
 
   /** @type {ReturnType<typeof normalizeTrigger> | null} */
@@ -133,18 +169,18 @@ export async function updateAutomation(sql, userId, body, now) {
   }
   // The row is locked while it is read and written, and only the fields the
   // request names are changed, so a rename can neither undo a switch-off
-  // made at the same moment nor move the next run.
+  // made at the same moment nor move the next run. The automations Cookie
+  // sets up itself are changed here like any other.
   /** @type {any} */
   let automation;
   try {
     automation = await sql.begin(async (tx) => {
       const [existing] = await tx`
-        SELECT trigger, enabled, next_run_at AS "nextRunAt", system
+        SELECT trigger, enabled, next_run_at AS "nextRunAt"
         FROM automations WHERE id = ${id} AND user_id = ${userId}
         FOR UPDATE
       `;
       if (!existing) return null;
-      if (existing.system) return { managed: true };
       const enabled = hasEnabled ? body.enabled : Boolean(existing.enabled);
       // The next run is worked out afresh only when the schedule changes or
       // the automation is switched back on: from now, never from a time in
@@ -159,13 +195,15 @@ export async function updateAutomation(sql, userId, body, now) {
       const [updated] = await tx`
         UPDATE automations SET
           name = CASE WHEN ${hasName}::boolean THEN ${cleanName(body.name)} ELSE name END,
+          instruction = CASE WHEN ${hasInstruction}::boolean THEN ${instruction ?? ''}
+                             ELSE instruction END,
           trigger = CASE WHEN ${hasTrigger}::boolean THEN ${sql.json(requested)} ELSE trigger END,
           enabled = ${enabled},
           next_run_at = ${next},
           updated_at = now()
         WHERE id = ${id} AND user_id = ${userId}
-        RETURNING id, name, handler, trigger, enabled, next_run_at AS "nextRunAt",
-                  created_at AS "createdAt", system
+        RETURNING id, name, handler, instruction, trigger, enabled, next_run_at AS "nextRunAt",
+           created_at AS "createdAt", system
       `;
       return updated;
     });
@@ -174,8 +212,7 @@ export async function updateAutomation(sql, userId, body, now) {
     throw error;
   }
   if (!automation) return refuse('Automation not found', 404);
-  if (automation.managed) return refuse(MANAGED_ELSEWHERE, 409);
-  return Response.json({ automation });
+  return Response.json({ automation: present(automation) });
 }
 
 /** @param {import('postgres').Sql} sql @param {string} userId @param {any} body */
@@ -189,7 +226,7 @@ export async function deleteAutomation(sql, userId, body) {
   const [kept] = await sql`
     SELECT system FROM automations WHERE id = ${id} AND user_id = ${userId}
   `;
-  return kept?.system ? refuse(MANAGED_ELSEWHERE, 409) : refuse('Automation not found', 404);
+  return kept?.system ? refuse(KEPT_BY_COOKIE, 409) : refuse('Automation not found', 404);
 }
 
 /**
@@ -207,7 +244,8 @@ export async function runAutomationNow(sql, userId, body, env, now, report) {
   const id = typeof body?.id === 'string' && UUID.test(body.id) ? body.id : null;
   if (!id) return refuse('A valid automation id is required');
   const [automation] = await sql`
-    SELECT a.id, a.name, a.user_id AS "userId", lower(u.email) AS email, a.handler, a.trigger
+    SELECT a.id, a.name, a.user_id AS "userId", lower(u.email) AS email, a.handler,
+           a.instruction, a.trigger
     FROM automations a JOIN users u ON u.id = a.user_id
     WHERE a.id = ${id} AND a.user_id = ${userId}
   `;

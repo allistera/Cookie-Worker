@@ -1,5 +1,6 @@
 // Runs automations: the ones whose schedule has come due (the cron tick) and
-// one the person asked to run now.
+// one the person asked to run now. A run hands the automation's AI Task to a
+// model with Cookie's task tools (agent.js).
 //
 // A due automation is claimed in one transaction that moves its next_run_at
 // on and writes its run as 'running', then run after that transaction has
@@ -8,7 +9,9 @@
 // marks it failed. Automations are claimed one at a time, so one the tick
 // never reached keeps its place for the next tick.
 
-import { HANDLERS, RunError } from './handlers.js';
+import { configureOpenAi } from '../../../shared/openai.js';
+import { runAgent } from './agent.js';
+import { RunError } from './jobTools.js';
 import { nextRunAt, normalizeTrigger } from './schedule.js';
 import { syncSystemAutomations } from './systemAutomations.js';
 
@@ -18,16 +21,26 @@ const MAX_RUNS_PER_TICK = 10;
 const MAX_SUMMARY_LENGTH = 500;
 
 /**
- * @typedef {{TASKS: import('./handlers.js').InternalService, OWNER_EMAIL?: string}} RunnerEnv
  * @typedef {{
- *   id: string, userId: string, email: string, handler: string, trigger: unknown,
+ *   TASKS: import('./jobTools.js').InternalService,
+ *   OWNER_EMAIL?: string,
+ *   OPENAI_API_KEY?: string,
+ *   OPENAI_AUTOMATION_MODEL?: string,
+ *   CLOUDFLARE_ACCOUNT_ID?: string,
+ *   AI_GATEWAY_ID?: string,
+ *   fetchImpl?: typeof fetch,
+ * }} RunnerEnv
+ * @typedef {{
+ *   id: string, userId: string, email: string, handler: string, instruction: string,
+ *   trigger: unknown,
  * }} RunnableAutomation
  * @typedef {(operation: string, error: unknown, extra?: Record<string, unknown>) => void} Report
  */
 
 /**
- * Runs one claimed automation and settles its run row. A failure of the job
- * becomes the run's outcome; only a failure to write that outcome throws.
+ * Runs one claimed automation and settles its run row. A failure of the run,
+ * or the model's own word that the task was not done, becomes the run's
+ * outcome; only a failure to write that outcome throws.
  *
  * @param {import('postgres').Sql} sql
  * @param {RunnerEnv} env
@@ -41,18 +54,34 @@ export async function executeRun(sql, env, automation, runId, now, report) {
   /** @type {{status: 'succeeded' | 'failed', summary: string}} */
   let outcome;
   try {
-    const handler = Object.hasOwn(HANDLERS, automation.handler)
-      ? HANDLERS[automation.handler]
-      : null;
-    if (!handler) throw new RunError('This automation is no longer available.');
-    const summary = await handler.run({
-      sql,
-      tasks: env.TASKS,
-      identity: { userId: automation.userId, email: automation.email },
-      timeZone: normalizeTrigger(automation.trigger).timeZone,
-      now,
+    const instruction = String(automation.instruction ?? '').trim();
+    if (!instruction)
+      throw new RunError('This automation has no AI Task. Add one in its settings.');
+    const apiKey = String(env.OPENAI_API_KEY ?? '').trim();
+    if (!apiKey) throw new Error('OPENAI_API_KEY is not set');
+    configureOpenAi(env);
+    let timeZone;
+    try {
+      ({ timeZone } = normalizeTrigger(automation.trigger));
+    } catch {
+      // The claim has already reported it and switched the automation off.
+      throw new RunError('Its schedule could not be read. Set it again in its settings.');
+    }
+    const { succeeded, summary } = await runAgent({
+      instruction,
+      context: {
+        sql,
+        tasks: env.TASKS,
+        identity: { userId: automation.userId, email: automation.email },
+        timeZone,
+        now,
+      },
+      apiKey,
+      model: env.OPENAI_AUTOMATION_MODEL,
+      report,
+      fetchImpl: env.fetchImpl,
     });
-    outcome = { status: 'succeeded', summary };
+    outcome = { status: succeeded ? 'succeeded' : 'failed', summary };
   } catch (error) {
     if (!(error instanceof RunError)) report('run', error, { handler: automation.handler });
     outcome = {
@@ -90,7 +119,8 @@ async function claimNext(sql, now, report) {
   /** @type {any} */
   const claim = await sql.begin(async (tx) => {
     const [row] = await tx`
-      SELECT a.id, a.user_id AS "userId", lower(u.email) AS email, a.handler, a.trigger
+      SELECT a.id, a.user_id AS "userId", lower(u.email) AS email, a.handler, a.instruction,
+             a.trigger
       FROM automations a JOIN users u ON u.id = a.user_id
       WHERE a.enabled AND a.next_run_at <= ${now}
       ORDER BY a.next_run_at
@@ -125,7 +155,7 @@ async function claimNext(sql, now, report) {
 
 /**
  * The cron tick: settles runs that never finished, drops runs older than 30
- * days, brings the system automations in step with their settings, then
+ * days, sees that the system automations exist, then
  * claims and runs the automations that have come due, one at a time.
  *
  * Each automation is claimed only when its turn comes, so whatever stops the
@@ -148,9 +178,8 @@ export async function runDueAutomations(sql, env, now, report) {
   `;
   // An hourly job writes some twenty runs a day; the list shows a handful.
   await sql`DELETE FROM automation_runs WHERE started_at < now() - interval '30 days'`;
-  // The jobs Cookie schedules itself, brought in step with their settings
-  // before anything is claimed. A failure here must not hold up the
-  // automations that are already due.
+  // The jobs Cookie sets up itself, added or removed before anything is
+  // claimed. A failure here must not hold up the automations already due.
   try {
     await syncSystemAutomations(sql, env, now);
   } catch (error) {

@@ -13,6 +13,8 @@ const SERVICE = 'cookie-web-automations';
  *
  * @typedef {Env & {
  *   SENTRY_DSN?: string,
+ *   OPENAI_API_KEY?: string,
+ *   OPENAI_AUTOMATION_MODEL?: string,
  *   AUTH0_DOMAIN?: string,
  *   AUTH0_AUDIENCE?: string,
  * }} AutomationsEnv

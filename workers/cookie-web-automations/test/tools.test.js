@@ -1,0 +1,184 @@
+import { describe, expect, test, vi } from 'vitest';
+import { callTool, toolDefinitions, TOOLS } from '../src/tools.js';
+import { createMockSql, createTasksService } from './helpers.js';
+
+const identity = { userId: 'user-1', email: 'owner@example.com' };
+const NOW = new Date('2026-11-28T09:00:00Z');
+const TASK_ID = '11111111-1111-4111-8111-111111111111';
+
+/** @param {ReturnType<typeof createTasksService>} tasks */
+function context(tasks) {
+  return { sql: createMockSql(), tasks, identity, timeZone: 'Europe/London', now: NOW };
+}
+
+/**
+ * One tool call as the model sends it: the arguments are JSON text.
+ *
+ * @param {string} name @param {unknown} [args]
+ */
+function call(name, args = {}) {
+  return { name, arguments: typeof args === 'string' ? args : JSON.stringify(args) };
+}
+
+describe('the tools a run is given', () => {
+  const names = TOOLS.map((tool) => tool.name);
+
+  test('leave out every tool that deletes', () => {
+    expect(names).not.toContain('cookie_delete_task');
+    expect(names).not.toContain('cookie_delete_project');
+  });
+
+  test('leave out the task search, which needs a Worker a run is not bound to', () => {
+    expect(names).not.toContain('cookie_search_tasks');
+  });
+
+  test('include the three whole jobs, first, beside the task tools', () => {
+    expect(names.slice(0, 3)).toEqual([
+      'cookie_reschedule_overdue_tasks',
+      'cookie_sync_todoist',
+      'cookie_refresh_ai_today',
+    ]);
+    expect(names).toEqual(
+      expect.arrayContaining(['cookie_list_tasks', 'cookie_create_task', 'cookie_update_task']),
+    );
+  });
+
+  test('are given to the model as Responses API function tools', () => {
+    const definitions = toolDefinitions();
+
+    expect(definitions.map((definition) => definition.name)).toEqual(names);
+    for (const definition of definitions) {
+      expect(definition).toMatchObject({ type: 'function', strict: false });
+      expect(definition.description).not.toBe('');
+      expect(definition.parameters).toMatchObject({ type: 'object' });
+      // The JSON Schema dialect line is no part of what a tool takes.
+      expect(definition.parameters).not.toHaveProperty('$schema');
+    }
+    expect(definitions[0].parameters).toEqual({
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    });
+    expect(
+      definitions.find((definition) => definition.name === 'cookie_get_task')?.parameters,
+    ).toMatchObject({ required: ['id'], properties: { id: { type: 'string' } } });
+  });
+});
+
+describe('callTool', () => {
+  test('runs a task tool through the tasks API as the owner and answers with its JSON', async () => {
+    const projects = [{ id: 'project-1', name: 'Home' }];
+    const tasks = createTasksService(() => ({ status: 200, body: { projects } }));
+    const report = vi.fn();
+
+    await expect(callTool(call('cookie_list_projects'), context(tasks), report)).resolves.toBe(
+      JSON.stringify({ projects }),
+    );
+
+    expect(tasks.calls).toEqual([
+      { identity, call: { method: 'GET', path: '/projects', body: undefined } },
+    ]);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  test('runs a whole job and answers with the sentence it gave', async () => {
+    const tasks = createTasksService(() => ({
+      status: 200,
+      body: { todoist: { lastSyncSummary: { tasks: 4, projects: 1, pushed: 0 } } },
+    }));
+
+    await expect(callTool(call('cookie_sync_todoist'), context(tasks), vi.fn())).resolves.toBe(
+      JSON.stringify({ done: 'Synced 4 tasks and 1 project from Todoist.' }),
+    );
+  });
+
+  test('reads missing arguments as none', async () => {
+    const tasks = createTasksService(() => ({ status: 200, body: { ok: true } }));
+
+    await expect(
+      callTool(call('cookie_refresh_ai_today', ''), context(tasks), vi.fn()),
+    ).resolves.toBe(JSON.stringify({ done: 'Rebuilt AI Today.' }));
+  });
+
+  test('answers an unknown tool, a deleting one included, without calling anything', async () => {
+    const tasks = createTasksService();
+
+    await expect(
+      callTool(call('cookie_delete_task', { id: TASK_ID }), context(tasks), vi.fn()),
+    ).resolves.toBe('Error: there is no tool named cookie_delete_task.');
+    expect(tasks.calls).toEqual([]);
+  });
+
+  test('answers arguments that are not JSON', async () => {
+    const tasks = createTasksService();
+
+    await expect(
+      callTool(call('cookie_get_task', '{"id":'), context(tasks), vi.fn()),
+    ).resolves.toBe('Error: the arguments were not valid JSON.');
+    expect(tasks.calls).toEqual([]);
+  });
+
+  test('checks the arguments against the tool’s schema before running it', async () => {
+    const tasks = createTasksService();
+
+    const answer = await callTool(call('cookie_get_task', { id: 'nope' }), context(tasks), vi.fn());
+
+    expect(answer).toMatch(/^Error: invalid input: /);
+    expect(answer).toContain('id');
+    expect(tasks.calls).toEqual([]);
+  });
+
+  test('answers a job’s own refusal in its words, without reporting it', async () => {
+    const report = vi.fn();
+    const tasks = createTasksService(() => ({ status: 404 }));
+
+    await expect(callTool(call('cookie_sync_todoist'), context(tasks), report)).resolves.toBe(
+      'Error: Todoist is not connected.',
+    );
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  test('answers a refusal from the tasks API as an MCP client would see it, without reporting it', async () => {
+    const report = vi.fn();
+    const tasks = createTasksService(() => ({ status: 404, body: { error: 'Task not found' } }));
+
+    await expect(
+      callTool(call('cookie_get_task', { id: TASK_ID }), context(tasks), report),
+    ).resolves.toBe('Error: Not found: Task not found');
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  test('answers a tool’s own input check, without reporting it', async () => {
+    const report = vi.fn();
+    const tasks = createTasksService();
+
+    await expect(
+      callTool(call('cookie_update_task', { id: TASK_ID }), context(tasks), report),
+    ).resolves.toBe('Error: Invalid input: Pass at least one field to change');
+    expect(tasks.calls).toEqual([]);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  test('reports a failure nobody expected and keeps its detail from the model', async () => {
+    const report = vi.fn();
+    const failure = new Error('binding exploded: postgres://secret');
+    const tasks = createTasksService();
+    tasks.call.mockRejectedValueOnce(failure);
+
+    const answer = await callTool(call('cookie_list_projects'), context(tasks), report);
+
+    expect(answer).toBe('Error: Cookie could not complete the request. Try again later.');
+    expect(report).toHaveBeenCalledWith('tool', failure, { tool: 'cookie_list_projects' });
+  });
+
+  test('cuts a result too long for a run to read, and says so', async () => {
+    const projects = [{ id: 'project-1', name: 'x'.repeat(30_000) }];
+    const tasks = createTasksService(() => ({ status: 200, body: { projects } }));
+
+    const answer = await callTool(call('cookie_list_projects'), context(tasks), vi.fn());
+
+    const [kept, note] = answer.split('\n');
+    expect(kept).toBe(JSON.stringify({ projects }).slice(0, 20_000));
+    expect(note).toBe('[Cut short: the result was longer than a run can read. Ask for less.]');
+  });
+});

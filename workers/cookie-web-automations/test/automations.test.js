@@ -7,22 +7,34 @@ import {
   runAutomationNow,
   updateAutomation,
 } from '../src/automations.js';
-import { createMockSql, createTasksService } from './helpers.js';
+import {
+  createMockSql,
+  createResponsesApi,
+  createTasksService,
+  modelAnswer,
+  modelToolCall,
+} from './helpers.js';
 
 const NOW = new Date('2026-11-28T15:00:00Z');
 const USER = '22222222-2222-4222-8222-222222222222';
 const ID = '11111111-1111-4111-8111-111111111111';
-const TRIGGER = {
+const TRIGGER = { type: 'cron', expression: '0 0 * * *', timeZone: 'Europe/London' };
+// The same schedule in the shape this Worker stored before cron.
+const EARLIER_TRIGGER = {
   type: 'schedule',
   time: '00:00',
   days: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
   timeZone: 'Europe/London',
 };
 const NEXT_MIDNIGHT = new Date('2026-11-29T00:00:00Z');
+const INSTRUCTION = 'Move every overdue task to today.';
+const BODY = { name: 'Clean slate', instruction: INSTRUCTION, trigger: TRIGGER };
 
 describe('listAutomations', () => {
-  test('answers with the caller’s own automations, uncached, system ones last', async () => {
-    const rows = [{ id: ID, name: 'Reschedule Overdue Tasks to Today', system: false }];
+  test('answers with the caller’s own automations and their AI Tasks, uncached, system ones last', async () => {
+    const rows = [
+      { id: ID, name: 'Clean slate', instruction: INSTRUCTION, trigger: TRIGGER, system: false },
+    ];
     // The Todoist connections, the existing system rows, then the list.
     const sql = createMockSql([[], [], rows]);
 
@@ -31,10 +43,31 @@ describe('listAutomations', () => {
     expect(await response.json()).toEqual({ automations: rows });
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(sql.calls[2].values).toEqual([USER]);
+    expect(sql.calls[2].text).toContain('instruction');
     expect(sql.calls[2].text).toContain('ORDER BY system, created_at, id');
   });
 
-  test('brings the caller’s system automations in step with Settings before listing', async () => {
+  test('answers a schedule stored in an earlier shape as the cron trigger it is', async () => {
+    const unreadable = { type: 'schedule', time: 'whenever' };
+    const sql = createMockSql([
+      [],
+      [],
+      [
+        { id: ID, trigger: EARLIER_TRIGGER },
+        { id: 'other', trigger: unreadable },
+      ],
+    ]);
+
+    const response = await listAutomations(sql, USER, {}, NOW, vi.fn());
+
+    expect((await response.json()).automations).toEqual([
+      { id: ID, trigger: TRIGGER },
+      // One this code cannot read is answered as it is stored.
+      { id: 'other', trigger: unreadable },
+    ]);
+  });
+
+  test('adds the caller’s missing system automations before listing', async () => {
     const sql = createMockSql([
       [{ userId: USER, enabled: true, timeZone: 'Europe/London' }],
       [],
@@ -44,7 +77,7 @@ describe('listAutomations', () => {
 
     const response = await listAutomations(sql, USER, {}, NOW, vi.fn());
 
-    // Only this person's settings are read.
+    // Only this person's connection is read.
     expect(sql.calls[0].values).toEqual([USER, USER]);
     expect(sql.calls[2].text).toContain('INSERT INTO automations');
     expect((await response.json()).automations).toEqual([
@@ -56,7 +89,7 @@ describe('listAutomations', () => {
     const rows = [{ id: ID }];
     const sql = createMockSql([rows]);
     const answer = sql.getMockImplementation();
-    sql.mockImplementation((strings, ...values) =>
+    sql.mockImplementation((/** @type {any} */ strings, /** @type {any[]} */ ...values) =>
       strings.join('?').includes('FROM todoist_connections')
         ? Promise.reject(new Error('connection lost'))
         : answer(strings, ...values),
@@ -71,69 +104,103 @@ describe('listAutomations', () => {
 });
 
 describe('createAutomation', () => {
-  test('stores a built-in automation under its own name with its first run time', async () => {
-    const sql = createMockSql([[], [{ count: 0 }], [{ id: ID }]]);
+  test('stores the name, the AI Task and the schedule with its first run time', async () => {
+    const created = { id: ID, name: 'Clean slate', instruction: INSTRUCTION, trigger: TRIGGER };
+    const sql = createMockSql([[], [{ count: 0 }], [created]]);
 
-    const response = await createAutomation(
-      sql,
-      'user-1',
-      { handler: 'reschedule_overdue', trigger: TRIGGER },
-      NOW,
-    );
+    const response = await createAutomation(sql, 'user-1', BODY, NOW);
 
     expect(response.status).toBe(201);
-    expect(await response.json()).toEqual({ automation: { id: ID } });
+    expect(await response.json()).toEqual({ automation: created });
+    // Every automation a person makes is carried out by the model.
+    expect(sql.calls[2].text).toContain("'agent'");
     expect(sql.calls[2].values).toEqual([
       'user-1',
-      'Reschedule Overdue Tasks to Today',
-      'reschedule_overdue',
+      'Clean slate',
+      INSTRUCTION,
       TRIGGER,
       NEXT_MIDNIGHT,
     ]);
   });
 
-  test('keeps a name the person gave it', async () => {
+  test('trims the name, the AI Task and the schedule', async () => {
     const sql = createMockSql([[], [{ count: 0 }], [{ id: ID }]]);
 
     await createAutomation(
       sql,
       'user-1',
-      { handler: 'reschedule_overdue', trigger: TRIGGER, name: '  Clean slate  ' },
+      {
+        name: '  Clean slate  ',
+        instruction: `  ${INSTRUCTION}\n`,
+        trigger: { type: 'cron', expression: ' 0  0 * * * ', timeZone: ' Europe/London ' },
+      },
       NOW,
     );
 
-    expect(sql.calls[2].values[1]).toBe('Clean slate');
+    expect(sql.calls[2].values.slice(1, 4)).toEqual(['Clean slate', INSTRUCTION, TRIGGER]);
+  });
+
+  test('takes an AI Task of exactly the longest length', async () => {
+    const sql = createMockSql([[], [{ count: 0 }], [{ id: ID }]]);
+
+    const response = await createAutomation(
+      sql,
+      'user-1',
+      { ...BODY, instruction: 'x'.repeat(2000) },
+      NOW,
+    );
+
+    expect(response.status).toBe(201);
   });
 
   test.each([
-    ['an unknown job', { handler: 'send_everything', trigger: TRIGGER }],
-    ['an inherited property name as the job', { handler: 'toString', trigger: TRIGGER }],
+    ['no name', { instruction: INSTRUCTION, trigger: TRIGGER }, 'name cannot be empty'],
+    ['a blank name', { ...BODY, name: '   ' }, 'name cannot be empty'],
     [
-      'a schedule with no days',
-      { handler: 'reschedule_overdue', trigger: { ...TRIGGER, days: [] } },
+      'no AI Task',
+      { name: 'Clean slate', trigger: TRIGGER },
+      'instruction must be 1 to 2000 characters',
     ],
-    ['a blank name', { handler: 'reschedule_overdue', trigger: TRIGGER, name: '   ' }],
-    // Jobs Cookie schedules itself are not for creating here.
-    ['the Todoist sync', { handler: 'todoist_sync', trigger: TRIGGER }],
-    ['the AI Today refresh', { handler: 'ai_today', trigger: TRIGGER }],
-  ])('refuses %s before touching the database', async (_label, body) => {
+    ['a blank AI Task', { ...BODY, instruction: '  ' }, 'instruction must be 1 to 2000 characters'],
+    [
+      'an AI Task that is not text',
+      { ...BODY, instruction: ['do it'] },
+      'instruction must be 1 to 2000 characters',
+    ],
+    [
+      'an AI Task too long to keep whole',
+      { ...BODY, instruction: 'x'.repeat(2001) },
+      'instruction must be 1 to 2000 characters',
+    ],
+    [
+      'no schedule',
+      { name: 'Clean slate', instruction: INSTRUCTION },
+      'trigger must be a cron schedule',
+    ],
+    [
+      'a schedule that runs more than once an hour',
+      { ...BODY, trigger: { ...TRIGGER, expression: '*/15 * * * *' } },
+      'The minute must be one number from 0 to 59: an automation runs at most once an hour',
+    ],
+    [
+      'a schedule that never falls on a real date',
+      { ...BODY, trigger: { ...TRIGGER, expression: '0 9 30 2 *' } },
+      'That schedule never falls on a real date',
+    ],
+  ])('refuses %s before touching the database, saying why', async (_label, body, message) => {
     const sql = createMockSql();
 
     const response = await createAutomation(sql, 'user-1', body, NOW);
 
     expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: message });
     expect(sql.calls).toEqual([]);
   });
 
   test('refuses another automation once the account has its limit', async () => {
     const sql = createMockSql([[], [{ count: 20 }]]);
 
-    const response = await createAutomation(
-      sql,
-      'user-1',
-      { handler: 'reschedule_overdue', trigger: TRIGGER },
-      NOW,
-    );
+    const response = await createAutomation(sql, 'user-1', BODY, NOW);
 
     expect(response.status).toBe(409);
     expect(sql.calls).toHaveLength(2);
@@ -142,7 +209,7 @@ describe('createAutomation', () => {
   test('does not count system automations towards the account’s limit', async () => {
     const sql = createMockSql([[], [{ count: 19 }], [{ id: ID }]]);
 
-    await createAutomation(sql, 'user-1', { handler: 'reschedule_overdue', trigger: TRIGGER }, NOW);
+    await createAutomation(sql, 'user-1', BODY, NOW);
 
     expect(sql.calls[1].text).toContain('AND NOT system');
   });
@@ -150,10 +217,14 @@ describe('createAutomation', () => {
   test('counts and inserts in one transaction, under a lock on the account', async () => {
     const sql = createMockSql([[], [{ count: 19 }], [{ id: ID }]]);
 
-    await createAutomation(sql, 'user-1', { handler: 'reschedule_overdue', trigger: TRIGGER }, NOW);
+    await createAutomation(sql, 'user-1', BODY, NOW);
 
     expect(sql.begin).toHaveBeenCalledTimes(1);
-    expect(sql.calls.map((call) => call.text.trim().split(/\s+/).slice(0, 2).join(' '))).toEqual([
+    expect(
+      sql.calls.map((/** @type {{text: string}} */ call) =>
+        call.text.trim().split(/\s+/).slice(0, 2).join(' '),
+      ),
+    ).toEqual([
       'SELECT pg_advisory_xact_lock(hashtextextended(?,',
       'SELECT count(*)::int',
       'INSERT INTO',
@@ -164,11 +235,13 @@ describe('createAutomation', () => {
 
 describe('updateAutomation', () => {
   const STORED_NEXT = new Date('2026-11-28T23:00:00Z');
-  /** @param {Partial<{trigger: unknown, enabled: boolean, nextRunAt: Date | null, system: boolean}>} [row] */
+  /** @param {Partial<{trigger: unknown, enabled: boolean, nextRunAt: Date | null}>} [row] */
   const stored = (row = {}) => [
     { trigger: TRIGGER, enabled: true, nextRunAt: STORED_NEXT, ...row },
   ];
-  // The UPDATE's parameters: hasName, name, hasTrigger, trigger, enabled, next, id, userId.
+  // The UPDATE's parameters: hasName, name, hasInstruction, instruction,
+  // hasTrigger, trigger, enabled, next, id, userId.
+  /** @param {any} sql */
   const written = (sql) => sql.calls[1].values;
 
   test('reads and writes the row inside one transaction, with the row locked', async () => {
@@ -180,7 +253,7 @@ describe('updateAutomation', () => {
     expect(sql.calls[0].text).toContain('FOR UPDATE');
   });
 
-  test('a rename leaves the schedule, the switch and the next run exactly as stored', async () => {
+  test('a rename leaves the AI Task, the schedule, the switch and the next run exactly as stored', async () => {
     // Renamed between the scheduled time and the tick that would run it: the
     // run must still be due, not pushed to the next day.
     const due = new Date('2026-11-28T14:59:00Z');
@@ -188,7 +261,45 @@ describe('updateAutomation', () => {
 
     await updateAutomation(sql, 'user-1', { id: ID, name: ' Clean slate ' }, NOW);
 
-    expect(written(sql)).toEqual([true, 'Clean slate', false, null, true, due, ID, 'user-1']);
+    expect(written(sql)).toEqual([
+      true,
+      'Clean slate',
+      false,
+      '',
+      false,
+      null,
+      true,
+      due,
+      ID,
+      'user-1',
+    ]);
+  });
+
+  test('a new AI Task is stored trimmed and leaves the next run as it was', async () => {
+    const sql = createMockSql([stored(), [{ id: ID, instruction: 'Rebuild AI Today.' }]]);
+
+    const response = await updateAutomation(
+      sql,
+      'user-1',
+      { id: ID, instruction: '  Rebuild AI Today. ' },
+      NOW,
+    );
+
+    expect(await response.json()).toEqual({
+      automation: { id: ID, instruction: 'Rebuild AI Today.' },
+    });
+    expect(written(sql)).toEqual([
+      false,
+      '',
+      true,
+      'Rebuild AI Today.',
+      false,
+      null,
+      true,
+      STORED_NEXT,
+      ID,
+      'user-1',
+    ]);
   });
 
   test('a rename keeps a switch-off that landed just before it', async () => {
@@ -198,7 +309,7 @@ describe('updateAutomation', () => {
 
     await updateAutomation(sql, 'user-1', { id: ID, name: 'Clean slate' }, NOW);
 
-    expect(written(sql).slice(4, 6)).toEqual([false, null]);
+    expect(written(sql).slice(6, 8)).toEqual([false, null]);
   });
 
   test('a rename works on an automation whose stored schedule can no longer be read', async () => {
@@ -218,7 +329,7 @@ describe('updateAutomation', () => {
     const response = await updateAutomation(sql, 'user-1', { id: ID, enabled: false }, NOW);
 
     expect(await response.json()).toEqual({ automation: { id: ID, enabled: false } });
-    expect(written(sql)).toEqual([false, '', false, null, false, null, ID, 'user-1']);
+    expect(written(sql)).toEqual([false, '', false, '', false, null, false, null, ID, 'user-1']);
   });
 
   test('switching one back on schedules it from now, not from when it was switched off', async () => {
@@ -226,7 +337,20 @@ describe('updateAutomation', () => {
 
     await updateAutomation(sql, 'user-1', { id: ID, enabled: true }, NOW);
 
-    expect(written(sql).slice(4, 6)).toEqual([true, NEXT_MIDNIGHT]);
+    expect(written(sql).slice(6, 8)).toEqual([true, NEXT_MIDNIGHT]);
+  });
+
+  test('switching on one stored in an earlier shape reads that schedule and leaves it stored', async () => {
+    const sql = createMockSql([
+      stored({ enabled: false, nextRunAt: null, trigger: EARLIER_TRIGGER }),
+      [{ id: ID, trigger: EARLIER_TRIGGER }],
+    ]);
+
+    const response = await updateAutomation(sql, 'user-1', { id: ID, enabled: true }, NOW);
+
+    expect(written(sql).slice(4, 8)).toEqual([false, null, true, NEXT_MIDNIGHT]);
+    // The answer shows it as the cron trigger it amounts to.
+    expect(await response.json()).toEqual({ automation: { id: ID, trigger: TRIGGER } });
   });
 
   test('switching on an automation that is already on keeps its next run', async () => {
@@ -234,14 +358,14 @@ describe('updateAutomation', () => {
 
     await updateAutomation(sql, 'user-1', { id: ID, enabled: true }, NOW);
 
-    expect(written(sql).slice(4, 6)).toEqual([true, STORED_NEXT]);
+    expect(written(sql).slice(6, 8)).toEqual([true, STORED_NEXT]);
   });
 
-  test('a new time moves the next run and leaves a switched-off automation off', async () => {
-    const evening = { ...TRIGGER, time: '18:00' };
+  test('a new schedule moves the next run and leaves a switched-off automation off', async () => {
+    const evening = { ...TRIGGER, expression: '0 18 * * *' };
     const on = createMockSql([stored(), [{ id: ID }]]);
     await updateAutomation(on, 'user-1', { id: ID, trigger: evening }, NOW);
-    expect(written(on).slice(2, 6)).toEqual([
+    expect(written(on).slice(4, 8)).toEqual([
       true,
       evening,
       true,
@@ -250,7 +374,7 @@ describe('updateAutomation', () => {
 
     const off = createMockSql([stored({ enabled: false, nextRunAt: null }), [{ id: ID }]]);
     await updateAutomation(off, 'user-1', { id: ID, trigger: evening }, NOW);
-    expect(written(off).slice(2, 6)).toEqual([true, evening, false, null]);
+    expect(written(off).slice(4, 8)).toEqual([true, evening, false, null]);
   });
 
   test('refuses to switch on an automation whose stored schedule cannot be read', async () => {
@@ -269,8 +393,10 @@ describe('updateAutomation', () => {
     ['a malformed id', { id: 'automation-1', enabled: false }],
     ['no change', { id: ID }],
     ['a blank name', { id: ID, name: '' }],
+    ['a blank AI Task', { id: ID, instruction: ' ' }],
+    ['an AI Task too long to keep whole', { id: ID, instruction: 'x'.repeat(2001) }],
     ['enabled that is not a boolean', { id: ID, enabled: 'yes' }],
-    ['a bad schedule', { id: ID, trigger: { ...TRIGGER, time: 'noon' } }],
+    ['a bad schedule', { id: ID, trigger: { ...TRIGGER, expression: 'noon' } }],
   ])('refuses %s before touching the database', async (_label, body) => {
     const sql = createMockSql();
 
@@ -280,19 +406,30 @@ describe('updateAutomation', () => {
     expect(sql.calls).toEqual([]);
   });
 
+  test('passes the reason a schedule is refused on to the person', async () => {
+    const response = await updateAutomation(
+      createMockSql(),
+      'user-1',
+      { id: ID, trigger: { ...TRIGGER, expression: '0 25 * * *' } },
+      NOW,
+    );
+
+    expect(await response.json()).toEqual({ error: 'The hour "25" is not a cron value' });
+  });
+
   test.each([
-    ['switching', { enabled: false }],
+    ['switching off', { enabled: false }],
     ['rescheduling', { trigger: TRIGGER }],
     ['renaming', { name: 'Mine now' }],
-  ])('refuses %s a system automation, whose settings live elsewhere', async (_label, change) => {
-    const sql = createMockSql([stored({ system: true })]);
+    ['giving a new AI Task', { instruction: 'Sync Todoist twice.' }],
+  ])('allows %s an automation Cookie set up itself', async (_label, change) => {
+    const sql = createMockSql([stored(), [{ id: ID, system: true }]]);
 
     const response = await updateAutomation(sql, 'user-1', { id: ID, ...change }, NOW);
 
-    expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({ error: 'This automation is managed in Settings' });
-    // Read under the lock, never written.
-    expect(sql.calls).toHaveLength(1);
+    expect(response.status).toBe(200);
+    expect(sql.calls).toHaveLength(2);
+    expect(sql.calls[1].text).not.toContain('NOT system');
   });
 
   test('answers 404 for an automation that is not the caller’s', async () => {
@@ -321,18 +458,21 @@ describe('deleteAutomation', () => {
     expect(response.status).toBe(404);
   });
 
-  test('refuses to delete a system automation', async () => {
+  test('refuses to delete an automation Cookie set up itself, and says to switch it off', async () => {
     const sql = createMockSql([[], [{ system: true }]]);
 
     const response = await deleteAutomation(sql, 'user-1', { id: ID });
 
     expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: 'Cookie sets this automation up itself. Switch it off instead.',
+    });
     expect(sql.calls[0].text).toContain('AND NOT system');
   });
 });
 
 describe('runAutomationNow', () => {
-  test('runs the automation, records it as a manual run and answers with the outcome', async () => {
+  test('runs the automation’s AI Task, records it as a manual run and answers with the outcome', async () => {
     const sql = createMockSql([
       [
         {
@@ -340,22 +480,28 @@ describe('runAutomationNow', () => {
           name: 'Clean slate',
           userId: 'user-1',
           email: 'owner@example.com',
-          handler: 'reschedule_overdue',
+          handler: 'agent',
+          instruction: INSTRUCTION,
           trigger: TRIGGER,
         },
       ],
       [{ id: 'run-1', startedAt: '2026-11-28T15:00:00.000Z' }],
+      // The tool the model calls reads the overdue tasks.
       [{ mirrored: 0, own: 1 }],
       [{ id: 'task-1', dueDate: '2026-11-20' }],
-      [],
+      [], // settle the run
     ]);
     const tasks = createTasksService();
+    const model = createResponsesApi([
+      { status: 'completed', output: [modelToolCall('call_1', 'cookie_reschedule_overdue_tasks')] },
+      modelAnswer({ succeeded: true, summary: 'Moved 1 overdue task to today.' }),
+    ]);
 
     const response = await runAutomationNow(
       sql,
       'user-1',
       { id: ID },
-      { TASKS: tasks },
+      { TASKS: tasks, OPENAI_API_KEY: 'test-key', fetchImpl: model.fetchImpl },
       NOW,
       vi.fn(),
     );
@@ -371,26 +517,28 @@ describe('runAutomationNow', () => {
         summary: 'Moved 1 overdue task to today.',
       },
     });
+    expect(sql.calls[0].text).toContain('a.instruction');
     expect(sql.calls[1].text).toContain("'manual'");
+    expect(model.requests[0].body.input[1].content).toBe(INSTRUCTION);
     expect(tasks.calls[0].identity).toEqual({ userId: 'user-1', email: 'owner@example.com' });
   });
 
   test('answers 404, and runs nothing, for an automation that is not the caller’s', async () => {
     const sql = createMockSql([[]]);
-    const tasks = createTasksService();
+    const model = createResponsesApi();
 
     const response = await runAutomationNow(
       sql,
       'user-2',
       { id: ID },
-      { TASKS: tasks },
+      { TASKS: createTasksService(), OPENAI_API_KEY: 'test-key', fetchImpl: model.fetchImpl },
       NOW,
       vi.fn(),
     );
 
     expect(response.status).toBe(404);
     expect(sql.calls).toHaveLength(1);
-    expect(tasks.calls).toEqual([]);
+    expect(model.requests).toEqual([]);
   });
 });
 

@@ -337,8 +337,10 @@ jobs:
           # entrypoint, and a failed step stops the job, so `all` never
           # deploys it ahead of the Worker it depends on.
           secrets: |
+            OPENAI_API_KEY
             SENTRY_DSN
         env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
 
       - name: Deploy cookie-mcp and synchronize its secrets

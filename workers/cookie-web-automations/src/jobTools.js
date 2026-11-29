@@ -1,9 +1,11 @@
-// The built-in jobs an automation can run. Each is fixed code, not an agent:
-// it makes no model call of its own (the AI Today job asks data-enricher for
-// a rebuild that does). It answers with one sentence saying what the run
-// did, which becomes the run's summary, and throws when the run could not do
-// its work.
+// The whole jobs an automation's model can call as one tool each, beside the
+// task tools (tools.js). Each is fixed code that makes no model call of its
+// own (the AI Today job asks data-enricher for a rebuild that does), so a
+// task such as "sync Todoist" costs one tool call rather than a tool call
+// per task. A job answers with one sentence saying what it did and throws
+// when it could not do its work.
 
+import * as z from 'zod';
 import { localDate } from './schedule.js';
 
 /** A run that failed for a reason worth telling the person; the message is shown to them. */
@@ -180,15 +182,51 @@ async function refreshAiToday({ tasks, identity }) {
   return 'Rebuilt AI Today.';
 }
 
+const NO_INPUT = z.object({});
+
 /**
- * `system` marks a job Cookie schedules for the person itself, from a
- * setting kept elsewhere (systemAutomations.js); it cannot be created,
- * changed or deleted through the Automations API.
- *
- * @type {Record<string, {name: string, system?: boolean, run: (context: RunContext) => Promise<string>}>}
+ * @typedef {{
+ *   name: string, description: string, inputSchema: import('zod').ZodObject<any>,
+ *   run(args: any, api: any, context: RunContext): Promise<Record<string, unknown>>,
+ * }} JobTool
  */
-export const HANDLERS = {
-  reschedule_overdue: { name: 'Reschedule Overdue Tasks to Today', run: rescheduleOverdue },
-  todoist_sync: { name: 'Todoist Sync', system: true, run: syncTodoist },
-  ai_today: { name: 'AI Today Refresh', system: true, run: refreshAiToday },
-};
+
+/** @param {(context: RunContext) => Promise<string>} job */
+function asTool(job) {
+  return async (
+    /** @type {unknown} */ _args,
+    /** @type {unknown} */ _api,
+    /** @type {RunContext} */ context,
+  ) => ({
+    done: await job(context),
+  });
+}
+
+/** @type {JobTool[]} */
+export const JOB_TOOLS = [
+  {
+    name: 'cookie_reschedule_overdue_tasks',
+    description:
+      'Moves every open task whose due date has passed to today, in one call. Only the date ' +
+      'changes: repeating schedules and times stay. Tasks synced from Todoist are left alone. ' +
+      'Prefer this to updating overdue tasks one by one.',
+    inputSchema: NO_INPUT,
+    run: asTool(rescheduleOverdue),
+  },
+  {
+    name: 'cookie_sync_todoist',
+    description:
+      'Syncs the owner’s Todoist account with Cookie: sends completions made in Cookie to ' +
+      'Todoist, then mirrors Todoist’s projects and tasks into Cookie.',
+    inputSchema: NO_INPUT,
+    run: asTool(syncTodoist),
+  },
+  {
+    name: 'cookie_refresh_ai_today',
+    description:
+      'Rebuilds AI Today for the mailbox owner: the mail triage, and the news round-up when ' +
+      'today’s has not been built yet. Can take a few minutes.',
+    inputSchema: NO_INPUT,
+    run: asTool(refreshAiToday),
+  },
+];

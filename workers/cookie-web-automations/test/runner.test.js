@@ -1,23 +1,25 @@
 import { describe, expect, test, vi } from 'vitest';
 import { executeRun, runDueAutomations } from '../src/runner.js';
-import { createMockSql, createTasksService } from './helpers.js';
+import {
+  createMockSql,
+  createResponsesApi,
+  createTasksService,
+  modelAnswer,
+  modelToolCall,
+} from './helpers.js';
 
 const NOW = new Date('2026-11-28T00:00:00Z');
-const TRIGGER = {
-  type: 'schedule',
-  time: '00:00',
-  days: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
-  timeZone: 'Europe/London',
-};
+const TRIGGER = { type: 'cron', expression: '0 0 * * *', timeZone: 'Europe/London' };
 const AUTOMATION = {
   id: 'automation-1',
   userId: 'user-1',
   email: 'owner@example.com',
-  handler: 'reschedule_overdue',
+  handler: 'agent',
+  instruction: 'Move every overdue task to today.',
   trigger: TRIGGER,
 };
 const ONE_TASK = [[{ mirrored: 0, own: 1 }], [{ id: 'task-1', dueDate: '2026-11-20' }]];
-// One claim: the due row, moving its schedule on, and its run row.
+/** One claim: the due row, moving its schedule on, and its run row. @param {any} automation @param {string} runId */
 const claim = (automation, runId) => [[automation], [], [{ id: runId }]];
 
 // What every tick does before it claims anything: settle unfinished runs,
@@ -25,43 +27,72 @@ const claim = (automation, runId) => [[automation], [], [{ id: runId }]];
 // automations (none here; test/systemAutomations.test.js covers those).
 const START = [[], [], [], []];
 
+/**
+ * The bindings a run has: the tasks service, an OpenAI key and the stand-in
+ * for the Responses API.
+ *
+ * @param {ReturnType<typeof createTasksService>} tasks
+ * @param {ReturnType<typeof createResponsesApi>} model
+ */
+function runnerEnv(tasks, model) {
+  return { TASKS: tasks, OPENAI_API_KEY: 'test-key', fetchImpl: model.fetchImpl };
+}
+
+/** The task a request handed the model. @param {{body: any}} request */
+const taskOf = (request) => request.body.input[1].content;
+
 describe('runDueAutomations', () => {
   test('claims a due automation, moves its schedule on, runs it and records the outcome', async () => {
     const sql = createMockSql([
       ...START,
       ...claim(AUTOMATION, 'run-1'),
-      ...ONE_TASK,
+      ...ONE_TASK, // the tool the model calls reads the overdue tasks
       [], // settle the run
       [], // nothing else is due
     ]);
     const tasks = createTasksService();
+    const model = createResponsesApi([
+      { status: 'completed', output: [modelToolCall('call_1', 'cookie_reschedule_overdue_tasks')] },
+      modelAnswer({ succeeded: true, summary: 'Moved 1 overdue task to today.' }),
+    ]);
     const report = vi.fn();
 
-    await expect(runDueAutomations(sql, { TASKS: tasks }, NOW, report)).resolves.toBe(1);
+    await expect(runDueAutomations(sql, runnerEnv(tasks, model), NOW, report)).resolves.toBe(1);
 
     const calls = sql.calls.slice(START.length);
     expect(calls[0].text).toContain('FOR UPDATE OF a SKIP LOCKED');
+    expect(calls[0].text).toContain('a.instruction');
     expect(calls[0].values[0]).toEqual(NOW);
     // The schedule moves to the next midnight, never staying due.
     expect(calls[1].values).toEqual([new Date('2026-11-29T00:00:00Z'), true, 'automation-1']);
     expect(calls[2].values).toEqual(['automation-1', 'user-1']);
+    // The model was given the automation's task and ran the job as the owner.
+    expect(taskOf(model.requests[0])).toBe('Move every overdue task to today.');
     expect(tasks.calls).toHaveLength(1);
+    expect(tasks.calls[0].identity).toEqual({ userId: 'user-1', email: 'owner@example.com' });
     expect(calls[5].values).toEqual(['succeeded', 'Moved 1 overdue task to today.', 'run-1']);
     expect(report).not.toHaveBeenCalled();
   });
 
   test('does nothing more when no automation is due', async () => {
     const sql = createMockSql([...START, []]);
-    const tasks = createTasksService();
+    const model = createResponsesApi();
 
-    await expect(runDueAutomations(sql, { TASKS: tasks }, NOW, vi.fn())).resolves.toBe(0);
+    await expect(
+      runDueAutomations(sql, runnerEnv(createTasksService(), model), NOW, vi.fn()),
+    ).resolves.toBe(0);
     expect(sql.calls).toHaveLength(START.length + 1);
-    expect(tasks.calls).toEqual([]);
+    expect(model.requests).toEqual([]);
   });
 
   test('marks runs that never finished as failed before claiming anything', async () => {
     const sql = createMockSql([...START, []]);
-    await runDueAutomations(sql, { TASKS: createTasksService() }, NOW, vi.fn());
+    await runDueAutomations(
+      sql,
+      runnerEnv(createTasksService(), createResponsesApi()),
+      NOW,
+      vi.fn(),
+    );
 
     expect(sql.calls[0].text).toContain("status = 'running'");
     expect(sql.calls[0].text).toContain("SET status = 'failed'");
@@ -77,16 +108,16 @@ describe('runDueAutomations', () => {
     const sql = createMockSql([
       ...START,
       ...claim(AUTOMATION, 'run-1'),
-      ...ONE_TASK,
       [],
       ...claim(second, 'run-2'),
-      ...ONE_TASK,
       [],
       [],
     ]);
-    const tasks = createTasksService();
+    const model = createResponsesApi();
 
-    await expect(runDueAutomations(sql, { TASKS: tasks }, NOW, vi.fn())).resolves.toBe(2);
+    await expect(
+      runDueAutomations(sql, runnerEnv(createTasksService(), model), NOW, vi.fn()),
+    ).resolves.toBe(2);
 
     // Two claims and the look that found nothing left.
     expect(sql.begin).toHaveBeenCalledTimes(3);
@@ -98,76 +129,80 @@ describe('runDueAutomations', () => {
   });
 
   test('still runs the next automation when recording the first one’s outcome fails', async () => {
-    const second = { ...AUTOMATION, id: 'automation-2', userId: 'user-2' };
+    const second = {
+      ...AUTOMATION,
+      id: 'automation-2',
+      userId: 'user-2',
+      instruction: 'Rebuild AI Today.',
+    };
     const sql = createMockSql([
       ...START,
       ...claim(AUTOMATION, 'run-1'),
-      ...ONE_TASK,
       [], // the write that fails below
       ...claim(second, 'run-2'),
-      ...ONE_TASK,
       [],
       [],
     ]);
     const answer = sql.getMockImplementation();
-    sql.mockImplementation((strings, ...values) => {
+    sql.mockImplementation((/** @type {any} */ strings, /** @type {any[]} */ ...values) => {
       const result = answer(strings, ...values);
       return values.includes('run-1')
         ? result.then(() => Promise.reject(new Error('connection lost')))
         : result;
     });
-    const tasks = createTasksService();
+    const model = createResponsesApi();
     const report = vi.fn();
 
-    await expect(runDueAutomations(sql, { TASKS: tasks }, NOW, report)).resolves.toBe(2);
+    await expect(
+      runDueAutomations(sql, runnerEnv(createTasksService(), model), NOW, report),
+    ).resolves.toBe(2);
 
-    expect(tasks.calls.map(({ identity }) => identity.userId)).toEqual(['user-1', 'user-2']);
-    expect(sql.calls.at(-2).values).toEqual([
-      'succeeded',
-      'Moved 1 overdue task to today.',
-      'run-2',
+    expect(model.requests.map(taskOf)).toEqual([
+      'Move every overdue task to today.',
+      'Rebuild AI Today.',
     ]);
+    expect(sql.calls.at(-2).values).toEqual(['succeeded', 'Done.', 'run-2']);
     expect(report).toHaveBeenCalledTimes(1);
-    expect(report).toHaveBeenCalledWith('run_outcome', expect.any(Error), {
-      handler: 'reschedule_overdue',
-    });
+    expect(report).toHaveBeenCalledWith('run_outcome', expect.any(Error), { handler: 'agent' });
   });
 
   test('leaves the automations it never reached due when a claim fails', async () => {
-    const sql = createMockSql([...START, ...claim(AUTOMATION, 'run-1'), ...ONE_TASK, []]);
+    const sql = createMockSql([...START, ...claim(AUTOMATION, 'run-1'), []]);
     let claims = 0;
-    sql.begin.mockImplementation(async (callback) => {
+    sql.begin.mockImplementation(async (/** @type {(sql: any) => unknown} */ callback) => {
       claims += 1;
       if (claims === 2) throw new Error('connection lost');
       return callback(sql);
     });
-    const tasks = createTasksService();
+    const model = createResponsesApi();
 
-    await expect(runDueAutomations(sql, { TASKS: tasks }, NOW, vi.fn())).rejects.toThrow(
-      'connection lost',
-    );
+    await expect(
+      runDueAutomations(sql, runnerEnv(createTasksService(), model), NOW, vi.fn()),
+    ).rejects.toThrow('connection lost');
 
     // Only the first automation's schedule was moved on; nothing was written
     // for the ones behind it, so the next tick finds them still due.
-    expect(tasks.calls).toHaveLength(1);
+    expect(model.requests).toHaveLength(1);
     expect(sql.calls.filter((call) => call.text.includes('UPDATE automations'))).toHaveLength(1);
   });
 
   test('still runs what is due when bringing the system automations in step fails', async () => {
-    const sql = createMockSql([[], [], ...claim(AUTOMATION, 'run-1'), ...ONE_TASK, [], []]);
+    const sql = createMockSql([[], [], ...claim(AUTOMATION, 'run-1'), [], []]);
     const answer = sql.getMockImplementation();
-    sql.mockImplementation((strings, ...values) =>
-      // The upkeep's own read of the connections, not the job's.
-      strings.join('?').includes('SELECT user_id AS "userId", enabled')
+    sql.mockImplementation((/** @type {any} */ strings, /** @type {any[]} */ ...values) =>
+      // The upkeep's own read of the connections.
+      strings.join('?').includes('FROM todoist_connections')
         ? Promise.reject(new Error('connection lost'))
         : answer(strings, ...values),
     );
-    const tasks = createTasksService();
+    const model = createResponsesApi();
     const report = vi.fn();
 
-    await expect(runDueAutomations(sql, { TASKS: tasks }, NOW, report)).resolves.toBe(1);
+    await expect(
+      runDueAutomations(sql, runnerEnv(createTasksService(), model), NOW, report),
+    ).resolves.toBe(1);
 
-    expect(tasks.calls).toHaveLength(1);
+    expect(model.requests).toHaveLength(1);
     expect(report).toHaveBeenCalledWith('system_automations', expect.any(Error));
   });
 
@@ -178,74 +213,184 @@ describe('runDueAutomations', () => {
       [],
       [],
     ]);
+    const model = createResponsesApi();
     const report = vi.fn();
 
-    await runDueAutomations(sql, { TASKS: createTasksService() }, NOW, report);
+    await runDueAutomations(sql, runnerEnv(createTasksService(), model), NOW, report);
 
     const calls = sql.calls.slice(START.length);
     expect(calls[1].values).toEqual([null, false, 'automation-1']);
-    expect(calls[3].values).toEqual(['failed', 'The run failed.', 'run-1']);
-    expect(report).toHaveBeenCalledWith('schedule', expect.any(Error), {
-      handler: 'reschedule_overdue',
-    });
+    expect(calls[3].values).toEqual([
+      'failed',
+      'Its schedule could not be read. Set it again in its settings.',
+      'run-1',
+    ]);
+    // Reported once, by the claim; the run says it in words for the person.
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report).toHaveBeenCalledWith('schedule', expect.any(Error), { handler: 'agent' });
+    // Without a schedule there is no time zone to run in, so the model is
+    // never asked.
+    expect(model.requests).toEqual([]);
   });
 });
 
 describe('executeRun', () => {
-  test('records a failure the person can act on in the handler’s own words', async () => {
-    const sql = createMockSql([...ONE_TASK, []]);
-    const tasks = createTasksService(() => ({ status: 500 }));
+  test('records a run the model says it did', async () => {
+    const sql = createMockSql([[]]);
+    const model = createResponsesApi([
+      modelAnswer({ succeeded: true, summary: 'Moved 2 overdue tasks to today.' }),
+    ]);
     const report = vi.fn();
 
     await expect(
-      executeRun(sql, { TASKS: tasks }, AUTOMATION, 'run-1', NOW, report),
-    ).resolves.toEqual({
-      status: 'failed',
-      summary: 'Moved 0 tasks to today; 1 could not be moved.',
-    });
-    expect(sql.calls[2].values).toEqual([
-      'failed',
-      'Moved 0 tasks to today; 1 could not be moved.',
-      'run-1',
+      executeRun(sql, runnerEnv(createTasksService(), model), AUTOMATION, 'run-1', NOW, report),
+    ).resolves.toEqual({ status: 'succeeded', summary: 'Moved 2 overdue tasks to today.' });
+    expect(sql.calls[0].text).toContain('UPDATE automation_runs');
+    expect(sql.calls[0].values).toEqual(['succeeded', 'Moved 2 overdue tasks to today.', 'run-1']);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  test('records a run the model says it could not do as failed, in its words', async () => {
+    const sql = createMockSql([[]]);
+    const model = createResponsesApi([
+      modelAnswer({ succeeded: false, summary: 'Todoist is not connected.' }),
     ]);
-    // A failure the run explains is not also an error report.
+    const report = vi.fn();
+
+    await expect(
+      executeRun(sql, runnerEnv(createTasksService(), model), AUTOMATION, 'run-1', NOW, report),
+    ).resolves.toEqual({ status: 'failed', summary: 'Todoist is not connected.' });
+    expect(sql.calls[0].values).toEqual(['failed', 'Todoist is not connected.', 'run-1']);
+    // The model's own account of a failure is not also an error report.
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  test('records a run that could not finish in words for the person, without reporting it', async () => {
+    const sql = createMockSql([[]]);
+    const model = createResponsesApi([
+      { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } },
+    ]);
+    const report = vi.fn();
+
+    await expect(
+      executeRun(sql, runnerEnv(createTasksService(), model), AUTOMATION, 'run-1', NOW, report),
+    ).resolves.toEqual({ status: 'failed', summary: 'The model did not finish its answer.' });
     expect(report).not.toHaveBeenCalled();
   });
 
   test('reports an unexpected failure and keeps its detail out of the summary', async () => {
-    const sql = createMockSql([...ONE_TASK, []]);
-    const tasks = {
-      call: vi.fn(async () => {
-        throw new Error('binding exploded: postgres://secret');
-      }),
-    };
-    const report = vi.fn();
-
-    const outcome = await executeRun(sql, { TASKS: tasks }, AUTOMATION, 'run-1', NOW, report);
-
-    expect(outcome).toEqual({ status: 'failed', summary: 'The run failed.' });
-    expect(report).toHaveBeenCalledWith('run', expect.any(Error), {
-      handler: 'reschedule_overdue',
-    });
-  });
-
-  test('fails a run whose job no longer exists without calling anything', async () => {
     const sql = createMockSql([[]]);
-    const tasks = createTasksService();
+    const failure = new Error('network down: sk-secret');
+    const fetchImpl = /** @type {typeof fetch} */ (
+      /** @type {unknown} */ (
+        vi.fn(async () => {
+          throw failure;
+        })
+      )
+    );
+    const report = vi.fn();
 
     const outcome = await executeRun(
       sql,
-      { TASKS: tasks },
-      { ...AUTOMATION, handler: 'constructor' },
+      { TASKS: createTasksService(), OPENAI_API_KEY: 'test-key', fetchImpl },
+      AUTOMATION,
+      'run-1',
+      NOW,
+      report,
+    );
+
+    expect(outcome).toEqual({ status: 'failed', summary: 'The run failed.' });
+    expect(sql.calls[0].values).toEqual(['failed', 'The run failed.', 'run-1']);
+    expect(report).toHaveBeenCalledWith('run', failure, { handler: 'agent' });
+  });
+
+  test('fails, and reports, a run on a deployment with no OpenAI key, without asking anything', async () => {
+    const sql = createMockSql([[]]);
+    const model = createResponsesApi();
+    const report = vi.fn();
+
+    const outcome = await executeRun(
+      sql,
+      { TASKS: createTasksService(), OPENAI_API_KEY: '  ', fetchImpl: model.fetchImpl },
+      AUTOMATION,
+      'run-1',
+      NOW,
+      report,
+    );
+
+    expect(outcome).toEqual({ status: 'failed', summary: 'The run failed.' });
+    expect(report).toHaveBeenCalledWith(
+      'run',
+      expect.objectContaining({ message: 'OPENAI_API_KEY is not set' }),
+      { handler: 'agent' },
+    );
+    expect(model.requests).toEqual([]);
+  });
+
+  test('fails a run with no AI Task, saying what to do, without asking the model', async () => {
+    const sql = createMockSql([[]]);
+    const model = createResponsesApi();
+    const report = vi.fn();
+
+    const outcome = await executeRun(
+      sql,
+      runnerEnv(createTasksService(), model),
+      { ...AUTOMATION, instruction: '   ' },
+      'run-1',
+      NOW,
+      report,
+    );
+
+    expect(outcome).toEqual({
+      status: 'failed',
+      summary: 'This automation has no AI Task. Add one in its settings.',
+    });
+    expect(model.requests).toEqual([]);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  test('runs an automation stored in an earlier shape in that schedule’s time zone', async () => {
+    const sql = createMockSql([[]]);
+    const model = createResponsesApi();
+    const automation = {
+      ...AUTOMATION,
+      trigger: {
+        type: 'schedule',
+        time: '07:00',
+        days: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
+        timeZone: 'Asia/Tokyo',
+      },
+    };
+
+    await executeRun(
+      sql,
+      runnerEnv(createTasksService(), model),
+      automation,
       'run-1',
       NOW,
       vi.fn(),
     );
 
-    expect(outcome).toEqual({
-      status: 'failed',
-      summary: 'This automation is no longer available.',
-    });
-    expect(tasks.calls).toEqual([]);
+    // Midnight in London is 09:00 in Tokyo.
+    expect(model.requests[0].body.input[0].content).toContain(
+      '2026-11-28 (Saturday 09:00, Asia/Tokyo)',
+    );
+  });
+
+  test('keeps a long summary to the length the runs list shows', async () => {
+    const sql = createMockSql([[]]);
+    const model = createResponsesApi([modelAnswer({ succeeded: true, summary: 'x'.repeat(600) })]);
+
+    const outcome = await executeRun(
+      sql,
+      runnerEnv(createTasksService(), model),
+      AUTOMATION,
+      'run-1',
+      NOW,
+      vi.fn(),
+    );
+
+    expect(outcome.summary).toBe('x'.repeat(500));
+    expect(sql.calls[0].values[1]).toBe('x'.repeat(500));
   });
 });

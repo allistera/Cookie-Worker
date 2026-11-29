@@ -1,13 +1,27 @@
 import { describe, expect, test } from 'vitest';
-import { HANDLERS, MAX_MOVES_PER_RUN, RunError } from '../src/handlers.js';
+import { JOB_TOOLS, MAX_MOVES_PER_RUN, RunError } from '../src/jobTools.js';
 import { createMockSql, createTasksService } from './helpers.js';
 
 const identity = { userId: 'user-1', email: 'owner@example.com' };
 const NOW = new Date('2026-11-28T00:02:00Z');
 
+/**
+ * Calls one job tool the way tools.js does, and answers with the sentence it
+ * gave back. The tools take no arguments and use no API client.
+ *
+ * @param {string} name @param {any} sql @param {any} tasks @param {string} [timeZone]
+ */
+async function callJob(name, sql, tasks, timeZone = 'Europe/London') {
+  const tool = JOB_TOOLS.find((candidate) => candidate.name === name);
+  if (!tool) throw new Error(`No job tool named ${name}`);
+  const result = await tool.run({}, null, { sql, tasks, identity, timeZone, now: NOW });
+  expect(Object.keys(result)).toEqual(['done']);
+  return /** @type {string} */ (result.done);
+}
+
 /** @param {any} sql @param {any} tasks @param {string} [timeZone] */
 function run(sql, tasks, timeZone = 'Europe/London') {
-  return HANDLERS.reschedule_overdue.run({ sql, tasks, identity, timeZone, now: NOW });
+  return callJob('cookie_reschedule_overdue_tasks', sql, tasks, timeZone);
 }
 
 /**
@@ -24,7 +38,7 @@ function overdue(own, { mirrored = 0, waiting = own.length } = {}) {
 /** @param {string} id @param {string} [dueDate] */
 const task = (id, dueDate = '2026-11-20') => ({ id, dueDate });
 
-describe('reschedule_overdue', () => {
+describe('cookie_reschedule_overdue_tasks', () => {
   test('moves each overdue task to today through the tasks API, as the owner', async () => {
     const sql = overdue([task('task-1', '2026-11-20'), task('task-2', '2026-11-27')]);
     const tasks = createTasksService();
@@ -121,16 +135,9 @@ describe('reschedule_overdue', () => {
   });
 });
 
-describe('todoist_sync', () => {
+describe('cookie_sync_todoist', () => {
   /** @param {any} tasks */
-  const sync = (tasks) =>
-    HANDLERS.todoist_sync.run({
-      sql: createMockSql(),
-      tasks,
-      identity,
-      timeZone: 'Europe/London',
-      now: NOW,
-    });
+  const sync = (tasks) => callJob('cookie_sync_todoist', createMockSql(), tasks);
 
   test('runs the same sync as Settings does, as the owner, and says what it brought', async () => {
     const tasks = createTasksService(() => ({
@@ -183,16 +190,9 @@ describe('todoist_sync', () => {
   });
 });
 
-describe('ai_today', () => {
+describe('cookie_refresh_ai_today', () => {
   /** @param {any} tasks */
-  const refresh = (tasks) =>
-    HANDLERS.ai_today.run({
-      sql: createMockSql(),
-      tasks,
-      identity,
-      timeZone: 'Europe/London',
-      now: NOW,
-    });
+  const refresh = (tasks) => callJob('cookie_refresh_ai_today', createMockSql(), tasks);
 
   test('asks the Tasks Worker for a scheduled rebuild, as the owner', async () => {
     const tasks = createTasksService(() => ({ status: 200, body: { ok: true } }));
@@ -232,14 +232,16 @@ describe('ai_today', () => {
   });
 });
 
-describe('the jobs', () => {
-  test('marks the ones Cookie schedules itself', () => {
-    expect(
-      Object.entries(HANDLERS).map(([handler, job]) => [handler, Boolean(job.system)]),
-    ).toEqual([
-      ['reschedule_overdue', false],
-      ['todoist_sync', true],
-      ['ai_today', true],
+describe('the job tools', () => {
+  test('are the three whole jobs, each taking no arguments', () => {
+    expect(JOB_TOOLS.map((tool) => tool.name)).toEqual([
+      'cookie_reschedule_overdue_tasks',
+      'cookie_sync_todoist',
+      'cookie_refresh_ai_today',
     ]);
+    for (const tool of JOB_TOOLS) {
+      expect(tool.inputSchema.safeParse({}).success).toBe(true);
+      expect(tool.description).not.toBe('');
+    }
   });
 });
