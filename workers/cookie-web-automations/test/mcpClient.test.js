@@ -77,13 +77,13 @@ describe('listTools', () => {
     expect(error.status).toBe(401);
   });
 
-  test('refuses an answer that lists no tools', async () => {
+  test('refuses an answer that lists no tools, in the server’s words', async () => {
     const { request } = createPublicRequest(({ body }) =>
       body.method === 'initialize'
         ? { json: { id: body.id, result: {} } }
         : { json: { id: body.id, error: { code: -32601, message: 'Method not found' } } },
     );
-    await expect(listTools(MCP_URL, { request })).rejects.toThrow('did not list its tools');
+    await expect(listTools(MCP_URL, { request })).rejects.toThrow('Method not found');
   });
 });
 
