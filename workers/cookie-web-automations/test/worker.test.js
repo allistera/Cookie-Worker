@@ -224,6 +224,35 @@ describe('routing', () => {
     expect(response.headers.get('Allow')).toBe(allow);
   });
 
+  test('routes the MCP connection paths to their handlers', async () => {
+    // Neither needs the server: an unknown one is refused, and forgetting a
+    // connection is a single delete.
+    const unknown = await send(request('/mcp-connections?server=nope'));
+    expect(unknown.status).toBe(404);
+    expect(unknown.headers.get('Access-Control-Allow-Origin')).toBe(PRODUCTION);
+
+    const forgotten = await send(
+      request('/mcp-connections', { method: 'DELETE', json: { server: 'todoist' } }),
+    );
+    expect(await forgotten.json()).toEqual({ ok: true });
+    expect(mockQuery.mock.calls.at(-1)?.[0].join('?')).toContain('DELETE FROM mcp_connections');
+  });
+
+  test('refuses a sign-in until the encryption key is set, and a method a path does not take', async () => {
+    for (const path of ['/mcp-connections/oauth/start', '/mcp-connections/oauth/finish']) {
+      const response = await send(
+        request(path, { method: 'POST', json: { server: 'todoist', state: 's', code: 'c' } }),
+      );
+      expect(response.status).toBe(503);
+    }
+
+    const wrongMethod = await send(request('/mcp-connections', { method: 'POST', json: {} }));
+    expect(wrongMethod.status).toBe(405);
+    expect(wrongMethod.headers.get('Allow')).toBe('GET, PUT, DELETE');
+    const getOnPost = await send(request('/mcp-connections/oauth/start'));
+    expect(getOnPost.status).toBe(405);
+  });
+
   test('answers 404 for an unknown path', async () => {
     expect((await send(request('/automations/unknown'))).status).toBe(404);
   });

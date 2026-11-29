@@ -15,6 +15,7 @@ const SERVICE = 'cookie-web-automations';
  *   SENTRY_DSN?: string,
  *   OPENAI_API_KEY?: string,
  *   OPENAI_AUTOMATION_MODEL?: string,
+ *   MCP_TOKEN_ENCRYPTION_KEY?: string,
  *   AUTH0_DOMAIN?: string,
  *   AUTH0_AUDIENCE?: string,
  * }} AutomationsEnv

@@ -103,3 +103,115 @@ export function createResponsesApi(payloads = []) {
     requests,
   };
 }
+
+/**
+ * A stand-in for shared/safe-https.js's requestPublicHttps: `respond` answers
+ * each request with { status?, headers?, json? | text? }, and every request
+ * is kept with its body parsed (JSON, or a form's fields).
+ *
+ * @param {(request: {url: string, method: string, headers: Record<string, string>, body: any}) =>
+ *   {status?: number, headers?: Record<string, string | undefined>, json?: unknown, text?: string} | undefined} respond
+ */
+export function createPublicRequest(respond) {
+  /** @type {{url: string, method: string, headers: Record<string, string>, body: any}[]} */
+  const requests = [];
+  const request = vi.fn(
+    async (/** @type {string | URL} */ url, /** @type {any} */ options = {}) => {
+      const headers = options.headers ?? {};
+      const raw = options.body ?? null;
+      let body = raw;
+      if (raw && headers['Content-Type'] === 'application/json') body = JSON.parse(raw);
+      else if (raw) body = Object.fromEntries(new URLSearchParams(raw));
+      const seen = { url: String(url), method: options.method ?? 'GET', headers, body };
+      requests.push(seen);
+      const answer = respond(seen) ?? { status: 404, json: {} };
+      const text = answer.text ?? JSON.stringify(answer.json ?? null);
+      return {
+        status: answer.status ?? 200,
+        headers: new Headers({
+          'content-type': answer.text === undefined ? 'application/json' : 'text/event-stream',
+          ...answer.headers,
+        }),
+        url: String(url),
+        body: new TextEncoder().encode(text),
+        truncated: false,
+      };
+    },
+  );
+  return {
+    request: /** @type {import('../src/mcpClient.js').PublicRequest} */ (
+      /** @type {unknown} */ (request)
+    ),
+    requests,
+  };
+}
+
+export const MCP_URL = 'https://ai.todoist.net/mcp';
+const RESOURCE_METADATA = 'https://ai.todoist.net/.well-known/oauth-protected-resource/mcp';
+export const OAUTH_ENDPOINTS = {
+  authorization_endpoint: 'https://todoist.com/oauth/authorize',
+  token_endpoint: 'https://todoist.com/oauth/access_token',
+  registration_endpoint: 'https://todoist.com/oauth/register',
+  code_challenge_methods_supported: ['S256'],
+};
+
+/**
+ * An MCP server that wants an OAuth sign-in, with its authorization server:
+ * it lists `tools` to a request carrying `token` and turns the rest away.
+ *
+ * @param {{
+ *   token?: string,
+ *   tools?: unknown[],
+ *   metadata?: Record<string, unknown> | null,
+ *   tokens?: () => {status?: number, json?: unknown},
+ * }} [options]
+ */
+export function createMcpServer(options = {}) {
+  const {
+    token = 'access-1',
+    tools = [
+      { name: 'find-tasks', description: 'Finds tasks.', annotations: { readOnlyHint: true } },
+    ],
+    metadata = OAUTH_ENDPOINTS,
+    tokens = () => ({
+      json: { access_token: token, refresh_token: 'refresh-1', expires_in: 3600 },
+    }),
+  } = options;
+  return createPublicRequest(({ url, headers, body }) => {
+    if (url === MCP_URL) {
+      if (headers.Authorization !== `Bearer ${token}`) {
+        return {
+          status: 401,
+          headers: {
+            'www-authenticate': `Bearer resource_metadata="${RESOURCE_METADATA}", scope="data:read_write"`,
+          },
+          json: { error: 'Unauthorized' },
+        };
+      }
+      if (body.method === 'initialize') {
+        return {
+          headers: { 'mcp-session-id': 'session-1' },
+          json: { jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18' } },
+        };
+      }
+      if (body.method === 'tools/list') {
+        // An event stream, as a streamable HTTP server may answer.
+        return {
+          text: `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools } })}\n\n`,
+        };
+      }
+      return { status: 202, json: null };
+    }
+    if (url === RESOURCE_METADATA) {
+      return { json: { authorization_servers: ['https://todoist.com'] } };
+    }
+    if (url === 'https://todoist.com/.well-known/oauth-authorization-server') {
+      return metadata ? { json: metadata } : { status: 404, json: {} };
+    }
+    if (url === OAUTH_ENDPOINTS.registration_endpoint) {
+      return { status: 201, json: { client_id: 'client-1' } };
+    }
+    if (url === OAUTH_ENDPOINTS.token_endpoint) return tokens();
+    return undefined;
+  });
+}
