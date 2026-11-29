@@ -392,7 +392,8 @@ model calls and 40 tool calls; a task that needs more fails saying so.
 The tools ([`src/tools.js`](workers/cookie-web-automations/src/tools.js)):
 
 - `cookie-mcp`'s task tools, the same code an MCP client uses, so a run reads
-  and changes projects, tasks, labels, filters and comments as the owner.
+  projects, tasks, labels, filters and comments, and creates and changes
+  projects and tasks, as the owner.
   Tools that delete are left out, because nobody is watching a run, and so is
   the task search, which needs a Worker a run is not bound to.
 - Three whole jobs, each fixed code behind one tool call
@@ -475,18 +476,13 @@ job cannot fill the list, and each tick deletes runs older than 30 days.
 
 ### Deploying
 
-Merge the migrations first. Then deploy in this order, so that nothing runs
-twice and the gap with no scheduler is a few minutes:
-
-1. `data-enricher`, which loses its cron and learns `scheduled=1`.
-2. `cookie-web-tasks`, which loses its Todoist cron, passes `scheduled=1` on,
-   and knows `ifDueDate` and `ifOpen` (an older one ignores them and would let
-   a run overwrite a newer edit).
-3. `cookie-web-automations`, which then schedules both.
-
-Until step 3 neither job is scheduled. The Worker needs no secret beyond
-`SENTRY_DSN`; its `OWNER_EMAIL` variable must match the other two Workers'.
-Its custom domain is `automations-api.infinitywave.online`.
+Merge the migrations first, then deploy `cookie-web-automations`. It binds
+`cookie-web-tasks`, which must already know `ifDueDate` and `ifOpen` and pass
+`scheduled=1` on to `data-enricher` (both have since the automations moved
+here). The Worker needs the `OPENAI_API_KEY` and `SENTRY_DSN` secrets, which
+the Deploy workflow sets; its `OWNER_EMAIL` variable must match
+`cookie-web-tasks`' and `data-enricher`'s. Its custom domain is
+`automations-api.infinitywave.online`.
 
 ## Blog email publishing
 
