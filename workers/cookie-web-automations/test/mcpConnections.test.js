@@ -4,6 +4,7 @@ import {
   deleteConnection,
   finishOauth,
   getConnection,
+  listConnections,
   saveToken,
   startOauth,
 } from '../src/mcpConnections.js';
@@ -342,5 +343,22 @@ describe('deleteConnection', () => {
   test('refuses a server that is not in the directory', async () => {
     const response = await deleteConnection(createMockSql(), USER, { server: 'nope' });
     expect(response.status).toBe(404);
+  });
+});
+
+describe('listConnections', () => {
+  test('says which servers in the directory the caller has connected, from what is stored', async () => {
+    const connected = await listConnections(createMockSql([[{ server: 'todoist' }]]), USER);
+    expect(connected.headers.get('Cache-Control')).toBe('no-store');
+    expect(await connected.json()).toEqual({
+      connections: [{ server: 'todoist', name: 'Todoist', connected: true }],
+    });
+
+    const sql = createMockSql([[]]);
+    const none = await listConnections(sql, USER);
+    expect(await none.json()).toEqual({
+      connections: [{ server: 'todoist', name: 'Todoist', connected: false }],
+    });
+    expect(sql.calls[0].text).toContain('credentials IS NOT NULL');
   });
 });

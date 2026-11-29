@@ -120,7 +120,30 @@ describe('createAutomation', () => {
       INSTRUCTION,
       TRIGGER,
       NEXT_MIDNIGHT,
+      [],
     ]);
+  });
+
+  test('keeps the MCP connections it is given, each once', async () => {
+    const sql = createMockSql([[], [{ count: 0 }], [{ id: ID }]]);
+
+    await createAutomation(sql, 'user-1', { ...BODY, mcpServers: ['todoist', 'todoist'] }, NOW);
+
+    expect(sql.calls[2].values.at(-1)).toEqual(['todoist']);
+  });
+
+  test.each([
+    ['a server not in the directory', ['nope']],
+    ['something that is not a list', 'todoist'],
+  ])('refuses %s as its MCP connections', async (_what, mcpServers) => {
+    const sql = createMockSql();
+    const response = await createAutomation(sql, 'user-1', { ...BODY, mcpServers }, NOW);
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe(
+      'mcpServers must be a list of servers from Connections',
+    );
+    expect(sql.calls).toHaveLength(0);
   });
 
   test('trims the name, the AI Task and the schedule', async () => {
@@ -240,7 +263,7 @@ describe('updateAutomation', () => {
     { trigger: TRIGGER, enabled: true, nextRunAt: STORED_NEXT, ...row },
   ];
   // The UPDATE's parameters: hasName, name, hasInstruction, instruction,
-  // hasTrigger, trigger, enabled, next, id, userId.
+  // hasTrigger, trigger, enabled, next, hasMcpServers, mcpServers, id, userId.
   /** @param {any} sql */
   const written = (sql) => sql.calls[1].values;
 
@@ -270,9 +293,33 @@ describe('updateAutomation', () => {
       null,
       true,
       due,
+      false,
+      [],
       ID,
       'user-1',
     ]);
+  });
+
+  test('changes only the MCP connections when those are all that is sent', async () => {
+    const sql = createMockSql([stored(), [{ id: ID, mcpServers: ['todoist'] }]]);
+
+    const response = await updateAutomation(
+      sql,
+      'user-1',
+      { id: ID, mcpServers: ['todoist'] },
+      NOW,
+    );
+
+    expect(await response.json()).toEqual({ automation: { id: ID, mcpServers: ['todoist'] } });
+    expect(written(sql).slice(6, 10)).toEqual([true, STORED_NEXT, true, ['todoist']]);
+
+    const refused = await updateAutomation(
+      createMockSql(),
+      'user-1',
+      { id: ID, mcpServers: ['nope'] },
+      NOW,
+    );
+    expect(refused.status).toBe(400);
   });
 
   test('a new AI Task is stored trimmed and leaves the next run as it was', async () => {
@@ -297,6 +344,8 @@ describe('updateAutomation', () => {
       null,
       true,
       STORED_NEXT,
+      false,
+      [],
       ID,
       'user-1',
     ]);
@@ -329,7 +378,20 @@ describe('updateAutomation', () => {
     const response = await updateAutomation(sql, 'user-1', { id: ID, enabled: false }, NOW);
 
     expect(await response.json()).toEqual({ automation: { id: ID, enabled: false } });
-    expect(written(sql)).toEqual([false, '', false, '', false, null, false, null, ID, 'user-1']);
+    expect(written(sql)).toEqual([
+      false,
+      '',
+      false,
+      '',
+      false,
+      null,
+      false,
+      null,
+      false,
+      [],
+      ID,
+      'user-1',
+    ]);
   });
 
   test('switching one back on schedules it from now, not from when it was switched off', async () => {

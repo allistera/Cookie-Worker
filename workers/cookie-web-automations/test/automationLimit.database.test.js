@@ -40,6 +40,7 @@ test.skipIf(!databaseUrl)(
           enabled boolean NOT NULL DEFAULT true,
           next_run_at timestamptz,
           system boolean NOT NULL DEFAULT false,
+          mcp_servers jsonb NOT NULL DEFAULT '[]'::jsonb,
           created_at timestamptz NOT NULL DEFAULT now(),
           updated_at timestamptz NOT NULL DEFAULT now()
         );

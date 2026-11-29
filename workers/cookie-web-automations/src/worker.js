@@ -19,6 +19,7 @@ import {
   deleteConnection,
   finishOauth,
   getConnection,
+  listConnections,
   saveToken,
   startOauth,
 } from './mcpConnections.js';
@@ -44,6 +45,7 @@ function runnerEnv(env) {
     OPENAI_AUTOMATION_MODEL: env.OPENAI_AUTOMATION_MODEL,
     CLOUDFLARE_ACCOUNT_ID: env.CLOUDFLARE_ACCOUNT_ID,
     AI_GATEWAY_ID: env.AI_GATEWAY_ID,
+    MCP_TOKEN_ENCRYPTION_KEY: env.MCP_TOKEN_ENCRYPTION_KEY,
   };
 }
 
@@ -94,7 +96,10 @@ async function routeMcpConnections(url, request, sql, userId, env, report) {
   if (!allowed.includes(method)) return methodNotAllowed(allowed.join(', '));
   const now = new Date();
   if (method === 'GET') {
-    return getConnection(sql, userId, url.searchParams.get('server'), env, now);
+    const server = url.searchParams.get('server');
+    return server === null
+      ? listConnections(sql, userId)
+      : getConnection(sql, userId, server, env, now);
   }
   const { body, refusal } = await readObject(request);
   if (refusal) return refusal;

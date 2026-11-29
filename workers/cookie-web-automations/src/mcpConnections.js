@@ -1,5 +1,7 @@
 // A person's connections to the MCP servers in the directory (mcpServers.js).
 //
+//   GET    /mcp-connections                 which servers the caller is
+//                                           connected to
 //   GET    /mcp-connections?server=<id>     how the server is signed in to,
 //                                           whether the caller is, and the
 //                                           tools it offers
@@ -18,7 +20,7 @@
 import { allowRequest } from '../../../shared/rate-limit.js';
 import { requestPublicHttps } from '../../../shared/safe-https.js';
 import { decryptToken, encryptToken } from '../../../shared/token-crypto.js';
-import { listTools, McpError } from './mcpClient.js';
+import { displayTools, listTools, McpError, openSession } from './mcpClient.js';
 import {
   authorizationUrl,
   codeChallenge,
@@ -99,76 +101,127 @@ function present(server, env, state) {
   );
 }
 
+/** A connection that cannot be used, with words for the person. */
+export class ConnectionError extends Error {
+  /** @param {string} message */
+  constructor(message) {
+    super(message);
+    this.name = 'ConnectionError';
+  }
+}
+
 /**
- * The tools a connected server offers, replacing an OAuth access token that
- * has run out (or that the server turns away) once before giving up.
+ * A session with a server the person has connected, through what Cookie
+ * holds for them. An OAuth access token that has run out, or that the server
+ * turns away, is replaced once. Throws ConnectionError when there is no
+ * usable connection.
  *
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {import('./mcpServers.js').McpServer} server
- * @param {Credentials} saved
- * @param {string} key
+ * @param {unknown} stored The row's `credentials`, as stored; empty when the
+ *   person has not connected the server.
+ * @param {string | undefined} key
  * @param {Date} now
- * @param {PublicRequest} request
- * @returns {Promise<{tools: import('./mcpClient.js').McpTool[] | null, toolsError: string | null}>}
+ * @param {PublicRequest} [request]
+ * @returns {Promise<import('./mcpClient.js').McpSession>}
  */
-async function connectedTools(sql, userId, server, saved, key, now, request) {
-  const again = `${server.name} no longer accepts Cookie's sign-in. Connect again.`;
-  let credentials = saved;
-  const canRefresh = () =>
-    Boolean(credentials.refreshToken && credentials.tokenEndpoint && credentials.clientId);
+export async function openConnection(
+  sql,
+  userId,
+  server,
+  stored,
+  key,
+  now,
+  request = requestPublicHttps,
+) {
+  if (typeof stored !== 'string' || !stored) {
+    throw new ConnectionError(`${server.name} is not connected. Connect it in Connections.`);
+  }
+  /** @type {Credentials | null} */
+  let credentials = null;
+  try {
+    if (key) credentials = JSON.parse(await decryptToken(stored, key));
+  } catch {
+    credentials = null;
+  }
+  if (!key || !credentials) {
+    throw new ConnectionError('The saved sign-in could not be read. Connect again.');
+  }
+  const saved = credentials;
+  const canRefresh = Boolean(saved.refreshToken && saved.tokenEndpoint && saved.clientId);
+  let token = saved.accessToken;
   const refresh = async () => {
     const tokens = await refreshTokens(
       {
-        tokenEndpoint: /** @type {string} */ (credentials.tokenEndpoint),
+        tokenEndpoint: /** @type {string} */ (saved.tokenEndpoint),
         client: {
-          clientId: /** @type {string} */ (credentials.clientId),
-          clientSecret: credentials.clientSecret ?? null,
+          clientId: /** @type {string} */ (saved.clientId),
+          clientSecret: saved.clientSecret ?? null,
         },
-        refreshToken: /** @type {string} */ (credentials.refreshToken),
+        refreshToken: /** @type {string} */ (saved.refreshToken),
         resource: server.url,
       },
       now,
       request,
     );
-    credentials = { ...credentials, ...tokens };
-    const stored = await encryptToken(JSON.stringify(credentials), key);
+    token = tokens.accessToken;
+    const sealed = await encryptToken(JSON.stringify({ ...saved, ...tokens }), key);
     await sql`
-      UPDATE mcp_connections SET credentials = ${stored}, updated_at = ${now}
+      UPDATE mcp_connections SET credentials = ${sealed}, updated_at = ${now}
       WHERE user_id = ${userId} AND server = ${server.id}
     `;
   };
 
   let refreshed = false;
   try {
-    const expiresAt = credentials.expiresAt ?? null;
-    if (expiresAt !== null && expiresAt - now.getTime() < REFRESH_MARGIN_MS && canRefresh()) {
+    const expiresAt = saved.expiresAt ?? null;
+    if (expiresAt !== null && expiresAt - now.getTime() < REFRESH_MARGIN_MS && canRefresh) {
       await refresh();
       refreshed = true;
     }
     try {
-      return {
-        tools: await listTools(server.url, { token: credentials.accessToken, request }),
-        toolsError: null,
-      };
+      return await openSession(server.url, { token, request });
     } catch (error) {
       const turnedAway = error instanceof McpError && error.status === 401;
-      if (!turnedAway || refreshed || !canRefresh()) throw error;
+      if (!turnedAway || refreshed || !canRefresh) throw error;
       await refresh();
-      return {
-        tools: await listTools(server.url, { token: credentials.accessToken, request }),
-        toolsError: null,
-      };
+      return await openSession(server.url, { token, request });
     }
   } catch (error) {
     const refused =
       (error instanceof McpError && (error.status === 401 || error.status === 403)) ||
       (error instanceof Error && error.name === 'OAuthError');
-    return {
-      tools: null,
-      toolsError: refused ? again : `${server.name}'s tools could not be listed. Try again.`,
-    };
+    throw new ConnectionError(
+      refused
+        ? `${server.name} no longer accepts Cookie's sign-in. Connect again.`
+        : `${server.name}'s MCP server could not be reached. Try again.`,
+    );
   }
+}
+
+/**
+ * Which servers the caller is connected to, from what is stored: no server
+ * is asked. An automation's settings list these.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ */
+export async function listConnections(sql, userId) {
+  const rows = await sql`
+    SELECT server FROM mcp_connections WHERE user_id = ${userId} AND credentials IS NOT NULL
+  `;
+  const connected = new Set(rows.map((row) => row.server));
+  return Response.json(
+    {
+      connections: Object.values(MCP_SERVERS).map((server) => ({
+        server: server.id,
+        name: server.name,
+        connected: connected.has(server.id),
+      })),
+    },
+    { headers: NO_STORE },
+  );
 }
 
 /**
@@ -189,24 +242,26 @@ export async function getConnection(sql, userId, serverId, env, now, request = r
   `;
   if (row?.credentials) {
     const state = { auth: row.auth, connected: true, connectedAt: row.connectedAt };
-    const key = env.MCP_TOKEN_ENCRYPTION_KEY;
-    /** @type {Credentials | null} */
-    let credentials = null;
     try {
-      if (key) credentials = JSON.parse(await decryptToken(row.credentials, key));
-    } catch {
-      credentials = null;
-    }
-    if (!key || !credentials) {
+      const session = await openConnection(
+        sql,
+        userId,
+        server,
+        row.credentials,
+        env.MCP_TOKEN_ENCRYPTION_KEY,
+        now,
+        request,
+      );
+      return present(server, env, { ...state, tools: displayTools(await session.tools()) });
+    } catch (error) {
       return present(server, env, {
         ...state,
-        toolsError: 'The saved sign-in could not be read. Connect again.',
+        toolsError:
+          error instanceof ConnectionError
+            ? error.message
+            : `${server.name}'s tools could not be listed. Try again.`,
       });
     }
-    return present(server, env, {
-      ...state,
-      ...(await connectedTools(sql, userId, server, credentials, key, now, request)),
-    });
   }
 
   const found = await discoverAuth(server.url, request);

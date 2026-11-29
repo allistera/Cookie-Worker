@@ -164,6 +164,7 @@ export const OAUTH_ENDPOINTS = {
  *   tools?: unknown[],
  *   metadata?: Record<string, unknown> | null,
  *   tokens?: () => {status?: number, json?: unknown},
+ *   call?: (params: {name: string, arguments: any}) => unknown,
  * }} [options]
  */
 export function createMcpServer(options = {}) {
@@ -176,6 +177,7 @@ export function createMcpServer(options = {}) {
     tokens = () => ({
       json: { access_token: token, refresh_token: 'refresh-1', expires_in: 3600 },
     }),
+    call = ({ name }) => ({ content: [{ type: 'text', text: `${name} ran` }] }),
   } = options;
   return createPublicRequest(({ url, headers, body }) => {
     if (url === MCP_URL) {
@@ -192,6 +194,15 @@ export function createMcpServer(options = {}) {
         return {
           headers: { 'mcp-session-id': 'session-1' },
           json: { jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18' } },
+        };
+      }
+      if (body.method === 'tools/call') {
+        return {
+          json: {
+            jsonrpc: '2.0',
+            id: body.id,
+            result: call(body.params),
+          },
         };
       }
       if (body.method === 'tools/list') {

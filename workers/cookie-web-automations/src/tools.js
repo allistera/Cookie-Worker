@@ -1,7 +1,10 @@
 // The tools an automation's model can call: cookie-mcp's task tools, so an
 // automation reads and changes tasks exactly as an MCP client does, and the
-// whole jobs of jobTools.js. Tools that delete are left out: a run has
-// nobody watching it, and nothing an automation is for needs them.
+// whole jobs of jobTools.js. Cookie's own tools that delete are left out: a
+// run has nobody watching it, and nothing an automation is for needs them.
+// An automation its owner has given an MCP connection also gets that
+// server's tools (mcpTools.js), all of them: what they may do is the
+// server's to say.
 
 import * as z from 'zod';
 import { createApi } from '../../cookie-mcp/src/api.js';
@@ -32,20 +35,33 @@ export const TOOLS = [
   ...taskTools.filter((tool) => !tool.annotations.destructiveHint && tool.name !== NEEDS_SEARCH),
 ];
 
-/** The tools as the Responses API takes them. */
-export function toolDefinitions() {
-  return TOOLS.map((tool) => {
+/**
+ * The tools as the Responses API takes them: Cookie's own, then those of the
+ * MCP servers the automation may use.
+ *
+ * @param {import('./mcpTools.js').McpRunTool[]} [mcpTools]
+ */
+export function toolDefinitions(mcpTools = []) {
+  const own = TOOLS.map((tool) => {
     const parameters = z.toJSONSchema(tool.inputSchema);
     // The dialect line is no part of what the tool takes.
     delete parameters.$schema;
-    return {
-      type: 'function',
-      name: tool.name,
-      description: tool.description,
-      parameters,
-      strict: false,
-    };
+    return { name: tool.name, description: tool.description, parameters };
   });
+  return [...own, ...mcpTools].map(({ name, description, parameters }) => ({
+    type: 'function',
+    name,
+    description,
+    parameters,
+    strict: false,
+  }));
+}
+
+/** @param {string} text */
+function capped(text) {
+  return text.length > MAX_RESULT_LENGTH
+    ? `${text.slice(0, MAX_RESULT_LENGTH)}\n[Cut short: the result was longer than a run can read. Ask for less.]`
+    : text;
 }
 
 /**
@@ -60,21 +76,34 @@ export function toolDefinitions() {
  */
 export async function callTool(call, context, report) {
   const tool = TOOLS.find((candidate) => candidate.name === call.name);
-  if (!tool) return `Error: there is no tool named ${call.name}.`;
+  const mcpTool = tool
+    ? undefined
+    : context.mcpTools?.find((candidate) => candidate.name === call.name);
+  if (!tool && !mcpTool) return `Error: there is no tool named ${call.name}.`;
   let input;
   try {
     input = JSON.parse(call.arguments || '{}');
   } catch {
     return 'Error: the arguments were not valid JSON.';
   }
+  if (mcpTool) {
+    // The server checks what its own tool is given, and says what is wrong.
+    try {
+      const result = await mcpTool.call(input);
+      return capped(result.isError ? `Error: ${result.text}` : result.text);
+    } catch (error) {
+      if (!(error instanceof Error && error.name === 'McpError')) {
+        report('mcp_tool', error, { tool: call.name });
+      }
+      return `Error: ${error instanceof Error && error.name === 'McpError' ? error.message : 'the tool could not be reached.'}`;
+    }
+  }
+  if (!tool) return `Error: there is no tool named ${call.name}.`;
   const parsed = tool.inputSchema.safeParse(input);
   if (!parsed.success) return `Error: invalid input: ${z.prettifyError(parsed.error)}`;
   try {
     const api = createApi({ TASKS: context.tasks }, context.identity);
-    const text = JSON.stringify(await tool.run(parsed.data, api, context));
-    return text.length > MAX_RESULT_LENGTH
-      ? `${text.slice(0, MAX_RESULT_LENGTH)}\n[Cut short: the result was longer than a run can read. Ask for less.]`
-      : text;
+    return capped(JSON.stringify(await tool.run(parsed.data, api, context)));
   } catch (error) {
     if (error instanceof RunError) return `Error: ${error.message}`;
     const { content, known } = failureText(error);

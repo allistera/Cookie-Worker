@@ -166,6 +166,8 @@ describe('routing', () => {
       TRIGGER,
       // The first run is worked out from the moment of the request.
       expect.any(Date),
+      // No MCP connections were given.
+      [],
     ]);
   });
 

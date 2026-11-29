@@ -1,6 +1,8 @@
 import { describe, expect, test, vi } from 'vitest';
 import { executeRun, runDueAutomations } from '../src/runner.js';
+import { encryptToken } from '../../../shared/token-crypto.js';
 import {
+  createMcpServer,
   createMockSql,
   createResponsesApi,
   createTasksService,
@@ -235,6 +237,76 @@ describe('runDueAutomations', () => {
 });
 
 describe('executeRun', () => {
+  const KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
+  const WITH_TODOIST = { ...AUTOMATION, mcpServers: ['todoist'] };
+
+  test('gives the model the tools of an MCP connection the automation may use, and runs them', async () => {
+    const credentials = await encryptToken(JSON.stringify({ accessToken: 'access-1' }), KEY);
+    const sql = createMockSql([[{ credentials }], []]);
+    const server = createMcpServer({
+      tools: [
+        {
+          name: 'find-tasks',
+          description: 'Finds tasks.',
+          inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+        },
+      ],
+      call: ({ name, arguments: args }) => ({
+        content: [{ type: 'text', text: `${name} found 2 tasks for ${args.query}` }],
+      }),
+    });
+    const model = createResponsesApi([
+      {
+        status: 'completed',
+        output: [modelToolCall('call_1', 'todoist__find-tasks', { query: 'today' })],
+      },
+      modelAnswer({ succeeded: true, summary: 'Found 2 tasks in Todoist.' }),
+    ]);
+    const env = {
+      ...runnerEnv(createTasksService(), model),
+      MCP_TOKEN_ENCRYPTION_KEY: KEY,
+      publicRequest: server.request,
+    };
+
+    await expect(executeRun(sql, env, WITH_TODOIST, 'run-1', NOW, vi.fn())).resolves.toEqual({
+      status: 'succeeded',
+      summary: 'Found 2 tasks in Todoist.',
+    });
+
+    const offered = model.requests[0].body.tools.find(
+      (/** @type {any} */ tool) => tool.name === 'todoist__find-tasks',
+    );
+    expect(offered).toMatchObject({
+      type: 'function',
+      description: 'Todoist: Finds tasks.',
+      parameters: { type: 'object', properties: { query: { type: 'string' } } },
+    });
+    expect(model.requests[0].body.input[0].content).toContain('connected Todoist');
+    // The tool's answer goes back to the model as the server gave it.
+    expect(model.requests[1].body.input.at(-1)).toMatchObject({
+      type: 'function_call_output',
+      output: 'find-tasks found 2 tasks for today',
+    });
+    const called = server.requests.find((sent) => sent.body?.method === 'tools/call');
+    expect(called?.body.params).toEqual({ name: 'find-tasks', arguments: { query: 'today' } });
+    expect(called?.headers.Authorization).toBe('Bearer access-1');
+  });
+
+  test('fails a run whose MCP connection is gone, without asking the model', async () => {
+    const sql = createMockSql([[], []]);
+    const model = createResponsesApi();
+    const report = vi.fn();
+
+    await expect(
+      executeRun(sql, runnerEnv(createTasksService(), model), WITH_TODOIST, 'run-1', NOW, report),
+    ).resolves.toEqual({
+      status: 'failed',
+      summary: 'Todoist is not connected. Connect it in Connections.',
+    });
+    expect(model.requests).toHaveLength(0);
+    expect(report).not.toHaveBeenCalled();
+  });
+
   test('records a run the model says it did', async () => {
     const sql = createMockSql([[]]);
     const model = createResponsesApi([
