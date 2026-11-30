@@ -10,6 +10,7 @@
 //   DELETE /automations        { id }
 //   POST   /automations/run    { id } — run it now and answer with the run
 //   GET    /automation-runs    the caller's latest runs, newest first
+//   GET    /automation-runs?id=…   the output and tool log of one owned run
 //
 // A system automation (systemAutomations.js) is changed like any other, but
 // Cookie sets it up itself, so deleting one is refused: it is switched off
@@ -310,7 +311,8 @@ export async function listRuns(sql, userId) {
     SELECT r.id, r.automation_id AS "automationId", a.name AS "automationName", r.trigger,
            r.status, r.summary, r.started_at AS "startedAt", r.finished_at AS "finishedAt"
     FROM (
-      SELECT recent.*, row_number() OVER (
+      SELECT recent.id, recent.automation_id, recent.trigger, recent.status, recent.summary,
+             recent.started_at, recent.finished_at, row_number() OVER (
                PARTITION BY recent.automation_id ORDER BY recent.started_at DESC, recent.id
              ) AS place
       FROM automation_runs recent
@@ -321,4 +323,18 @@ export async function listRuns(sql, userId) {
     LIMIT ${MAX_RUNS_LISTED}
   `;
   return Response.json({ runs }, { headers: { 'Cache-Control': 'no-store' } });
+}
+
+/** @param {import('postgres').Sql} sql @param {string} userId @param {string} id */
+export async function getRun(sql, userId, id) {
+  if (!UUID.test(id)) return refuse('A valid run id is required');
+  // The JSON lookup also works on databases awaiting migration 0125.
+  const [run] = await sql`
+    SELECT r.status, r.summary, r.finished_at AS "finishedAt", to_jsonb(r)->'details' AS details
+    FROM automation_runs r
+    WHERE r.id = ${id} AND r.user_id = ${userId}
+  `;
+  return run
+    ? Response.json({ run }, { headers: { 'Cache-Control': 'no-store' } })
+    : refuse('Run not found', 404);
 }

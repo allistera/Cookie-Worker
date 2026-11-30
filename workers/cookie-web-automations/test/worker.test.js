@@ -215,6 +215,33 @@ describe('routing', () => {
     expect(await response.json()).toEqual({ runs: [{ id: 'run-1' }] });
   });
 
+  test('reads one run’s output and logs using the authenticated account', async () => {
+    const run = {
+      status: 'succeeded',
+      summary: 'Report ready.',
+      details: { output: 'Weekly report', logs: [{ tool: 'cookie_list_tasks', failed: false }] },
+    };
+    mockQuery.mockResolvedValueOnce([run]);
+
+    const response = await send(request(`/automation-runs?id=${ID}`));
+
+    expect(await response.json()).toEqual({ run });
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(mockQuery).toHaveBeenCalledWith(expect.anything(), ID, 'user-1');
+    expect(mockQuery.mock.calls[0][0].join('?')).toContain('WHERE r.id = ? AND r.user_id = ?');
+  });
+
+  test('returns 404 when the run is missing or belongs to another account', async () => {
+    const response = await send(request(`/automation-runs?id=${ID}`));
+    expect(response.status).toBe(404);
+  });
+
+  test('rejects a malformed run ID before querying the database', async () => {
+    const response = await send(request('/automation-runs?id=bad'));
+    expect(response.status).toBe(400);
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
   test.each([
     ['/automations', 'PUT', 'GET, POST, PATCH, DELETE'],
     ['/automations/run', 'GET', 'POST'],

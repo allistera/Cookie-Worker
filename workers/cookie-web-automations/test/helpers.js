@@ -50,7 +50,7 @@ export function createTasksService(respond = () => ({ status: 200, body: {} })) 
 /**
  * A final answer from an automation's model, as the Responses API sends it.
  *
- * @param {{succeeded: boolean, summary: string}} outcome
+ * @param {{succeeded: boolean, summary: string, output?: string}} outcome
  */
 export function modelAnswer(outcome) {
   return {
@@ -59,7 +59,7 @@ export function modelAnswer(outcome) {
       {
         type: 'message',
         role: 'assistant',
-        content: [{ type: 'output_text', text: JSON.stringify(outcome) }],
+        content: [{ type: 'output_text', text: JSON.stringify({ output: '', ...outcome }) }],
       },
     ],
   };

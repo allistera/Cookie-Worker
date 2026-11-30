@@ -72,7 +72,12 @@ describe('runDueAutomations', () => {
     expect(taskOf(model.requests[0])).toBe('Move every overdue task to today.');
     expect(tasks.calls).toHaveLength(1);
     expect(tasks.calls[0].identity).toEqual({ userId: 'user-1', email: 'owner@example.com' });
-    expect(calls[5].values).toEqual(['succeeded', 'Moved 1 overdue task to today.', 'run-1']);
+    expect(calls[5].values).toEqual([
+      'succeeded',
+      'Moved 1 overdue task to today.',
+      { output: '', logs: [{ tool: 'cookie_reschedule_overdue_tasks', failed: false }] },
+      'run-1',
+    ]);
     expect(report).not.toHaveBeenCalled();
   });
 
@@ -163,7 +168,12 @@ describe('runDueAutomations', () => {
       'Move every overdue task to today.',
       'Rebuild AI Today.',
     ]);
-    expect(sql.calls.at(-2).values).toEqual(['succeeded', 'Done.', 'run-2']);
+    expect(sql.calls.at(-2).values).toEqual([
+      'succeeded',
+      'Done.',
+      { output: '', logs: [] },
+      'run-2',
+    ]);
     expect(report).toHaveBeenCalledTimes(1);
     expect(report).toHaveBeenCalledWith('run_outcome', expect.any(Error), { handler: 'agent' });
   });
@@ -225,6 +235,7 @@ describe('runDueAutomations', () => {
     expect(calls[3].values).toEqual([
       'failed',
       'Its schedule could not be read. Set it again in its settings.',
+      { output: '', logs: [] },
       'run-1',
     ]);
     // Reported once, by the claim; the run says it in words for the person.
@@ -310,7 +321,11 @@ describe('executeRun', () => {
   test('records a run the model says it did', async () => {
     const sql = createMockSql([[]]);
     const model = createResponsesApi([
-      modelAnswer({ succeeded: true, summary: 'Moved 2 overdue tasks to today.' }),
+      modelAnswer({
+        succeeded: true,
+        summary: 'Moved 2 overdue tasks to today.',
+        output: 'Renew passport\nCall the bank',
+      }),
     ]);
     const report = vi.fn();
 
@@ -318,7 +333,12 @@ describe('executeRun', () => {
       executeRun(sql, runnerEnv(createTasksService(), model), AUTOMATION, 'run-1', NOW, report),
     ).resolves.toEqual({ status: 'succeeded', summary: 'Moved 2 overdue tasks to today.' });
     expect(sql.calls[0].text).toContain('UPDATE automation_runs');
-    expect(sql.calls[0].values).toEqual(['succeeded', 'Moved 2 overdue tasks to today.', 'run-1']);
+    expect(sql.calls[0].values).toEqual([
+      'succeeded',
+      'Moved 2 overdue tasks to today.',
+      { output: 'Renew passport\nCall the bank', logs: [] },
+      'run-1',
+    ]);
     expect(report).not.toHaveBeenCalled();
   });
 
@@ -332,7 +352,12 @@ describe('executeRun', () => {
     await expect(
       executeRun(sql, runnerEnv(createTasksService(), model), AUTOMATION, 'run-1', NOW, report),
     ).resolves.toEqual({ status: 'failed', summary: 'Todoist is not connected.' });
-    expect(sql.calls[0].values).toEqual(['failed', 'Todoist is not connected.', 'run-1']);
+    expect(sql.calls[0].values).toEqual([
+      'failed',
+      'Todoist is not connected.',
+      { output: '', logs: [] },
+      'run-1',
+    ]);
     // The model's own account of a failure is not also an error report.
     expect(report).not.toHaveBeenCalled();
   });
@@ -372,7 +397,12 @@ describe('executeRun', () => {
     );
 
     expect(outcome).toEqual({ status: 'failed', summary: 'The run failed.' });
-    expect(sql.calls[0].values).toEqual(['failed', 'The run failed.', 'run-1']);
+    expect(sql.calls[0].values).toEqual([
+      'failed',
+      'The run failed.',
+      { output: '', logs: [] },
+      'run-1',
+    ]);
     expect(report).toHaveBeenCalledWith('run', failure, { handler: 'agent' });
   });
 
@@ -464,5 +494,51 @@ describe('executeRun', () => {
 
     expect(outcome.summary).toBe('x'.repeat(500));
     expect(sql.calls[0].values[1]).toBe('x'.repeat(500));
+  });
+
+  test('keeps tool outcomes when the model does not finish and omits arguments and raw results', async () => {
+    const sql = createMockSql();
+    const model = createResponsesApi([
+      {
+        status: 'completed',
+        output: [
+          modelToolCall('call_1', 'cookie_list_projects'),
+          modelToolCall('call_2', 'cookie_get_task', { id: 'private input' }),
+        ],
+      },
+      { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } },
+    ]);
+    const tasks = createTasksService(() => ({
+      status: 200,
+      body: { projects: ['private result'] },
+    }));
+
+    await executeRun(sql, runnerEnv(tasks, model), AUTOMATION, 'run-1', NOW, vi.fn());
+
+    expect(sql.calls[0].values).toEqual([
+      'failed',
+      'The model did not finish its answer.',
+      {
+        output: '',
+        logs: [
+          { tool: 'cookie_list_projects', failed: false },
+          { tool: 'cookie_get_task', failed: true },
+        ],
+      },
+      'run-1',
+    ]);
+  });
+
+  test('settles the run with its summary when the run details migration is pending', async () => {
+    const sql = createMockSql();
+    sql.mockRejectedValueOnce(Object.assign(new Error('missing column'), { code: '42703' }));
+    const model = createResponsesApi();
+
+    await expect(
+      executeRun(sql, runnerEnv(createTasksService(), model), AUTOMATION, 'run-1', NOW, vi.fn()),
+    ).resolves.toEqual({ status: 'succeeded', summary: 'Done.' });
+
+    expect(sql).toHaveBeenLastCalledWith(expect.anything(), 'succeeded', 'Done.', 'run-1');
+    expect(model.requests).toHaveLength(1);
   });
 });

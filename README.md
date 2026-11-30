@@ -383,9 +383,10 @@ when the clocks go back, runs once, at the first of the two.
 A run sends the AI Task to the OpenAI Responses API (`gpt-6-luna`, or
 `OPENAI_AUTOMATION_MODEL`) with the date and time in the automation's zone and
 a set of function tools. The model calls the tools it needs, is given each
-result, and ends with whether the task was done and a one or two sentence
-summary. That answer is the run's outcome: `succeeded` or `failed`, with the
-summary shown under Recent activity. Nothing is stored at OpenAI
+result, and ends with whether the task was done, a short summary, and any
+requested written output. The summary appears under Recent activity. Opening
+a run shows its output and an ordered log of tool names and outcomes. Tool
+arguments, raw results, and model reasoning are excluded from the log. Nothing is stored at OpenAI
 (`store: false`), so each step sends the run so far. A run is bounded to 8
 model calls and 40 tool calls; a task that needs more fails saying so.
 
@@ -436,6 +437,11 @@ died is marked failed by a later tick once it is 15 minutes old. A failure to
 record one run's outcome is reported and does not stop the automations after
 it. `POST /automations/run` runs one automation straight away, recorded as a
 `manual` run, without moving its schedule.
+
+`GET /automation-runs?id=<run-id>` returns the selected run's outcome, written
+output, and tool log to its owner. Apply `0125_automation_run_details.sql`
+before deploying the Worker to start saving details. Earlier runs retain
+their summaries. The run history, including details, is kept for 30 days.
 
 `POST /automations` takes `{name, instruction, trigger}`. `PATCH /automations`
 changes only the fields it is given (`name`, `instruction`, `enabled`,

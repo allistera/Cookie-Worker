@@ -21,6 +21,7 @@ import { syncSystemAutomations } from './systemAutomations.js';
 // the next tick.
 const MAX_RUNS_PER_TICK = 10;
 const MAX_SUMMARY_LENGTH = 500;
+const MAX_OUTPUT_LENGTH = 8000;
 
 /**
  * @typedef {{
@@ -57,6 +58,9 @@ const MAX_SUMMARY_LENGTH = 500;
 export async function executeRun(sql, env, automation, runId, now, report) {
   /** @type {{status: 'succeeded' | 'failed', summary: string}} */
   let outcome;
+  let output = '';
+  /** @type {import('./agent.js').ToolLog[]} */
+  const logs = [];
   try {
     const instruction = String(automation.instruction ?? '').trim();
     if (!instruction)
@@ -81,7 +85,7 @@ export async function executeRun(sql, env, automation, runId, now, report) {
       now,
       env.publicRequest,
     );
-    const { succeeded, summary } = await runAgent({
+    const answer = await runAgent({
       instruction,
       context: {
         sql,
@@ -96,8 +100,13 @@ export async function executeRun(sql, env, automation, runId, now, report) {
       model: env.OPENAI_AUTOMATION_MODEL,
       report,
       fetchImpl: env.fetchImpl,
+      logTool: (entry) => logs.push(entry),
     });
-    outcome = { status: succeeded ? 'succeeded' : 'failed', summary };
+    outcome = { status: answer.succeeded ? 'succeeded' : 'failed', summary: answer.summary };
+    output = answer.output.replaceAll('\0', '').toWellFormed();
+    if (output.length > MAX_OUTPUT_LENGTH) {
+      output = `${output.slice(0, MAX_OUTPUT_LENGTH).toWellFormed()}\n\n[Output truncated.]`;
+    }
   } catch (error) {
     if (!(error instanceof RunError)) report('run', error, { handler: automation.handler });
     outcome = {
@@ -105,12 +114,26 @@ export async function executeRun(sql, env, automation, runId, now, report) {
       summary: error instanceof RunError ? error.message : 'The run failed.',
     };
   }
-  outcome.summary = outcome.summary.slice(0, MAX_SUMMARY_LENGTH);
-  await sql`
-    UPDATE automation_runs
-    SET status = ${outcome.status}, summary = ${outcome.summary}, finished_at = now()
-    WHERE id = ${runId}
-  `;
+  outcome.summary = outcome.summary
+    .replaceAll('\0', '')
+    .slice(0, MAX_SUMMARY_LENGTH)
+    .toWellFormed();
+  try {
+    await sql`
+      UPDATE automation_runs
+      SET status = ${outcome.status}, summary = ${outcome.summary}, finished_at = now(),
+          details = ${sql.json({ output, logs })}
+      WHERE id = ${runId}
+    `;
+  } catch (error) {
+    // A Worker deployed before migration 0125 can still settle runs.
+    if (/** @type {{code?: string}} */ (error)?.code !== '42703') throw error;
+    await sql`
+      UPDATE automation_runs
+      SET status = ${outcome.status}, summary = ${outcome.summary}, finished_at = now()
+      WHERE id = ${runId}
+    `;
+  }
   console.log(
     JSON.stringify({
       event: 'automation_run',

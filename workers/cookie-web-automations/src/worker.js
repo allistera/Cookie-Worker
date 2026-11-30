@@ -10,6 +10,7 @@ import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import {
   createAutomation,
   deleteAutomation,
+  getRun,
   listAutomations,
   listRuns,
   runAutomationNow,
@@ -133,7 +134,9 @@ async function route(url, request, sql, userId, env) {
     return routeMcpConnections(url, request, sql, userId, env, report);
   }
   if (pathname === '/automation-runs') {
-    return method === 'GET' ? listRuns(sql, userId) : methodNotAllowed('GET');
+    if (method !== 'GET') return methodNotAllowed('GET');
+    const id = url.searchParams.get('id');
+    return id === null ? listRuns(sql, userId) : getRun(sql, userId, id);
   }
   if (pathname !== '/automations' && pathname !== '/automations/run') {
     return Response.json({ error: 'Not Found' }, { status: 404 });
