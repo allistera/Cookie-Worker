@@ -36,7 +36,7 @@ const MAX_OUTPUT_LENGTH = 8000;
  * }} RunnerEnv
  * @typedef {{
  *   id: string, userId: string, email: string, handler: string, instruction: string,
- *   trigger: unknown, mcpServers?: unknown,
+ *   trigger: unknown, mcpServers?: unknown, useCookieMcp?: boolean,
  * }} RunnableAutomation
  * @typedef {(operation: string, error: unknown, extra?: Record<string, unknown>) => void} Report
  */
@@ -92,6 +92,7 @@ export async function executeRun(sql, env, automation, runId, now, report) {
         identity: { userId: automation.userId, email: automation.email },
         timeZone,
         now,
+        useCookieMcp: automation.useCookieMcp,
         mcpTools: mcp.tools,
         mcpServers: mcp.servers,
       },
@@ -158,7 +159,8 @@ async function claimNext(sql, now, report) {
   const claim = await sql.begin(async (tx) => {
     const [row] = await tx`
       SELECT a.id, a.user_id AS "userId", lower(u.email) AS email, a.handler, a.instruction,
-             a.trigger, a.mcp_servers AS "mcpServers"
+             a.trigger, a.mcp_servers AS "mcpServers",
+             COALESCE((to_jsonb(a)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
       FROM automations a JOIN users u ON u.id = a.user_id
       WHERE a.enabled AND a.next_run_at <= ${now}
       ORDER BY a.next_run_at

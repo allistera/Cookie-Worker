@@ -30,7 +30,8 @@ import {
   refreshTokens,
   registerClient,
 } from './mcpOauth.js';
-import { MCP_SERVERS } from './mcpServers.js';
+import { COOKIE_CONNECTION, MCP_SERVERS } from './mcpServers.js';
+import { COOKIE_RUN_TOOLS } from './tools.js';
 
 // How long a started sign-in can take to come back.
 const PENDING_TTL_MS = 10 * 60 * 1000;
@@ -214,11 +215,14 @@ export async function listConnections(sql, userId) {
   const connected = new Set(rows.map((row) => row.server));
   return Response.json(
     {
-      connections: Object.values(MCP_SERVERS).map((server) => ({
-        server: server.id,
-        name: server.name,
-        connected: connected.has(server.id),
-      })),
+      connections: [
+        { server: COOKIE_CONNECTION.id, name: COOKIE_CONNECTION.name, connected: true },
+        ...Object.values(MCP_SERVERS).map((server) => ({
+          server: server.id,
+          name: server.name,
+          connected: connected.has(server.id),
+        })),
+      ],
     },
     { headers: NO_STORE },
   );
@@ -233,6 +237,21 @@ export async function listConnections(sql, userId) {
  * @param {PublicRequest} [request]
  */
 export async function getConnection(sql, userId, serverId, env, now, request = requestPublicHttps) {
+  if (serverId === COOKIE_CONNECTION.id) {
+    return Response.json(
+      {
+        connection: {
+          server: COOKIE_CONNECTION.id,
+          name: COOKIE_CONNECTION.name,
+          configured: true,
+          auth: 'none',
+          connected: true,
+          tools: displayTools(COOKIE_RUN_TOOLS),
+        },
+      },
+      { headers: NO_STORE },
+    );
+  }
   const server = serverFor(serverId);
   if (!server) return refuse('Unknown server', 404);
   const [row] = await sql`

@@ -24,20 +24,27 @@ const MAX_RESULT_LENGTH = 20_000;
  * }} Tool
  */
 
+export const COOKIE_RUN_TOOLS = COOKIE_TOOLS.filter(
+  (tool) => tool.annotations.destructiveHint === false,
+);
+
 /** @type {Tool[]} */
-export const TOOLS = [
-  ...JOB_TOOLS,
-  ...COOKIE_TOOLS.filter((tool) => tool.annotations.destructiveHint === false),
-];
+export const TOOLS = [...JOB_TOOLS, ...COOKIE_RUN_TOOLS];
+
+/** @param {boolean} useCookieMcp */
+function availableTools(useCookieMcp = true) {
+  return useCookieMcp ? TOOLS : JOB_TOOLS;
+}
 
 /**
  * The tools as the Responses API takes them: Cookie's own, then those of the
  * MCP servers the automation may use.
  *
  * @param {import('./mcpTools.js').McpRunTool[]} [mcpTools]
+ * @param {boolean} [useCookieMcp]
  */
-export function toolDefinitions(mcpTools = []) {
-  const own = TOOLS.map((tool) => {
+export function toolDefinitions(mcpTools = [], useCookieMcp = true) {
+  const own = availableTools(useCookieMcp).map((tool) => {
     const parameters = z.toJSONSchema(tool.inputSchema);
     // The dialect line is no part of what the tool takes.
     delete parameters.$schema;
@@ -73,7 +80,9 @@ function failedCall(message) {
  * @returns {Promise<{output: string, failed: boolean}>}
  */
 export async function callTool(call, context, report) {
-  const tool = TOOLS.find((candidate) => candidate.name === call.name);
+  const tool = availableTools(context.useCookieMcp).find(
+    (candidate) => candidate.name === call.name,
+  );
   const mcpTool = tool
     ? undefined
     : context.mcpTools?.find((candidate) => candidate.name === call.name);

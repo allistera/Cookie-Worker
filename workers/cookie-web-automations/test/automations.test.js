@@ -104,6 +104,18 @@ describe('listAutomations', () => {
 });
 
 describe('createAutomation', () => {
+  test('saves a new automation with Cookie disabled in the same transaction', async () => {
+    const created = { id: ID, trigger: TRIGGER, useCookieMcp: true };
+    const sql = createMockSql([[], [{ count: 0 }], [created], []]);
+
+    const response = await createAutomation(sql, USER, { ...BODY, useCookieMcp: false }, NOW);
+
+    expect(await response.json()).toEqual({ automation: { ...created, useCookieMcp: false } });
+    expect(sql.begin).toHaveBeenCalledTimes(1);
+    expect(sql.calls[3].text).toContain('SET use_cookie_mcp = ?');
+    expect(sql.calls[3].values).toEqual([false, ID, USER]);
+  });
+
   test('stores the name, the AI Task and the schedule with its first run time', async () => {
     const created = { id: ID, name: 'Clean slate', instruction: INSTRUCTION, trigger: TRIGGER };
     const sql = createMockSql([[], [{ count: 0 }], [created]]);
@@ -257,6 +269,18 @@ describe('createAutomation', () => {
 });
 
 describe('updateAutomation', () => {
+  test('changes Cookie access independently of the third-party connections and schedule', async () => {
+    const existing = { trigger: TRIGGER, enabled: true, nextRunAt: NEXT_MIDNIGHT };
+    const updated = { id: ID, ...existing, useCookieMcp: false, mcpServers: ['todoist'] };
+    const sql = createMockSql([[existing], [], [updated]]);
+
+    const response = await updateAutomation(sql, USER, { id: ID, useCookieMcp: false }, NOW);
+
+    expect(await response.json()).toEqual({ automation: updated });
+    expect(sql.calls[1].values).toEqual([false, ID, USER]);
+    expect(sql.calls[2].values).toContain(NEXT_MIDNIGHT);
+  });
+
   const STORED_NEXT = new Date('2026-11-28T23:00:00Z');
   /** @param {Partial<{trigger: unknown, enabled: boolean, nextRunAt: Date | null}>} [row] */
   const stored = (row = {}) => [

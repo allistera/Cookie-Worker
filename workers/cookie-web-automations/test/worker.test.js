@@ -253,6 +253,44 @@ describe('routing', () => {
     ]);
   });
 
+  test('keeps Cookie MCP tools unavailable when the automation turned Cookie off', async () => {
+    const model = createResponsesApi([
+      { status: 'completed', output: [modelToolCall('call_1', 'cookie_list_emails')] },
+      modelAnswer({ succeeded: false, summary: 'Cookie mail is unavailable.' }),
+    ]);
+    vi.stubGlobal('fetch', model.fetchImpl);
+    mockQuery
+      .mockResolvedValueOnce([{ ...AUTOMATION, useCookieMcp: false }])
+      .mockResolvedValueOnce([{ id: 'run-1', startedAt: '2026-11-28T15:00:00.000Z' }]);
+
+    const response = await send(request('/automations/run', { method: 'POST', json: { id: ID } }));
+
+    expect((await response.json()).run.status).toBe('failed');
+    expect(model.requests[0].body.tools).not.toContainEqual(
+      expect.objectContaining({ name: 'cookie_list_emails' }),
+    );
+    expect(model.requests[0].body.tools).toContainEqual(
+      expect.objectContaining({ name: 'cookie_reschedule_overdue_tasks' }),
+    );
+    expect(emailsCall).not.toHaveBeenCalled();
+  });
+
+  test('lists the tools for the built-in Cookie connection without a stored credential', async () => {
+    const response = await send(request('/mcp-connections?server=cookie'));
+    expect(await response.json()).toMatchObject({
+      connection: {
+        name: 'Cookie',
+        connected: true,
+        auth: 'none',
+        tools: expect.arrayContaining([
+          expect.objectContaining({ name: 'cookie_list_emails', readOnly: true }),
+          expect.objectContaining({ name: 'cookie_save_draft', readOnly: false }),
+        ]),
+      },
+    });
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
   test('lists the caller’s runs', async () => {
     mockQuery.mockResolvedValueOnce([{ id: 'run-1' }]);
 

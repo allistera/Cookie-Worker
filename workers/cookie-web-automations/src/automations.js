@@ -1,12 +1,12 @@
 // The Automations app's API: the person's automations, and what they did.
 // An automation is a name, an AI Task (`instruction`), a cron schedule
-// (`trigger`) and the MCP connections it may use (`mcpServers`, server ids
-// from mcpServers.js).
+// (`trigger`), the built-in Cookie connection (`useCookieMcp`) and the other
+// MCP connections it may use (`mcpServers`, server ids from mcpServers.js).
 //
 //   GET    /automations        the caller's automations
-//   POST   /automations        { name, instruction, trigger, mcpServers? }
+//   POST   /automations        { name, instruction, trigger, useCookieMcp?, mcpServers? }
 //   PATCH  /automations        { id, name?, instruction?, enabled?, trigger?,
-//                                mcpServers? }
+//                                useCookieMcp?, mcpServers? }
 //   DELETE /automations        { id }
 //   POST   /automations/run    { id } — run it now and answer with the run
 //   GET    /automation-runs    the caller's latest runs, newest first
@@ -70,6 +70,20 @@ function cleanMcpServers(value) {
 }
 
 const MCP_SERVERS_RULE = 'mcpServers must be a list of servers from Connections';
+const COOKIE_MCP_RULE = 'useCookieMcp must be a boolean';
+
+/** @param {import('postgres').TransactionSql} tx @param {string} id @param {string} userId @param {boolean} enabled */
+async function setCookieAccess(tx, id, userId, enabled) {
+  await tx`
+    UPDATE automations SET use_cookie_mcp = ${enabled}
+    WHERE id = ${id} AND user_id = ${userId}
+  `;
+}
+
+/** @param {unknown} error */
+function cookiePreferenceUnavailable(error) {
+  return /** @type {{code?: string}} */ (error)?.code === '42703';
+}
 
 /**
  * A row as the API answers it: its schedule as the cron trigger it is,
@@ -104,7 +118,8 @@ export async function listAutomations(sql, userId, env, now, report) {
   const automations = await sql`
     SELECT id, name, handler, instruction, trigger, enabled, next_run_at AS "nextRunAt",
            created_at AS "createdAt", system,
-           mcp_servers AS "mcpServers"
+           mcp_servers AS "mcpServers",
+           COALESCE((to_jsonb(automations)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
     FROM automations
     WHERE user_id = ${userId}
     ORDER BY system, created_at, id
@@ -128,6 +143,9 @@ export async function createAutomation(sql, userId, body, now) {
   if (!instruction) return refuse(INSTRUCTION_RULE);
   const mcpServers = Object.hasOwn(body, 'mcpServers') ? cleanMcpServers(body.mcpServers) : [];
   if (!mcpServers) return refuse(MCP_SERVERS_RULE);
+  if (Object.hasOwn(body, 'useCookieMcp') && typeof body.useCookieMcp !== 'boolean') {
+    return refuse(COOKIE_MCP_RULE);
+  }
   let trigger;
   try {
     trigger = normalizeTrigger(body.trigger);
@@ -139,23 +157,36 @@ export async function createAutomation(sql, userId, body, now) {
   // the account: two saves at once cannot both see room for the last one.
   // (Seeds 1 and 2 of this per-user lock belong to cookie-web-tasks.)
   /** @type {any} */
-  const automation = await sql.begin(async (tx) => {
-    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 3))`;
-    const [{ count }] = await tx`
+  let automation;
+  try {
+    automation = await sql.begin(async (tx) => {
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 3))`;
+      const [{ count }] = await tx`
       SELECT count(*)::int AS count FROM automations WHERE user_id = ${userId} AND NOT system
     `;
-    if (count >= MAX_AUTOMATIONS) return null;
-    const [created] = await tx`
+      if (count >= MAX_AUTOMATIONS) return null;
+      const [created] = await tx`
       INSERT INTO automations (user_id, name, handler, instruction, trigger, next_run_at,
                                mcp_servers)
       VALUES (${userId}, ${name}, 'agent', ${instruction}, ${sql.json(trigger)},
               ${nextRunAt(trigger, now)}, ${sql.json(mcpServers)})
       RETURNING id, name, handler, instruction, trigger, enabled, next_run_at AS "nextRunAt",
            created_at AS "createdAt", system,
-           mcp_servers AS "mcpServers"
+           mcp_servers AS "mcpServers",
+           COALESCE((to_jsonb(automations)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
     `;
-    return created;
-  });
+      if (body.useCookieMcp === false) {
+        await setCookieAccess(tx, String(created.id), userId, false);
+        return { ...created, useCookieMcp: false };
+      }
+      return created;
+    });
+  } catch (error) {
+    if (body.useCookieMcp === false && cookiePreferenceUnavailable(error)) {
+      return refuse('Cookie connection settings are temporarily unavailable', 503);
+    }
+    throw error;
+  }
   if (!automation) return refuse(`An account can have ${MAX_AUTOMATIONS} automations`, 409);
   return Response.json({ automation: present(automation) }, { status: 201 });
 }
@@ -174,7 +205,15 @@ export async function updateAutomation(sql, userId, body, now) {
   const hasTrigger = Object.hasOwn(body, 'trigger');
   const hasInstruction = Object.hasOwn(body, 'instruction');
   const hasMcpServers = Object.hasOwn(body, 'mcpServers');
-  if (!hasName && !hasEnabled && !hasTrigger && !hasInstruction && !hasMcpServers) {
+  const hasUseCookieMcp = Object.hasOwn(body, 'useCookieMcp');
+  if (
+    !hasName &&
+    !hasEnabled &&
+    !hasTrigger &&
+    !hasInstruction &&
+    !hasMcpServers &&
+    !hasUseCookieMcp
+  ) {
     return refuse('At least one change is required');
   }
   const mcpServers = hasMcpServers ? cleanMcpServers(body.mcpServers) : null;
@@ -183,6 +222,7 @@ export async function updateAutomation(sql, userId, body, now) {
   const instruction = hasInstruction ? cleanInstruction(body.instruction) : null;
   if (hasInstruction && !instruction) return refuse(INSTRUCTION_RULE);
   if (hasEnabled && typeof body.enabled !== 'boolean') return refuse('enabled must be a boolean');
+  if (hasUseCookieMcp && typeof body.useCookieMcp !== 'boolean') return refuse(COOKIE_MCP_RULE);
 
   /** @type {ReturnType<typeof normalizeTrigger> | null} */
   let requested = null;
@@ -219,6 +259,7 @@ export async function updateAutomation(sql, userId, body, now) {
         // so one this code can no longer read is refused rather than left due.
         next = nextRunAt(requested ?? normalizeTrigger(existing.trigger), now);
       }
+      if (hasUseCookieMcp) await setCookieAccess(tx, id, userId, body.useCookieMcp);
       const [updated] = await tx`
         UPDATE automations SET
           name = CASE WHEN ${hasName}::boolean THEN ${cleanName(body.name)} ELSE name END,
@@ -233,12 +274,16 @@ export async function updateAutomation(sql, userId, body, now) {
         WHERE id = ${id} AND user_id = ${userId}
         RETURNING id, name, handler, instruction, trigger, enabled, next_run_at AS "nextRunAt",
            created_at AS "createdAt", system,
-           mcp_servers AS "mcpServers"
+           mcp_servers AS "mcpServers",
+           COALESCE((to_jsonb(automations)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
       `;
       return updated;
     });
   } catch (error) {
     if (error instanceof TriggerError) return refuse(error.message);
+    if (hasUseCookieMcp && cookiePreferenceUnavailable(error)) {
+      return refuse('Cookie connection settings are temporarily unavailable', 503);
+    }
     throw error;
   }
   if (!automation) return refuse('Automation not found', 404);
@@ -275,7 +320,8 @@ export async function runAutomationNow(sql, userId, body, env, now, report) {
   if (!id) return refuse('A valid automation id is required');
   const [automation] = await sql`
     SELECT a.id, a.name, a.user_id AS "userId", lower(u.email) AS email, a.handler,
-           a.instruction, a.trigger, a.mcp_servers AS "mcpServers"
+           a.instruction, a.trigger, a.mcp_servers AS "mcpServers",
+           COALESCE((to_jsonb(a)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
     FROM automations a JOIN users u ON u.id = a.user_id
     WHERE a.id = ${id} AND a.user_id = ${userId}
   `;
