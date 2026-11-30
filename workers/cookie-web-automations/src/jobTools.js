@@ -1,5 +1,5 @@
 // The whole jobs an automation's model can call as one tool each, beside the
-// task tools (tools.js). Each is fixed code that makes no model call of its
+// Cookie MCP tools (tools.js). Each is fixed code that makes no model call of its
 // own (the AI Today job asks data-enricher for a rebuild that does), so a
 // task such as "sync Todoist" costs one tool call rather than a tool call
 // per task. A job answers with one sentence saying what it did and throws
@@ -18,9 +18,10 @@ export class RunError extends Error {}
  *     call: {method: string, path: string, body?: unknown},
  *   ): Promise<{status: number, body: unknown}>,
  * }} InternalService
+ * @typedef {{TASKS: InternalService} & Partial<Record<import('../../cookie-mcp/src/api.js').BindingName, InternalService>>} CookieServices
  * @typedef {{
  *   sql: import('postgres').Sql,
- *   tasks: InternalService,
+ *   services: CookieServices,
  *   identity: {userId: string, email: string},
  *   timeZone: string,
  *   now: Date,
@@ -51,7 +52,7 @@ function counted(count, noun) {
  * @param {RunContext} context
  * @returns {Promise<string>}
  */
-async function rescheduleOverdue({ sql, tasks, identity, timeZone, now }) {
+async function rescheduleOverdue({ sql, services, identity, timeZone, now }) {
   const today = localDate(timeZone, now);
   // Counted apart from the rows below, so the tasks this run may move are
   // chosen before any limit applies: a long backlog of Todoist mirrors can
@@ -89,7 +90,7 @@ async function rescheduleOverdue({ sql, tasks, identity, timeZone, now }) {
     // ifDueDate and ifOpen carry what this run read to the Tasks Worker,
     // which refuses the move with 409 when the person has since given the
     // task another date or completed it: their newer edit wins.
-    const { status } = await tasks.call(identity, {
+    const { status } = await services.TASKS.call(identity, {
       method: 'PATCH',
       path: '/task-items',
       body: { id: task.id, dueDate: today, ifDueDate: task.dueDate, ifOpen: true },
@@ -139,8 +140,8 @@ function refusal(body, fallback) {
  * @param {RunContext} context
  * @returns {Promise<string>}
  */
-async function syncTodoist({ tasks, identity }) {
-  const { status, body } = await tasks.call(identity, {
+async function syncTodoist({ services, identity }) {
+  const { status, body } = await services.TASKS.call(identity, {
     method: 'POST',
     path: '/tasks/todoist/sync',
   });
@@ -170,8 +171,8 @@ async function syncTodoist({ tasks, identity }) {
  * @param {RunContext} context
  * @returns {Promise<string>}
  */
-async function refreshAiToday({ tasks, identity }) {
-  const { status, body } = await tasks.call(identity, {
+async function refreshAiToday({ services, identity }) {
+  const { status, body } = await services.TASKS.call(identity, {
     method: 'POST',
     path: '/tasks/refresh?scheduled=1',
   });

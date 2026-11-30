@@ -1,7 +1,6 @@
-// The tools an automation's model can call: cookie-mcp's task tools, so an
-// automation reads and changes tasks exactly as an MCP client does, and the
-// whole jobs of jobTools.js. Cookie's own tools that delete are left out: a
-// run has nobody watching it, and nothing an automation is for needs them.
+// Runs use Cookie's MCP tool definitions and internal service bindings by
+// default, along with the whole jobs of jobTools.js. Unattended runs receive
+// the Cookie tools marked non-destructive.
 // An automation its owner has given an MCP connection also gets that
 // server's tools (mcpTools.js), all of them: what they may do is the
 // server's to say.
@@ -9,7 +8,7 @@
 import * as z from 'zod';
 import { createApi } from '../../cookie-mcp/src/api.js';
 import { toolError } from '../../cookie-mcp/src/results.js';
-import { tools as taskTools } from '../../cookie-mcp/src/tools/tasks.js';
+import { COOKIE_TOOLS } from '../../cookie-mcp/src/tools/catalog.js';
 import { JOB_TOOLS, RunError } from './jobTools.js';
 
 // What one tool result may add to the conversation. A long task list is cut
@@ -25,14 +24,10 @@ const MAX_RESULT_LENGTH = 20_000;
  * }} Tool
  */
 
-// The one task tool that asks another Worker (the search index), which a
-// run has no binding to. Listing tasks covers what an automation needs.
-const NEEDS_SEARCH = 'cookie_search_tasks';
-
 /** @type {Tool[]} */
 export const TOOLS = [
   ...JOB_TOOLS,
-  ...taskTools.filter((tool) => !tool.annotations.destructiveHint && tool.name !== NEEDS_SEARCH),
+  ...COOKIE_TOOLS.filter((tool) => tool.annotations.destructiveHint === false),
 ];
 
 /**
@@ -112,7 +107,7 @@ export async function callTool(call, context, report) {
   const parsed = tool.inputSchema.safeParse(input);
   if (!parsed.success) return failedCall(`invalid input: ${z.prettifyError(parsed.error)}`);
   try {
-    const api = createApi({ TASKS: context.tasks }, context.identity);
+    const api = createApi(context.services, context.identity);
     return {
       output: capped(JSON.stringify(await tool.run(parsed.data, api, context))),
       failed: false,

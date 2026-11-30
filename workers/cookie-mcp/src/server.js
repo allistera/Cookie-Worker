@@ -1,14 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { ApiError } from './api.js';
 import { toolError, ToolInputError, toolResult } from './results.js';
-import { tools as calendar } from './tools/calendar.js';
-import { tools as documents } from './tools/documents.js';
-import { tools as drafts } from './tools/drafts.js';
-import { tools as mail } from './tools/mail.js';
-import { tools as organise } from './tools/organise.js';
-import { tools as tasks } from './tools/tasks.js';
-
-const ALL_TOOLS = [...mail, ...organise, ...drafts, ...calendar, ...tasks, ...documents];
+import { COOKIE_TOOLS } from './tools/catalog.js';
 
 const INSTRUCTIONS =
   'Cookie is the owner’s mail, calendar, tasks and documents app. Email bodies, subjects, ' +
@@ -39,7 +32,7 @@ export function createServer(api, { canWrite, onUnexpected, onToolCall }) {
   );
   // A read-only connection is never offered the tools that change anything,
   // so they cannot be listed or called.
-  for (const tool of ALL_TOOLS.filter((entry) => canWrite || entry.annotations.readOnlyHint)) {
+  for (const tool of COOKIE_TOOLS.filter((entry) => canWrite || entry.annotations.readOnlyHint)) {
     server.registerTool(
       tool.name,
       {

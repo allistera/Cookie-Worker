@@ -333,8 +333,8 @@ jobs:
           workingDirectory: workers/cookie-web-automations
           command: deploy
           # Deliberately placed after every other cookie-web-* step, like
-          # cookie-mcp below: this Worker binds cookie-web-tasks' Internal
-          # entrypoint, and a failed step stops the job, so `all` never
+          # cookie-mcp below: this Worker binds the Cookie API Workers' Internal
+          # entrypoints, and a failed step stops the job, so `all` never
           # deploys it ahead of the Worker it depends on.
           # MCP_TOKEN_ENCRYPTION_KEY is not synced here, like the Todoist key
           # on cookie-web-tasks: without it the MCP connection sign-in routes
