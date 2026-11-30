@@ -14,7 +14,13 @@ const NOW = new Date('2026-11-28T00:02:00Z');
 async function callJob(name, sql, tasks, timeZone = 'Europe/London') {
   const tool = JOB_TOOLS.find((candidate) => candidate.name === name);
   if (!tool) throw new Error(`No job tool named ${name}`);
-  const result = await tool.run({}, null, { sql, tasks, identity, timeZone, now: NOW });
+  const result = await tool.run({}, null, {
+    sql,
+    services: { TASKS: tasks },
+    identity,
+    timeZone,
+    now: NOW,
+  });
   expect(Object.keys(result)).toEqual(['done']);
   return /** @type {string} */ (result.done);
 }

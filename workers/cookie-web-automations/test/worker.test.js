@@ -37,12 +37,16 @@ const PRODUCTION = 'https://mail.infinitywave.online';
 const tasksCall = vi.fn(
   /** @param {any[]} _args */ async (..._args) => ({ status: 200, body: {} }),
 );
+const emailsCall = vi.fn(async () => ({ status: 200, body: { emails: [], nextCursor: null } }));
+const calendarCall = vi.fn(async () => ({ status: 200, body: { calendars: [] } }));
 const env = /** @type {any} */ ({
   HYPERDRIVE: { connectionString: 'postgres://stub' },
   AUTH0_DOMAIN: 'tenant.example.auth0.com',
   AUTH0_AUDIENCE: 'https://cookie-web/api',
   ALLOWED_ORIGIN: PRODUCTION,
   TASKS: { call: tasksCall },
+  EMAILS: { call: emailsCall },
+  CALENDAR: { call: calendarCall },
   OPENAI_API_KEY: 'test-key',
 });
 const ID = '11111111-1111-4111-8111-111111111111';
@@ -100,6 +104,8 @@ beforeEach(() => {
   verifyAccessToken.mockReset().mockResolvedValue({ userId: 'user-1' });
   mockQuery.mockReset().mockResolvedValue([]);
   tasksCall.mockClear();
+  emailsCall.mockClear();
+  calendarCall.mockClear();
   captureHandledException.mockClear();
 });
 
@@ -205,6 +211,46 @@ describe('routing', () => {
     );
     expect(model.requests[0].headers.Authorization).toBe('Bearer test-key');
     expect(model.requests[0].body.input[1].content).toBe(INSTRUCTION);
+  });
+
+  test('uses Cookie mail and calendar tools as the owner without a saved MCP connection', async () => {
+    const model = createResponsesApi([
+      {
+        status: 'completed',
+        output: [
+          modelToolCall('call_1', 'cookie_list_emails', { limit: 5 }),
+          modelToolCall('call_2', 'cookie_list_calendars'),
+        ],
+      },
+      modelAnswer({ succeeded: true, summary: 'No mail or calendars.' }),
+    ]);
+    vi.stubGlobal('fetch', model.fetchImpl);
+    mockQuery
+      .mockResolvedValueOnce([{ ...AUTOMATION, mcpServers: [] }])
+      .mockResolvedValueOnce([{ id: 'run-1', startedAt: '2026-11-28T15:00:00.000Z' }]);
+
+    const response = await send(request('/automations/run', { method: 'POST', json: { id: ID } }));
+
+    expect((await response.json()).run.status).toBe('succeeded');
+    const owner = { userId: 'user-1', email: 'owner@example.com' };
+    expect(emailsCall).toHaveBeenCalledWith(owner, {
+      method: 'GET',
+      path: '/emails?folder=inbox&limit=5',
+      body: undefined,
+    });
+    expect(calendarCall).toHaveBeenCalledWith(owner, {
+      method: 'GET',
+      path: '/calendars',
+      body: undefined,
+    });
+    expect(model.requests[1].body.input.slice(-2)).toEqual([
+      {
+        type: 'function_call_output',
+        call_id: 'call_1',
+        output: '{"emails":[],"nextCursor":null}',
+      },
+      { type: 'function_call_output', call_id: 'call_2', output: '{"calendars":[]}' },
+    ]);
   });
 
   test('lists the caller’s runs', async () => {

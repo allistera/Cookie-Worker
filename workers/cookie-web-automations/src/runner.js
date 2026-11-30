@@ -1,6 +1,6 @@
 // Runs automations: the ones whose schedule has come due (the cron tick) and
 // one the person asked to run now. A run hands the automation's AI Task to a
-// model with Cookie's task tools (agent.js) and the tools of the MCP
+// model with Cookie's built-in tools (agent.js) and the tools of the MCP
 // connections its owner gave it (mcpTools.js).
 //
 // A due automation is claimed in one transaction that moves its next_run_at
@@ -24,8 +24,7 @@ const MAX_SUMMARY_LENGTH = 500;
 const MAX_OUTPUT_LENGTH = 8000;
 
 /**
- * @typedef {{
- *   TASKS: import('./jobTools.js').InternalService,
+ * @typedef {import('./jobTools.js').CookieServices & {
  *   OWNER_EMAIL?: string,
  *   OPENAI_API_KEY?: string,
  *   OPENAI_AUTOMATION_MODEL?: string,
@@ -89,7 +88,7 @@ export async function executeRun(sql, env, automation, runId, now, report) {
       instruction,
       context: {
         sql,
-        tasks: env.TASKS,
+        services: env,
         identity: { userId: automation.userId, email: automation.email },
         timeZone,
         now,

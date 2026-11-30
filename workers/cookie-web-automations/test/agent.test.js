@@ -30,7 +30,7 @@ function run(
 ) {
   return runAgent({
     instruction: INSTRUCTION,
-    context: { sql: createMockSql(), tasks, identity, timeZone, now: NOW },
+    context: { sql: createMockSql(), services: { TASKS: tasks }, identity, timeZone, now: NOW },
     apiKey: 'test-key',
     model,
     report,

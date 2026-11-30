@@ -8,7 +8,13 @@ const TASK_ID = '11111111-1111-4111-8111-111111111111';
 
 /** @param {ReturnType<typeof createTasksService>} tasks */
 function context(tasks) {
-  return { sql: createMockSql(), tasks, identity, timeZone: 'Europe/London', now: NOW };
+  return {
+    sql: createMockSql(),
+    services: { TASKS: tasks },
+    identity,
+    timeZone: 'Europe/London',
+    now: NOW,
+  };
 }
 
 /**
@@ -23,13 +29,26 @@ function call(name, args = {}) {
 describe('the tools a run is given', () => {
   const names = TOOLS.map((tool) => tool.name);
 
-  test('leave out every tool that deletes', () => {
-    expect(names).not.toContain('cookie_delete_task');
-    expect(names).not.toContain('cookie_delete_project');
+  test('leave out sending, cancelling and deleting', () => {
+    expect(
+      names.filter((name) => /^cookie_(delete|send_email|cancel_scheduled)/.test(name)),
+    ).toEqual([]);
   });
 
-  test('leave out the task search, which needs a Worker a run is not bound to', () => {
-    expect(names).not.toContain('cookie_search_tasks');
+  test('include Cookie tools across services without a third-party connection', () => {
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'cookie_list_emails',
+        'cookie_get_message',
+        'cookie_list_labels',
+        'cookie_list_events',
+        'cookie_search_tasks',
+        'cookie_search_mail',
+        'cookie_save_draft',
+        'cookie_list_scheduled',
+        'cookie_create_document',
+      ]),
+    );
   });
 
   test('include the three whole jobs, first, beside the task tools', () => {

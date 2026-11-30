@@ -24,6 +24,7 @@ export class ApiError extends Error {
 }
 
 /**
+ * @typedef {(typeof BINDINGS)[keyof typeof BINDINGS]} BindingName
  * @typedef {Record<string, string | number | boolean | undefined | null>} Query
  * @typedef {{
  *   get(path: string, query?: Query): Promise<any>,

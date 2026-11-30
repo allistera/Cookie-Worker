@@ -37,17 +37,7 @@ const SERVICE = 'cookie-web-automations';
  * @returns {import('./runner.js').RunnerEnv}
  */
 function runnerEnv(env) {
-  return {
-    TASKS: /** @type {import('./jobTools.js').InternalService} */ (
-      /** @type {unknown} */ (env.TASKS)
-    ),
-    OWNER_EMAIL: env.OWNER_EMAIL,
-    OPENAI_API_KEY: env.OPENAI_API_KEY,
-    OPENAI_AUTOMATION_MODEL: env.OPENAI_AUTOMATION_MODEL,
-    CLOUDFLARE_ACCOUNT_ID: env.CLOUDFLARE_ACCOUNT_ID,
-    AI_GATEWAY_ID: env.AI_GATEWAY_ID,
-    MCP_TOKEN_ENCRYPTION_KEY: env.MCP_TOKEN_ENCRYPTION_KEY,
-  };
+  return /** @type {import('./runner.js').RunnerEnv} */ (/** @type {unknown} */ (env));
 }
 
 /** @param {string} allow */

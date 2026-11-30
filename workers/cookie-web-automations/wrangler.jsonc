@@ -39,7 +39,16 @@
   // over that Worker's service-binding-only Internal entrypoint
   // (shared/internal-entrypoint.js), so a run goes through the same
   // validation and side effects as the same change made in the app.
-  "services": [{ "binding": "TASKS", "service": "cookie-web-tasks", "entrypoint": "Internal" }],
+  "services": [
+    { "binding": "EMAILS", "service": "cookie-web-emails", "entrypoint": "Internal" },
+    { "binding": "MESSAGES", "service": "cookie-web-messages", "entrypoint": "Internal" },
+    { "binding": "LABELS", "service": "cookie-web-labels", "entrypoint": "Internal" },
+    { "binding": "SEARCH", "service": "cookie-web-search", "entrypoint": "Internal" },
+    { "binding": "DRAFTS", "service": "cookie-web-drafts", "entrypoint": "Internal" },
+    { "binding": "SEND", "service": "cookie-web-send", "entrypoint": "Internal" },
+    { "binding": "CALENDAR", "service": "cookie-web-calendar", "entrypoint": "Internal" },
+    { "binding": "TASKS", "service": "cookie-web-tasks", "entrypoint": "Internal" },
+  ],
   // Analytics Engine: one row per HTTP request (service, method, route,
   // duration, status; shared/responseMetrics.js) and one per database query
   // (shared/sqlMetrics.js).
