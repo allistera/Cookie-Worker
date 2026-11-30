@@ -64,51 +64,64 @@ function capped(text) {
     : text;
 }
 
+/** @param {string} message */
+function failedCall(message) {
+  return { output: `Error: ${message}`, failed: true };
+}
+
 /**
- * Runs one tool call the model asked for and answers with the text the model
- * is given back. A call that fails answers with why, so the model can say so
- * or try another way; only a failure nobody expected is reported.
+ * Runs a tool call and returns its outcome and the text to send to the model.
  *
  * @param {{name: string, arguments: string}} call
  * @param {RunContext} context
  * @param {(operation: string, error: unknown, extra?: Record<string, unknown>) => void} report
- * @returns {Promise<string>}
+ * @returns {Promise<{output: string, failed: boolean}>}
  */
 export async function callTool(call, context, report) {
   const tool = TOOLS.find((candidate) => candidate.name === call.name);
   const mcpTool = tool
     ? undefined
     : context.mcpTools?.find((candidate) => candidate.name === call.name);
-  if (!tool && !mcpTool) return `Error: there is no tool named ${call.name}.`;
+  if (!tool && !mcpTool) return failedCall(`there is no tool named ${call.name}.`);
   let input;
   try {
     input = JSON.parse(call.arguments || '{}');
   } catch {
-    return 'Error: the arguments were not valid JSON.';
+    return failedCall('the arguments were not valid JSON.');
   }
   if (mcpTool) {
     // The server checks what its own tool is given, and says what is wrong.
     try {
       const result = await mcpTool.call(input);
-      return capped(result.isError ? `Error: ${result.text}` : result.text);
+      return {
+        output: capped(result.isError ? `Error: ${result.text}` : result.text),
+        failed: result.isError,
+      };
     } catch (error) {
       if (!(error instanceof Error && error.name === 'McpError')) {
         report('mcp_tool', error, { tool: call.name });
       }
-      return `Error: ${error instanceof Error && error.name === 'McpError' ? error.message : 'the tool could not be reached.'}`;
+      return failedCall(
+        error instanceof Error && error.name === 'McpError'
+          ? error.message
+          : 'the tool could not be reached.',
+      );
     }
   }
-  if (!tool) return `Error: there is no tool named ${call.name}.`;
+  if (!tool) return failedCall(`there is no tool named ${call.name}.`);
   const parsed = tool.inputSchema.safeParse(input);
-  if (!parsed.success) return `Error: invalid input: ${z.prettifyError(parsed.error)}`;
+  if (!parsed.success) return failedCall(`invalid input: ${z.prettifyError(parsed.error)}`);
   try {
     const api = createApi({ TASKS: context.tasks }, context.identity);
-    return capped(JSON.stringify(await tool.run(parsed.data, api, context)));
+    return {
+      output: capped(JSON.stringify(await tool.run(parsed.data, api, context))),
+      failed: false,
+    };
   } catch (error) {
-    if (error instanceof RunError) return `Error: ${error.message}`;
+    if (error instanceof RunError) return failedCall(error.message);
     const { content, known } = failureText(error);
     if (!known) report('tool', error, { tool: call.name });
-    return `Error: ${content}`;
+    return failedCall(content);
   }
 }
 

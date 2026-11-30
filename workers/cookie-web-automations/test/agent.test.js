@@ -41,10 +41,18 @@ function run(
 describe('runAgent', () => {
   test('ends with the model’s answer when it needs no tool', async () => {
     const api = createResponsesApi([
-      modelAnswer({ succeeded: true, summary: '  Nothing needed doing.  ' }),
+      modelAnswer({
+        succeeded: true,
+        summary: 'Report ready.',
+        output: '  First line\nSecond line  ',
+      }),
     ]);
 
-    await expect(run(api)).resolves.toEqual({ succeeded: true, summary: 'Nothing needed doing.' });
+    await expect(run(api)).resolves.toEqual({
+      succeeded: true,
+      summary: 'Report ready.',
+      output: 'First line\nSecond line',
+    });
     expect(api.requests).toHaveLength(1);
   });
 
@@ -69,7 +77,7 @@ describe('runAgent', () => {
           strict: true,
           schema: {
             type: 'object',
-            required: ['succeeded', 'summary'],
+            required: ['succeeded', 'summary', 'output'],
             additionalProperties: false,
           },
         },
@@ -115,6 +123,7 @@ describe('runAgent', () => {
     await expect(run(api, { tasks })).resolves.toEqual({
       succeeded: true,
       summary: 'Synced 4 tasks.',
+      output: '',
     });
 
     expect(tasks.calls).toEqual([
@@ -161,6 +170,7 @@ describe('runAgent', () => {
     await expect(run(api)).resolves.toEqual({
       succeeded: false,
       summary: 'Todoist is not connected.',
+      output: '',
     });
   });
 
@@ -170,12 +180,14 @@ describe('runAgent', () => {
     ).resolves.toEqual({
       succeeded: false,
       summary: 'The task was not done.',
+      output: '',
     });
     await expect(
       run(createResponsesApi([modelAnswer({ succeeded: true, summary: '' })])),
     ).resolves.toEqual({
       succeeded: true,
       summary: 'Done.',
+      output: '',
     });
   });
 

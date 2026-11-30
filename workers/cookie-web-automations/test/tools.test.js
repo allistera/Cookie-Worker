@@ -71,9 +71,10 @@ describe('callTool', () => {
     const tasks = createTasksService(() => ({ status: 200, body: { projects } }));
     const report = vi.fn();
 
-    await expect(callTool(call('cookie_list_projects'), context(tasks), report)).resolves.toBe(
-      JSON.stringify({ projects }),
-    );
+    await expect(callTool(call('cookie_list_projects'), context(tasks), report)).resolves.toEqual({
+      output: JSON.stringify({ projects }),
+      failed: false,
+    });
 
     expect(tasks.calls).toEqual([
       { identity, call: { method: 'GET', path: '/projects', body: undefined } },
@@ -87,9 +88,10 @@ describe('callTool', () => {
       body: { todoist: { lastSyncSummary: { tasks: 4, projects: 1, pushed: 0 } } },
     }));
 
-    await expect(callTool(call('cookie_sync_todoist'), context(tasks), vi.fn())).resolves.toBe(
-      JSON.stringify({ done: 'Synced 4 tasks and 1 project from Todoist.' }),
-    );
+    await expect(callTool(call('cookie_sync_todoist'), context(tasks), vi.fn())).resolves.toEqual({
+      output: JSON.stringify({ done: 'Synced 4 tasks and 1 project from Todoist.' }),
+      failed: false,
+    });
   });
 
   test('reads missing arguments as none', async () => {
@@ -97,7 +99,7 @@ describe('callTool', () => {
 
     await expect(
       callTool(call('cookie_refresh_ai_today', ''), context(tasks), vi.fn()),
-    ).resolves.toBe(JSON.stringify({ done: 'Rebuilt AI Today.' }));
+    ).resolves.toEqual({ output: JSON.stringify({ done: 'Rebuilt AI Today.' }), failed: false });
   });
 
   test('answers an unknown tool, a deleting one included, without calling anything', async () => {
@@ -105,7 +107,10 @@ describe('callTool', () => {
 
     await expect(
       callTool(call('cookie_delete_task', { id: TASK_ID }), context(tasks), vi.fn()),
-    ).resolves.toBe('Error: there is no tool named cookie_delete_task.');
+    ).resolves.toEqual({
+      output: 'Error: there is no tool named cookie_delete_task.',
+      failed: true,
+    });
     expect(tasks.calls).toEqual([]);
   });
 
@@ -114,7 +119,7 @@ describe('callTool', () => {
 
     await expect(
       callTool(call('cookie_get_task', '{"id":'), context(tasks), vi.fn()),
-    ).resolves.toBe('Error: the arguments were not valid JSON.');
+    ).resolves.toEqual({ output: 'Error: the arguments were not valid JSON.', failed: true });
     expect(tasks.calls).toEqual([]);
   });
 
@@ -123,8 +128,11 @@ describe('callTool', () => {
 
     const answer = await callTool(call('cookie_get_task', { id: 'nope' }), context(tasks), vi.fn());
 
-    expect(answer).toMatch(/^Error: invalid input: /);
-    expect(answer).toContain('id');
+    expect(answer).toMatchObject({
+      output: expect.stringMatching(/^Error: invalid input: /),
+      failed: true,
+    });
+    expect(answer.output).toContain('id');
     expect(tasks.calls).toEqual([]);
   });
 
@@ -132,9 +140,10 @@ describe('callTool', () => {
     const report = vi.fn();
     const tasks = createTasksService(() => ({ status: 404 }));
 
-    await expect(callTool(call('cookie_sync_todoist'), context(tasks), report)).resolves.toBe(
-      'Error: Todoist is not connected.',
-    );
+    await expect(callTool(call('cookie_sync_todoist'), context(tasks), report)).resolves.toEqual({
+      output: 'Error: Todoist is not connected.',
+      failed: true,
+    });
     expect(report).not.toHaveBeenCalled();
   });
 
@@ -144,7 +153,7 @@ describe('callTool', () => {
 
     await expect(
       callTool(call('cookie_get_task', { id: TASK_ID }), context(tasks), report),
-    ).resolves.toBe('Error: Not found: Task not found');
+    ).resolves.toEqual({ output: 'Error: Not found: Task not found', failed: true });
     expect(report).not.toHaveBeenCalled();
   });
 
@@ -154,7 +163,10 @@ describe('callTool', () => {
 
     await expect(
       callTool(call('cookie_update_task', { id: TASK_ID }), context(tasks), report),
-    ).resolves.toBe('Error: Invalid input: Pass at least one field to change');
+    ).resolves.toEqual({
+      output: 'Error: Invalid input: Pass at least one field to change',
+      failed: true,
+    });
     expect(tasks.calls).toEqual([]);
     expect(report).not.toHaveBeenCalled();
   });
@@ -167,7 +179,10 @@ describe('callTool', () => {
 
     const answer = await callTool(call('cookie_list_projects'), context(tasks), report);
 
-    expect(answer).toBe('Error: Cookie could not complete the request. Try again later.');
+    expect(answer).toEqual({
+      output: 'Error: Cookie could not complete the request. Try again later.',
+      failed: true,
+    });
     expect(report).toHaveBeenCalledWith('tool', failure, { tool: 'cookie_list_projects' });
   });
 
@@ -177,7 +192,7 @@ describe('callTool', () => {
 
     const answer = await callTool(call('cookie_list_projects'), context(tasks), vi.fn());
 
-    const [kept, note] = answer.split('\n');
+    const [kept, note] = answer.output.split('\n');
     expect(kept).toBe(JSON.stringify({ projects }).slice(0, 20_000));
     expect(note).toBe('[Cut short: the result was longer than a run can read. Ask for less.]');
   });
@@ -210,7 +225,7 @@ describe('the tools of an MCP connection', () => {
 
     await expect(
       callTool(call('todoist__find-tasks', { query: 'today' }), run, vi.fn()),
-    ).resolves.toBe('2 tasks');
+    ).resolves.toEqual({ output: '2 tasks', failed: false });
     expect(tool.call).toHaveBeenCalledWith({ query: 'today' });
   });
 
@@ -218,14 +233,15 @@ describe('the tools of an MCP connection', () => {
     const report = vi.fn();
     const failing = mcpTool({ text: 'No such project.', isError: true });
     const run = { ...context(createTasksService()), mcpTools: [failing] };
-    await expect(callTool(call('todoist__find-tasks'), run, report)).resolves.toBe(
-      'Error: No such project.',
-    );
+    await expect(callTool(call('todoist__find-tasks'), run, report)).resolves.toEqual({
+      output: 'Error: No such project.',
+      failed: true,
+    });
 
     const broken = { ...failing, call: vi.fn().mockRejectedValue(new Error('socket closed')) };
     await expect(
       callTool(call('todoist__find-tasks'), { ...run, mcpTools: [broken] }, report),
-    ).resolves.toBe('Error: the tool could not be reached.');
+    ).resolves.toEqual({ output: 'Error: the tool could not be reached.', failed: true });
     expect(report).toHaveBeenCalledWith('mcp_tool', expect.any(Error), {
       tool: 'todoist__find-tasks',
     });
