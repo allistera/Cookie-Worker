@@ -351,13 +351,19 @@ describe('listConnections', () => {
     const connected = await listConnections(createMockSql([[{ server: 'todoist' }]]), USER);
     expect(connected.headers.get('Cache-Control')).toBe('no-store');
     expect(await connected.json()).toEqual({
-      connections: [{ server: 'todoist', name: 'Todoist', connected: true }],
+      connections: [
+        { server: 'cookie', name: 'Cookie', connected: true },
+        { server: 'todoist', name: 'Todoist', connected: true },
+      ],
     });
 
     const sql = createMockSql([[]]);
     const none = await listConnections(sql, USER);
     expect(await none.json()).toEqual({
-      connections: [{ server: 'todoist', name: 'Todoist', connected: false }],
+      connections: [
+        { server: 'cookie', name: 'Cookie', connected: true },
+        { server: 'todoist', name: 'Todoist', connected: false },
+      ],
     });
     expect(sql.calls[0].text).toContain('credentials IS NOT NULL');
   });

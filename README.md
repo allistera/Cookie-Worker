@@ -392,8 +392,9 @@ model calls and 40 tool calls; a task that needs more fails saying so.
 
 The tools ([`src/tools.js`](workers/cookie-web-automations/src/tools.js)):
 
-- Cookie MCP's non-destructive tools are available on every run as the owner,
-  with no separate connection or sign-in. They can read and organise mail,
+- Cookie MCP's non-destructive tools use the owner's Cookie account. Cookie
+  is selected by default and can be turned off per automation under **MCP
+  Connections**. The tools can read and organise mail,
   save drafts, read and update calendars, search and update tasks, and work
   with documents. Unattended runs exclude sending, cancelling scheduled sends,
   and tools that delete records.
@@ -551,6 +552,11 @@ the same length as Cookie's own results.
 | `MCP_TOKEN_ENCRYPTION_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`), set once with `wrangler secret put`. Without it the sign-in routes answer `503` and everything else works. Rotating it invalidates every stored connection; people connect again. |
 
 ### Deploying
+
+Apply migration `0126_automation_cookie_mcp.sql` before deploying the Cookie
+connection switch. It adds `automations.use_cookie_mcp`, which defaults to
+`true` for existing and new automations. Automation-specific jobs and
+third-party connections remain independently available when Cookie MCP is off.
 
 Merge the migrations first, then deploy `cookie-web-automations`. Its Cookie
 MCP tools use the same eight API Worker bindings as `cookie-mcp`, so those

@@ -8,3 +8,5 @@
 export const MCP_SERVERS = {
   todoist: { id: 'todoist', name: 'Todoist', url: 'https://ai.todoist.net/mcp' },
 };
+
+export const COOKIE_CONNECTION = { id: 'cookie', name: 'Cookie' };

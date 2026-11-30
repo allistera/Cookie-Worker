@@ -91,7 +91,7 @@ export async function runAgent({
   fetchImpl,
   logTool,
 }) {
-  const tools = toolDefinitions(context.mcpTools);
+  const tools = toolDefinitions(context.mcpTools, context.useCookieMcp);
   /** @type {unknown[]} */
   const input = [
     {
