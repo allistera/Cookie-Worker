@@ -276,7 +276,9 @@ describe('updateAutomation', () => {
 
     const response = await updateAutomation(sql, USER, { id: ID, useCookieMcp: false }, NOW);
 
-    expect(await response.json()).toEqual({ automation: updated });
+    expect(await response.json()).toEqual({
+      automation: { ...updated, nextRunAt: NEXT_MIDNIGHT.toISOString() },
+    });
     expect(sql.calls[1].values).toEqual([false, ID, USER]);
     expect(sql.calls[2].values).toContain(NEXT_MIDNIGHT);
   });
