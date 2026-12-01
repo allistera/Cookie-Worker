@@ -107,6 +107,7 @@ async function route(url, request, sql, userId, env, ctx) {
     sub &&
     ![
       'attachment',
+      'attachment-content',
       'attachments',
       'contacts',
       'contact-insights',
