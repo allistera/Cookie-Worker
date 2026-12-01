@@ -15,6 +15,7 @@ import { getSubscriptions } from './subscriptions.js';
 import { getAttachmentLibrary } from './attachmentLibrary.js';
 import {
   getAttachment,
+  getAttachmentContent,
   getCalendarInvite,
   getMessage,
   patchMessage,
@@ -106,6 +107,7 @@ async function route(url, request, sql, userId, env, ctx) {
     sub &&
     ![
       'attachment',
+      'attachment-content',
       'attachments',
       'contacts',
       'contact-insights',
@@ -170,6 +172,17 @@ async function route(url, request, sql, userId, env, ctx) {
       getDownloadUrl,
       token: env.BLOB_READ_WRITE_TOKEN,
     });
+  }
+
+  if (sub === 'attachment-content') {
+    if (request.method !== 'GET')
+      return Response.json(
+        { error: 'Method not allowed' },
+        { status: 405, headers: { Allow: 'GET' } },
+      );
+    return getAttachmentContent(sql, userId, url.searchParams.get('id'), (blobUrl) =>
+      get(blobUrl, { access: 'private', token: env.BLOB_READ_WRITE_TOKEN }),
+    );
   }
 
   if (sub === 'calendar-invite') {
