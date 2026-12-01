@@ -23,6 +23,7 @@ vi.mock('@vercel/blob', () => ({
   issueSignedToken: vi.fn().mockResolvedValue({ clientSigningToken: 'a', delegationToken: 'b' }),
   presignUrl: vi.fn().mockResolvedValue({ presignedUrl: 'https://blob.vercel-storage.com/signed' }),
   getDownloadUrl: vi.fn((/** @type {string} */ url) => url),
+  get: vi.fn().mockResolvedValue({ stream: new Blob(['%PDF']).stream() }),
 }));
 
 const verifyAccessToken = vi.fn();
@@ -120,6 +121,25 @@ describe('routing', () => {
     );
     expect(response.status).toBe(200);
     expect((await response.json()).filename).toBe('plan.pdf');
+  });
+
+  test('GET /messages/attachment-content serves the bytes under the original filename', async () => {
+    mockQuery.mockResolvedValueOnce([
+      {
+        filename: 'plan.pdf',
+        content_type: 'application/pdf',
+        blob_url: 'https://store.private.blob.vercel-storage.com/mail-attachments/abc/1',
+      },
+    ]);
+    const attachmentId = '33333333-3333-3333-3333-333333333333';
+    const response = await worker.fetch(
+      request(`/messages/attachment-content?id=${attachmentId}`),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Disposition')).toContain('filename="plan.pdf"');
+    expect(await response.text()).toBe('%PDF');
   });
 
   test('the retired /messages/thread-body path is 404, like any unknown sub-path', async () => {

@@ -3,6 +3,7 @@ import {
   fetchMessageAttachments,
   fetchOwnedMessageBody,
   getAttachment,
+  getAttachmentContent,
   getMessage,
   getCalendarInvite,
   patchMessage,
@@ -1000,6 +1001,89 @@ describe('getAttachment', () => {
       }),
     );
     expect(response.status).toBe(500);
+  });
+});
+
+describe('getAttachmentContent', () => {
+  const ROW = {
+    filename: 'Information_Form and Benefits.docx',
+    content_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    blob_url: 'https://store123.private.blob.vercel-storage.com/mail-attachments/abc/1',
+  };
+  const readBlob = () => vi.fn().mockResolvedValue({ stream: new Blob(['bytes']).stream() });
+
+  test('streams an owned attachment under its original filename', async () => {
+    const read = readBlob();
+    const response = await getAttachmentContent(
+      createMockSql([[ROW]]),
+      USER_ID,
+      ATTACHMENT_ID,
+      read,
+    );
+
+    expect(response.status).toBe(200);
+    expect(read).toHaveBeenCalledWith(ROW.blob_url);
+    expect(response.headers.get('Content-Type')).toBe(ROW.content_type);
+    expect(response.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="Information_Form and Benefits.docx"; ' +
+        "filename*=UTF-8''Information_Form%20and%20Benefits.docx",
+    );
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(await response.text()).toBe('bytes');
+  });
+
+  test('keeps a non-ASCII filename in the UTF-8 form', async () => {
+    const response = await getAttachmentContent(
+      createMockSql([[{ ...ROW, filename: 'Résumé "final".pdf' }]]),
+      USER_ID,
+      ATTACHMENT_ID,
+      readBlob(),
+    );
+    expect(response.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="R_sum_ _final_.pdf"; ' +
+        "filename*=UTF-8''R%C3%A9sum%C3%A9%20%22final%22.pdf",
+    );
+  });
+
+  test('404s when the attachment is missing, was never stored, or its blob is gone', async () => {
+    const read = readBlob();
+    for (const rows of [[], [{ ...ROW, blob_url: null }]]) {
+      const response = await getAttachmentContent(
+        createMockSql([rows]),
+        USER_ID,
+        ATTACHMENT_ID,
+        read,
+      );
+      expect(response.status).toBe(404);
+    }
+    expect(read).not.toHaveBeenCalled();
+
+    const gone = await getAttachmentContent(
+      createMockSql([[ROW]]),
+      USER_ID,
+      ATTACHMENT_ID,
+      vi.fn().mockResolvedValue(null),
+    );
+    expect(gone.status).toBe(404);
+  });
+
+  test('rejects a malformed id with 400 before reading anything', async () => {
+    const sql = createMockSql();
+    const response = await getAttachmentContent(sql, USER_ID, 'not-a-uuid', readBlob());
+    expect(response.status).toBe(400);
+    expect(sql).not.toHaveBeenCalled();
+  });
+
+  test('500s without leaking details when the blob read fails', async () => {
+    const response = await getAttachmentContent(
+      createMockSql([[ROW]]),
+      USER_ID,
+      ATTACHMENT_ID,
+      vi.fn().mockRejectedValue(new Error('blob API down')),
+    );
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: 'Failed to read attachment' });
   });
 });
 
