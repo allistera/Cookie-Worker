@@ -191,7 +191,7 @@ describe('handleState', () => {
 });
 
 describe('fetchEmails', () => {
-  test('includes a has_attachments flag scoped to each message', () => {
+  test('includes a has_attachments flag covering the whole conversation', () => {
     let query = '';
     // Fragment-aware capture: folderPredicate and the cursor conditional embed
     // nested sql`` fragments, which must splice into the text rather than
@@ -212,9 +212,11 @@ describe('fetchEmails', () => {
 
     fetchEmails(sql, USER_ID, 50, null, 'inbox');
 
+    expect(query).toContain('SELECT 1 FROM messages tm JOIN attachments a ON a.message_id = tm.id');
     expect(query).toContain(
-      'EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id) AS has_attachments',
+      'WHERE tm.user_id = m.user_id AND tm.thread_id = m.thread_id AND NOT tm.is_deleted',
     );
+    expect(query).toContain(') AS has_attachments');
     expect(query).toContain('WHERE m.user_id = ?');
     expect(query).not.toContain('body_text');
   });

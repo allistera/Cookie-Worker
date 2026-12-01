@@ -149,7 +149,12 @@ export function fetchEmails(sql, userId, limit, cursor, folder, labelName = '') 
              )
            ) AS has_ai_summary,
            (m.body_html IS NOT NULL) AS has_html,
-           EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id) AS has_attachments,
+           -- Thread-wide: the row for a reply still shows the paperclip when
+           -- an earlier message of its conversation carries the files.
+           EXISTS (
+             SELECT 1 FROM messages tm JOIN attachments a ON a.message_id = tm.id
+             WHERE tm.user_id = m.user_id AND tm.thread_id = m.thread_id AND NOT tm.is_deleted
+           ) AS has_attachments,
            COALESCE(
              json_agg(json_build_object('name', l.name, 'color', l.color, 'kind', l.kind)
                       ORDER BY l.name)
