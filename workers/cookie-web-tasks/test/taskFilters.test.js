@@ -16,7 +16,7 @@ const FILTER_ID = '11111111-1111-4111-8111-111111111111';
 const PROJECT_ID = '22222222-2222-4222-8222-222222222222';
 const DATE = '2026-10-14';
 
-const FILTER = /** @type {import('../src/taskFilters.js').TaskFilter} */ ({
+const FILTER = /** @type {import('../src/taskFilters.js').TaskRuleFilter} */ ({
   id: FILTER_ID,
   name: 'Urgent this week',
   match: 'all',
@@ -33,8 +33,9 @@ const FILTER = /** @type {import('../src/taskFilters.js').TaskFilter} */ ({
  *
  * @param {unknown[]} rows
  * @param {unknown[]} [users]
+ * @param {unknown[]} [projects]
  */
-function createFragmentSql(rows = [], users = []) {
+function createFragmentSql(rows = [], users = [], projects = []) {
   /** @type {{text: string, values: unknown[]}[]} */
   const calls = [];
   const sql = (/** @type {TemplateStringsArray} */ strings, /** @type {unknown[]} */ ...values) => {
@@ -42,6 +43,7 @@ function createFragmentSql(rows = [], users = []) {
     calls.push({ text, values });
     if (text.includes('LIMIT 101')) return Promise.resolve(rows);
     if (text.includes('FROM users')) return Promise.resolve(users);
+    if (text.includes('FROM task_projects')) return Promise.resolve(projects);
     return { text, values };
   };
   sql.json = (/** @type {unknown} */ value) => ({ __json: value });
@@ -222,6 +224,33 @@ describe('cleanTaskFilters', () => {
   });
 });
 
+describe('cleanTaskFilters with a query filter', () => {
+  const QUERY_FILTER = { id: FILTER_ID, name: 'Urgent work', query: '(p1 | overdue) & ##Work' };
+
+  it('keeps the query, trimmed, and nothing else', () => {
+    expect(
+      cleanTaskFilters({
+        revision: 2,
+        filters: [
+          { ...QUERY_FILTER, query: `  ${QUERY_FILTER.query} `, match: 'any', rules: [], extra: 1 },
+          { ...FILTER, id: PROJECT_ID },
+        ],
+      }),
+    ).toEqual({ revision: 2, filters: [QUERY_FILTER, { ...FILTER, id: PROJECT_ID }] });
+  });
+
+  it.each([
+    ['', '“Urgent work”: Write a filter query.'],
+    [null, '“Urgent work”: Write a filter query.'],
+    ['p1 &', '“Urgent work”: The query stops where a term should follow.'],
+    ['urgent', '“Urgent work”: “urgent” is not a filter term.'],
+  ])('refuses the query %j, naming the filter', (query, error) => {
+    expect(cleanTaskFilters({ revision: 0, filters: [{ ...QUERY_FILTER, query }] })).toEqual({
+      error,
+    });
+  });
+});
+
 describe('GET /task-filters', () => {
   it('returns the stored document', async () => {
     const stored = { revision: 2, filters: [FILTER] };
@@ -335,6 +364,31 @@ describe('renameLabelInTaskFilters', () => {
     });
   });
 
+  it('rewrites the label in a query, keeping the way each term was written', async () => {
+    const queries = {
+      revision: 1,
+      filters: [
+        { id: FILTER_ID, name: 'Home', query: '( %home | @Home ) & !%homework & search: %home' },
+        { id: PROJECT_ID, name: 'Work', query: 'p1 & %work' },
+      ],
+    };
+    const sql = createMockSql([[{ filters: queries }], []]);
+
+    expect(await renameLabelInTaskFilters(sql, USER_ID, 'home', 'house')).toBe(true);
+
+    expect(sql.json).toHaveBeenCalledWith({
+      revision: 2,
+      filters: [
+        {
+          id: FILTER_ID,
+          name: 'Home',
+          query: '( %house | @house ) & !%homework & search: %home',
+        },
+        queries.filters[1],
+      ],
+    });
+  });
+
   it('writes nothing when no filter names the label', async () => {
     const sql = createMockSql([[{ filters: stored }]]);
     expect(await renameLabelInTaskFilters(sql, USER_ID, 'garden', 'yard')).toBe(false);
@@ -382,6 +436,22 @@ describe('taskFilterSql', () => {
     expect(render(taskFilterSql(sql, filter, DATE))).toEqual({ text: `(${text})`, params });
   });
 
+  it('writes a query filter as its query, against the caller projects', () => {
+    const filter = { id: FILTER_ID, name: 'Urgent work', query: '(p1 | overdue) & #Work' };
+    const projects = [{ id: PROJECT_ID, name: 'Work', parentId: null }];
+    expect(render(taskFilterSql(sql, filter, DATE, projects))).toEqual({
+      text:
+        '(((t.priority = ?) OR (COALESCE(t.due_date < ?::date, false))) AND ' +
+        '(COALESCE(t.project_id = ANY(?::uuid[]), false)))',
+      params: [1, DATE, [PROJECT_ID]],
+    });
+  });
+
+  it('matches nothing when a stored query somehow no longer parses', () => {
+    const filter = { id: FILTER_ID, name: 'Broken', query: 'p1 &' };
+    expect(render(taskFilterSql(sql, filter, DATE))).toEqual({ text: 'false', params: [] });
+  });
+
   it('matches nothing when a stored filter somehow has no rules', () => {
     expect(render(taskFilterSql(sql, { ...FILTER, rules: [] }, DATE))).toEqual({
       text: 'false',
@@ -410,6 +480,62 @@ describe('GET /task-items?view=page with a filter', () => {
     expect(query.params).toEqual([USER_ID, DATE, DATE, 1]);
     expect(sql.calls[0].text).toContain('FROM users');
     expect(sql.calls[0].values).toEqual([USER_ID]);
+  });
+
+  it('keeps to top-level tasks for a rule filter, without reading projects', async () => {
+    const sql = createFragmentSql([], prefs);
+    await getTaskPage(sql, USER_ID, pageUrl(`filter:${FILTER_ID}`));
+    const query = render(sql.calls.find((call) => call.text.includes('LIMIT 101')));
+    expect(query.text).toContain('AND t.parent_id IS NULL');
+    expect(sql.calls.some((call) => call.text.includes('FROM task_projects'))).toBe(false);
+  });
+
+  it('lists sub-tasks of open parents for a query filter', async () => {
+    const stored = [
+      {
+        filters: {
+          revision: 1,
+          filters: [{ id: FILTER_ID, name: 'Loose ends', query: 'subtask & !no date' }],
+        },
+      },
+    ];
+    const sql = createFragmentSql(
+      [{ id: 't1', dueDate: DATE, position: 1, cursor_time: 'x' }],
+      stored,
+    );
+
+    const response = await getTaskPage(sql, USER_ID, pageUrl(`filter:${FILTER_ID}`));
+
+    expect(response.status).toBe(200);
+    const query = render(sql.calls.find((call) => call.text.includes('LIMIT 101')));
+    expect(query.text).not.toContain('AND t.parent_id IS NULL\n');
+    expect(query.text).toMatch(
+      /AND \(t\.parent_id IS NULL OR EXISTS \(\s+SELECT 1 FROM task_items p\s+WHERE p\.id = t\.parent_id AND p\.user_id = \? AND p\.completed_at IS NULL\)\)/,
+    );
+    expect(query.text).toContain(
+      "AND t.kind = 'task' AND ((t.parent_id IS NOT NULL) AND (NOT (t.due_date IS NULL)))",
+    );
+    expect(query.params).toEqual([USER_ID, USER_ID]);
+    // No # term, so the projects are never read.
+    expect(sql.calls.some((call) => call.text.includes('FROM task_projects'))).toBe(false);
+  });
+
+  it('reads the caller projects when the query names one', async () => {
+    const stored = [
+      { filters: { revision: 1, filters: [{ id: FILTER_ID, name: 'Work', query: '##Work' }] } },
+    ];
+    const sql = createFragmentSql([], stored, [
+      { id: PROJECT_ID, name: 'Work', parentId: null },
+      { id: FILTER_ID, name: 'Clients', parentId: PROJECT_ID },
+    ]);
+
+    await getTaskPage(sql, USER_ID, pageUrl(`filter:${FILTER_ID}`));
+
+    const projects = sql.calls.find((call) => call.text.includes('FROM task_projects'));
+    expect(projects.values).toEqual([USER_ID]);
+    const query = render(sql.calls.find((call) => call.text.includes('LIMIT 101')));
+    expect(query.text).toContain('(COALESCE(t.project_id = ANY(?::uuid[]), false))');
+    expect(query.params).toEqual([USER_ID, USER_ID, [PROJECT_ID, FILTER_ID]]);
   });
 
   it('cursors past an undated last row with the sentinel date', async () => {

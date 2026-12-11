@@ -161,7 +161,8 @@ export const tools = [
     name: 'cookie_list_task_filters',
     title: 'List saved task filters',
     description:
-      'Lists the owner’s saved task filters (id, name and rules). ' +
+      'Lists the owner’s saved task filters: id, name and either rules or a query such as ' +
+      '"(p1 | overdue) & ##Work & !%waiting". ' +
       'Pass an id to cookie_list_tasks as "filter:<id>" to list the tasks it matches.',
     inputSchema: z.object({}),
     outputSchema: z.object({ filters: z.array(z.record(z.string(), z.unknown())) }),
