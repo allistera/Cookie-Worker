@@ -1,5 +1,10 @@
 import { decodeCursor, encodeCursor, validId, validTimestamp } from '../../../shared/pagination.js';
-import { loadTaskFilter, taskFilterSql } from './taskFilters.js';
+import {
+  filterNamesProjects,
+  isQueryFilter,
+  loadTaskFilter,
+  taskFilterSql,
+} from './taskFilters.js';
 import { cleanLabelName } from './taskLabels.js';
 
 function columns(sql, full = false) {
@@ -40,6 +45,14 @@ export async function getTaskPage(sql, userId, url) {
     return Response.json({ error: 'Invalid date' }, { status: 400 });
   const filter = isFilter ? await loadTaskFilter(sql, userId, String(filterId)) : null;
   if (isFilter && !filter) return Response.json({ error: 'Filter not found' }, { status: 404 });
+  // A query filter lists sub-tasks beside top-level tasks (its `subtask`
+  // term asks for exactly those), though never one whose parent is done;
+  // and its # terms name projects, read here so they can become ids.
+  const listsSubtasks = Boolean(filter) && isQueryFilter(filter);
+  const projects =
+    filter && filterNamesProjects(filter)
+      ? await sql`SELECT id, name, parent_id AS "parentId" FROM task_projects WHERE user_id = ${userId}`
+      : [];
   let cursor;
   try {
     cursor = decodeCursor(
@@ -69,13 +82,20 @@ export async function getTaskPage(sql, userId, url) {
     ? sql`COALESCE(t.today_position, 'Infinity'::float8)`
     : sql`0::float8`;
   const rows = await sql`SELECT ${columns(sql)} FROM task_items t
-    WHERE t.user_id = ${userId} AND t.parent_id IS NULL
+    WHERE t.user_id = ${userId}
+      ${
+        listsSubtasks
+          ? sql`AND (t.parent_id IS NULL OR EXISTS (
+              SELECT 1 FROM task_items p
+              WHERE p.id = t.parent_id AND p.user_id = ${userId} AND p.completed_at IS NULL))`
+          : sql`AND t.parent_id IS NULL`
+      }
       ${url.searchParams.get('completed') === '1' ? sql`` : sql`AND t.completed_at IS NULL`}
       ${
         today
           ? sql`AND t.due_date <= ${date}::date`
           : filter
-            ? sql`AND t.kind = 'task' AND ${taskFilterSql(sql, filter, String(date))}`
+            ? sql`AND t.kind = 'task' AND ${taskFilterSql(sql, filter, String(date), /** @type {any} */ (projects))}`
             : label
               ? sql`AND t.labels @> ARRAY[${label}]::text[]`
               : project === 'inbox'

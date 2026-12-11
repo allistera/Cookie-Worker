@@ -1,6 +1,9 @@
-// Saved task filters for the Tasks app: a named set of rules on due date,
-// project, priority and labels, matched as all or any, each rule negatable,
-// listing the tasks it fits across every project. The whole list is kept in
+// Saved task filters for the Tasks app, each listing the tasks it fits
+// across every project. A filter is written one of two ways: as a set of
+// rules on due date, project, priority and labels, matched as all or any,
+// each rule negatable; or as a query in the language of taskFilterQuery.js
+// (`(p1 | overdue) & ##Work & !%waiting`), which also reaches sub-tasks,
+// repeats and the task's name. The whole list is kept in
 // users.prefs under one key with a revision, the way cookie-web-search keeps
 // saved mail views: GET returns the document, PUT replaces it at the revision
 // it was read at and answers 409 with the current document when another
@@ -9,11 +12,19 @@
 //
 // A list view asks for `project=filter:<id>`; taskPages.js reads the one
 // filter back (loadTaskFilter) and turns it into a WHERE fragment
-// (taskFilterSql) against the caller's own date. The prefs key is
+// (taskFilterSql) against the caller's own date. A rule filter lists
+// top-level tasks, as every other list does; a query filter lists sub-tasks
+// beside them, since `subtask` can ask for exactly those. The prefs key is
 // savedTaskFilters, written as a literal below so Postgres never has to
 // infer a parameter's type inside jsonb_set's path.
 
 import { validId } from '../../../shared/pagination.js';
+import {
+  MAX_QUERY_LENGTH,
+  filterQueryTerms,
+  parseTaskFilterQuery,
+  taskQuerySql,
+} from './taskFilterQuery.js';
 import { normalizeTaskLabels } from './taskMetadata.js';
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' };
@@ -26,8 +37,20 @@ const MATCHES = ['all', 'any'];
 
 /**
  * @typedef {{field: 'due' | 'project' | 'priority' | 'label', value: string | number, negate: boolean}} TaskFilterRule
- * @typedef {{id: string, name: string, match: 'all' | 'any', rules: TaskFilterRule[]}} TaskFilter
+ * @typedef {{id: string, name: string, match: 'all' | 'any', rules: TaskFilterRule[]}} TaskRuleFilter
+ * @typedef {{id: string, name: string, query: string}} TaskQueryFilter
+ * @typedef {TaskRuleFilter | TaskQueryFilter} TaskFilter
  */
+
+/**
+ * Whether a stored filter is written as a query rather than as rules.
+ *
+ * @param {unknown} filter
+ * @returns {filter is TaskQueryFilter}
+ */
+export function isQueryFilter(filter) {
+  return typeof (/** @type {any} */ (filter)?.query) === 'string';
+}
 
 /**
  * One rule as it will be stored, or a user-facing reason it cannot be.
@@ -162,6 +185,17 @@ export function cleanTaskFilters(body) {
     }
     const normalizedName = filter.name.toLocaleLowerCase();
     if (names.has(normalizedName)) return { error: 'Saved-filter names must be unique.' };
+    // A query filter carries its query and nothing else; rules sent along
+    // with one are dropped rather than kept to disagree with it.
+    if (filter.query !== undefined) {
+      const query = typeof filter.query === 'string' ? filter.query.trim() : '';
+      const parsed = parseTaskFilterQuery(query);
+      if ('error' in parsed) return { error: `“${filter.name}”: ${parsed.error}` };
+      ids.add(id);
+      names.add(normalizedName);
+      filters.push({ id, name: filter.name, query });
+      continue;
+    }
     if (typeof filter.match !== 'string' || !MATCHES.includes(filter.match)) {
       return { error: 'Choose whether a filter matches all or any of its rules.' };
     }
@@ -277,14 +311,21 @@ function ruleSql(sql, rule, date) {
 
 /**
  * A parenthesised WHERE fragment for the whole filter: its rules joined with
- * AND or OR, each wrapped in NOT when it excludes. A filter with no rules
- * (which the validator never stores) matches nothing rather than everything.
+ * AND or OR, each wrapped in NOT when it excludes, or its query as written.
+ * A filter with no rules, or a query that no longer parses (neither of which
+ * the validator stores), matches nothing rather than everything.
  *
  * @param {import('postgres').Sql} sql
  * @param {TaskFilter} filter
  * @param {string} date the caller's own calendar date, YYYY-MM-DD
+ * @param {import('./taskFilterQuery.js').QueryProject[]} [projects] the
+ *   caller's projects, which a query's # terms are read against
  */
-export function taskFilterSql(sql, filter, date) {
+export function taskFilterSql(sql, filter, date, projects = []) {
+  if (isQueryFilter(filter)) {
+    const parsed = parseTaskFilterQuery(filter.query);
+    return 'error' in parsed ? sql`false` : taskQuerySql(sql, parsed.ast, date, projects);
+  }
   const rules = (Array.isArray(filter.rules) ? filter.rules : []).map((rule) => {
     const test = ruleSql(sql, rule, date);
     return rule.negate ? sql`NOT (${test})` : test;
@@ -297,8 +338,42 @@ export function taskFilterSql(sql, filter, date) {
 }
 
 /**
- * A label rename, carried into every saved filter rule that named the old
- * label, in the renaming transaction, so a filter keeps meaning what it
+ * A query with every term naming the label `previousName` rewritten to name
+ * `name`, each keeping the % or @ it was written with. The query comes back
+ * as it was when it names no such label, cannot be parsed, or would outgrow
+ * its length limit.
+ *
+ * @param {string} query
+ * @param {string} previousName
+ * @param {string} name
+ */
+function renameLabelInQuery(query, previousName, name) {
+  const parsed = parseTaskFilterQuery(query);
+  if ('error' in parsed) return query;
+  let next = query;
+  // Last term first, so the earlier spans still point at the right text.
+  for (const term of filterQueryTerms(parsed.ast).reverse()) {
+    if (term.type !== 'label' || term.name !== previousName) continue;
+    next = `${next.slice(0, term.start)}${query[term.start]}${name}${next.slice(term.end)}`;
+  }
+  return next.length > MAX_QUERY_LENGTH ? query : next;
+}
+
+/**
+ * Whether a filter's query names a project, and so needs the caller's
+ * projects to be turned into SQL.
+ *
+ * @param {TaskFilter} filter
+ */
+export function filterNamesProjects(filter) {
+  if (!isQueryFilter(filter)) return false;
+  const parsed = parseTaskFilterQuery(filter.query);
+  return !('error' in parsed) && filterQueryTerms(parsed.ast).some((t) => t.type === 'project');
+}
+
+/**
+ * A label rename, carried into every saved filter rule or query that named
+ * the old label, in the renaming transaction, so a filter keeps meaning what it
  * meant. The document's revision moves on so a session holding the old
  * one meets a conflict rather than writing the old name back. Resolves
  * whether anything changed.
@@ -313,14 +388,24 @@ export async function renameLabelInTaskFilters(sql, userId, previousName, name) 
     await sql`SELECT prefs -> 'savedTaskFilters' AS filters FROM users WHERE id = ${userId} FOR UPDATE`;
   const document = parseTaskFilters(row?.filters);
   let changed = false;
-  const filters = document.filters.map((filter) => ({
-    ...filter,
-    rules: (Array.isArray(filter?.rules) ? filter.rules : []).map((rule) => {
-      if (rule?.field !== 'label' || rule.value !== previousName) return rule;
+  const filters = document.filters.map((filter) => {
+    if (isQueryFilter(filter)) {
+      const query = renameLabelInQuery(filter.query, previousName, name);
+      if (query === filter.query) return filter;
       changed = true;
-      return { ...rule, value: name };
-    }),
-  }));
+      return { ...filter, query };
+    }
+    return {
+      ...filter,
+      rules: (Array.isArray(filter?.rules) ? filter.rules : []).map(
+        (/** @type {TaskFilterRule} */ rule) => {
+          if (rule?.field !== 'label' || rule.value !== previousName) return rule;
+          changed = true;
+          return { ...rule, value: name };
+        },
+      ),
+    };
+  });
   if (!changed) return false;
   const next = { revision: document.revision + 1, filters };
   await sql`
