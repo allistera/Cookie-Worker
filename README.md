@@ -429,7 +429,9 @@ Without it every run fails and is reported.
 #### The tick and the API
 
 The Worker's cron runs every five minutes. Each tick takes the automations
-whose `next_run_at` has passed one at a time, oldest first and at most ten. For
+whose `next_run_at` has passed, oldest first, with up to two running at once
+and ten per tick. The scheduler skips active runs. Logs record `queueAgeMs`
+on claim and `durationMs` on completion. For
 each, one transaction moves `next_run_at` on to the schedule's next time and
 writes an `automation_runs` row as `running`; the run starts after that
 transaction commits. So a scheduled time is run at most once, an automation the
@@ -437,7 +439,7 @@ tick never reached is still due at the next tick, and a run whose invocation
 died is marked failed by a later tick once it is 15 minutes old. A failure to
 record one run's outcome is reported and does not stop the automations after
 it. `POST /automations/run` runs one automation straight away, recorded as a
-`manual` run, without moving its schedule.
+`manual` run, without moving its schedule. An overlapping request returns HTTP 409.
 
 `GET /automation-runs?id=<run-id>` returns the selected run's outcome, written
 output, and tool log to its owner. Apply `0125_automation_run_details.sql`
@@ -1064,6 +1066,12 @@ this Worker by the deploy workflow; without it the interpretation endpoint
 returns a message directing the client to Advanced entry.
 
 ## Review-fix rollout
+
+Apply migration `0127_scheduled_send_retries.sql` before deploying the send
+Worker. The clock drains overdue batches at five-second intervals. Each
+mailbox gets one turn before a second message from the same mailbox.
+Minute quota deferrals become eligible at the next minute boundary. Other
+retries wait 15 minutes. The original scheduled time stays visible.
 
 Apply migration `0070_scheduled_send_requests.sql` before deploying
 `cookie-web-send`. The optional `requestId` on a scheduled send now returns the

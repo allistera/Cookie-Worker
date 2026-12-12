@@ -81,6 +81,38 @@ describe('runDueAutomations', () => {
     expect(report).not.toHaveBeenCalled();
   });
 
+  test('starts two independent jobs before either finishes and waits for both', async () => {
+    const sql = createMockSql([
+      ...START,
+      ...claim(AUTOMATION, 'run-1'),
+      ...claim({ ...AUTOMATION, id: 'second' }, 'run-2'),
+      [],
+      [],
+      [],
+    ]);
+    const model = createResponsesApi();
+    const env = runnerEnv(createTasksService(), model);
+    let release = () => {};
+    const gate = new Promise((resolve) => {
+      release = () => resolve(undefined);
+    });
+    const fetchImpl = vi.fn(async (url, init) => {
+      await gate;
+      return model.fetchImpl(url, init);
+    });
+    const tick = runDueAutomations(sql, { ...env, fetchImpl }, NOW, vi.fn(), 2);
+    try {
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+      expect(sql.begin).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+    }
+    expect(await tick).toBe(2);
+    expect(
+      sql.calls.filter((/** @type {any} */ call) => call.text.includes('details =')),
+    ).toHaveLength(2);
+  });
+
   test('does nothing more when no automation is due', async () => {
     const sql = createMockSql([...START, []]);
     const model = createResponsesApi();

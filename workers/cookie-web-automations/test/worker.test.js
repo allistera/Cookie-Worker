@@ -417,6 +417,7 @@ describe('scheduled', () => {
       .mockResolvedValueOnce([AUTOMATION])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ id: 'run-1' }])
+      .mockResolvedValueOnce([]) // spare execution slot checks for another due run
       .mockResolvedValueOnce([{ mirrored: 0, own: 1 }])
       .mockResolvedValueOnce([{ id: 'task-1', dueDate: '2026-11-20' }]);
 
