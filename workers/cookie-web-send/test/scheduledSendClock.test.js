@@ -154,6 +154,14 @@ describe('ScheduledSendClock', () => {
     }
   });
 
+  it('drains a due overflow batch after a short delay', async () => {
+    const state = fakeState();
+    const sql = fakeSql([[{ next: new Date(Date.now() - 1000) }]]);
+    await new ScheduledSendClock(state, ENV).rearmFromDatabase(sql);
+    expect(state.current()).toBe(Date.now() + 5000);
+    expect(sql.mock.calls[0][0].join('')).toContain('min(GREATEST(scheduled_for, retry_at))');
+  });
+
   it('leaves no alarm when nothing further is pending', async () => {
     const state = fakeState();
     const sql = fakeSql([[{ next: null }]]);
