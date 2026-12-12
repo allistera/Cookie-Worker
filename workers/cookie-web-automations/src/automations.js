@@ -318,19 +318,27 @@ export async function deleteAutomation(sql, userId, body) {
 export async function runAutomationNow(sql, userId, body, env, now, report) {
   const id = typeof body?.id === 'string' && UUID.test(body.id) ? body.id : null;
   if (!id) return refuse('A valid automation id is required');
-  const [automation] = await sql`
+  const { automation, run } = await sql.begin(async (tx) => {
+    const [automation] = await tx`
     SELECT a.id, a.name, a.user_id AS "userId", lower(u.email) AS email, a.handler,
            a.instruction, a.trigger, a.mcp_servers AS "mcpServers",
            COALESCE((to_jsonb(a)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
     FROM automations a JOIN users u ON u.id = a.user_id
-    WHERE a.id = ${id} AND a.user_id = ${userId}
+    WHERE a.id = ${id} AND a.user_id = ${userId} FOR UPDATE OF a
   `;
-  if (!automation) return refuse('Automation not found', 404);
-  const [run] = await sql`
+    if (!automation) return { automation, run: null };
+    const [run] = await tx`
     INSERT INTO automation_runs (automation_id, user_id, trigger)
-    VALUES (${id}, ${userId}, 'manual')
+    SELECT ${id}, ${userId}, 'manual'
+    WHERE NOT EXISTS (
+      SELECT 1 FROM automation_runs WHERE automation_id = ${id} AND status = 'running'
+    )
     RETURNING id, started_at AS "startedAt"
   `;
+    return { automation, run };
+  });
+  if (!automation) return refuse('Automation not found', 404);
+  if (!run) return refuse('This automation is already running', 409);
   const outcome = await executeRun(
     sql,
     env,

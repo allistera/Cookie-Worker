@@ -202,33 +202,11 @@ export function fetchMailboxCounts(sql, userId) {
           AND NOT m.is_archived AND NOT m.is_sent AND NOT m.is_deleted
           AND (m.scheduled_for IS NULL OR m.scheduled_for <= now())
       ) AS unread,
-      (
-        SELECT count(*)::int
-        FROM messages m JOIN message_ai ai ON ai.message_id = m.id
-        WHERE m.user_id = ${userId} AND m.screening_status = 'allowed'
-          AND ai.spam_verdict = 'spam'
-          AND NOT m.is_deleted AND NOT m.is_archived AND NOT m.is_sent
-      ) AS spam,
-      (
-        SELECT count(m.id)::int
-        FROM messages m LEFT JOIN message_ai ai ON ai.message_id = m.id
-        WHERE m.user_id = ${userId} AND m.screening_status = 'allowed'
-          AND NOT m.is_deleted AND NOT m.is_archived AND NOT m.is_sent
-          AND ai.status = 'completed'
-          AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
-          AND m.scheduled_for > now()
-      ) AS snoozed,
+      mailbox.spam, mailbox.snoozed, mailbox.processing,
       (
         SELECT count(*)::int FROM scheduled_sends s
         WHERE s.user_id = ${userId} AND s.status IN ('pending', 'failed', 'uncertain')
       ) AS scheduled,
-      (
-        SELECT count(*)::int
-        FROM messages m LEFT JOIN message_ai ai ON ai.message_id = m.id
-        WHERE m.user_id = ${userId} AND m.screening_status = 'allowed'
-          AND NOT m.is_deleted AND NOT m.is_archived AND NOT m.is_sent
-          AND ai.status IS DISTINCT FROM 'completed'
-      ) AS processing,
       (
         SELECT json_build_object(
           'starred', count(*) FILTER (WHERE m.is_starred AND m.screening_status = 'allowed')::int,
@@ -239,6 +217,18 @@ export function fetchMailboxCounts(sql, userId) {
         WHERE m.user_id = ${userId} AND NOT m.is_deleted
           AND (m.is_starred OR (NOT m.is_sent AND m.screening_status <> 'allowed'))
       ) AS presence
+    FROM (
+      SELECT count(*) FILTER (WHERE ai.spam_verdict = 'spam')::int AS spam,
+             count(*) FILTER (
+               WHERE ai.status = 'completed'
+                 AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
+                 AND m.scheduled_for > now()
+             )::int AS snoozed,
+             count(*) FILTER (WHERE ai.status IS DISTINCT FROM 'completed')::int AS processing
+      FROM messages m LEFT JOIN message_ai ai ON ai.message_id = m.id
+      WHERE m.user_id = ${userId} AND m.screening_status = 'allowed'
+        AND NOT m.is_deleted AND NOT m.is_archived AND NOT m.is_sent
+    ) AS mailbox
   `;
 }
 

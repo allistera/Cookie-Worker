@@ -364,20 +364,28 @@ async function claimDueScheduledSends(sql, limit) {
     // running cost is summed over the locked rows one level up. Rows locked
     // here but over budget are simply not updated and stay due.
     return await sql`
-      WITH locked AS (
-        SELECT id, scheduled_for, status = 'sending' AS reclaimed,
-               1 + (SELECT count(*) FROM scheduled_send_attachments ssa
-                    WHERE ssa.scheduled_send_id = scheduled_sends.id) AS cost
+      WITH ranked AS (
+        SELECT id AS send_id, row_number() OVER (
+          PARTITION BY user_id ORDER BY scheduled_for, id
+        ) AS turn
         FROM scheduled_sends
-        WHERE (status = 'pending' AND scheduled_for <= now())
+        WHERE (status = 'pending' AND GREATEST(scheduled_for, retry_at) <= now())
            OR (status = 'sending'
                AND claimed_at < now() - make_interval(mins => ${SCHEDULED_SEND_LEASE_MINUTES}))
-        ORDER BY scheduled_for
+      ), locked AS (
+        SELECT id, turn, scheduled_for, status = 'sending' AS reclaimed,
+               1 + (SELECT count(*) FROM scheduled_send_attachments ssa
+                    WHERE ssa.scheduled_send_id = scheduled_sends.id) AS cost
+        FROM scheduled_sends JOIN ranked ON send_id = id
+        WHERE (status = 'pending' AND GREATEST(scheduled_for, retry_at) <= now())
+           OR (status = 'sending'
+               AND claimed_at < now() - make_interval(mins => ${SCHEDULED_SEND_LEASE_MINUTES}))
+        ORDER BY turn, scheduled_for, id
         LIMIT ${limit}
-        FOR UPDATE SKIP LOCKED
+        FOR UPDATE OF scheduled_sends SKIP LOCKED
       ), costed AS (
         SELECT id, reclaimed, cost,
-               sum(cost) OVER (ORDER BY scheduled_for, id) AS running_cost
+               sum(cost) OVER (ORDER BY turn, scheduled_for, id) AS running_cost
         FROM locked
       )
       UPDATE scheduled_sends s
@@ -414,7 +422,7 @@ async function claimDueScheduledSends(sql, limit) {
           attempts = s.attempts + CASE WHEN s.status = 'sending' THEN 1 ELSE 0 END
       FROM (
         SELECT id, status = 'sending' AS reclaimed FROM scheduled_sends
-        WHERE (status = 'pending' AND scheduled_for <= now())
+        WHERE (status = 'pending' AND GREATEST(scheduled_for, retry_at) <= now())
            OR (status = 'sending'
                AND claimed_at < now() - make_interval(mins => ${SCHEDULED_SEND_LEASE_MINUTES}))
         ORDER BY scheduled_for
@@ -529,7 +537,8 @@ export async function deliverScheduledSend(sql, row, services) {
   if (!quota.quota_claimed) {
     // Rate-limited, not the message's fault — leave it pending for the next
     // flush instead of spending a retry attempt.
-    await sql`UPDATE scheduled_sends SET status = 'pending', claimed_at = NULL WHERE id = ${row.id}`;
+    await sql`UPDATE scheduled_sends SET status = 'pending', claimed_at = NULL,
+      retry_at = date_trunc('minute', now()) + interval '1 minute' WHERE id = ${row.id}`;
     return { status: 'retried', storedMessageUuid: null };
   }
 
@@ -566,7 +575,7 @@ export async function deliverScheduledSend(sql, row, services) {
       // the row goes back without spending an attempt or its quota slot.
       await refundOutboundEmailQuota(sql, row.user_id);
       await sql`UPDATE scheduled_sends SET status = 'pending', claimed_at = NULL,
-        last_error = ${err.message} WHERE id = ${row.id}`;
+        retry_at = now() + interval '15 minutes', last_error = ${err.message} WHERE id = ${row.id}`;
       return { status: 'retried', storedMessageUuid: null };
     }
     if (err instanceof DeliveryError) {
@@ -575,6 +584,7 @@ export async function deliverScheduledSend(sql, row, services) {
       if (rejected) await refundOutboundEmailQuota(sql, row.user_id);
       await sql`UPDATE scheduled_sends
         SET status = ${terminal ? 'uncertain' : rejected ? 'failed' : 'pending'},
+            retry_at = now() + interval '15 minutes',
             last_error = ${err.message}, claimed_at = NULL, attempts = attempts + 1
         WHERE id = ${row.id}`;
       return {
@@ -596,7 +606,7 @@ export async function deliverScheduledSend(sql, row, services) {
     }
     await sql`
       UPDATE scheduled_sends
-      SET status = 'pending', attempts = ${attempts}, last_error = ${errorMessage}, claimed_at = NULL
+      SET status = 'pending', retry_at = now() + interval '15 minutes', attempts = ${attempts}, last_error = ${errorMessage}, claimed_at = NULL
       WHERE id = ${row.id}
     `;
     return { status: 'retried', storedMessageUuid: null };
@@ -805,7 +815,7 @@ async function deliverClaimedRow(sql, row, services) {
     try {
       await sql`
         UPDATE scheduled_sends
-        SET status = 'pending', attempts = attempts + 1, last_error = ${errorMessage},
+        SET status = 'pending', retry_at = now() + interval '15 minutes', attempts = attempts + 1, last_error = ${errorMessage},
             claimed_at = NULL
         WHERE id = ${row.id} AND status = 'sending'
       `;

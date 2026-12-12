@@ -560,6 +560,20 @@ describe('deleteAutomation', () => {
 });
 
 describe('runAutomationNow', () => {
+  test('refuses a second run while one is active', async () => {
+    const sql = createMockSql([[{ id: ID }], []]);
+    const response = await runAutomationNow(
+      sql,
+      'user-1',
+      { id: ID },
+      /** @type {any} */ ({}),
+      NOW,
+      vi.fn(),
+    );
+    expect(response.status).toBe(409);
+    expect(sql.calls[0].text).toContain('FOR UPDATE OF a');
+    expect(sql.calls[1].text).toContain("status = 'running'");
+  });
   test('runs the automation’s AI Task, records it as a manual run and answers with the outcome', async () => {
     const sql = createMockSql([
       [

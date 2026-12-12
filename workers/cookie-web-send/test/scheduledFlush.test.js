@@ -326,6 +326,7 @@ describe('a reclaimed lease', () => {
     expect(result).toEqual({ status: 'retried', storedMessageUuid: null });
     expect(svc.send).not.toHaveBeenCalled();
     expect(sql.calls.at(-1).text).toContain("SET status = 'pending'");
+    expect(sql.calls.at(-1).text).toContain("date_trunc('minute', now()) + interval '1 minute'");
   });
 
   test('gives back the slot and the attempt when an attachment could not be read', async () => {
@@ -463,7 +464,12 @@ describe('the flush subrequest budget', () => {
     await handleFlush(sql, services());
     const claim = sql.calls[0];
     expect(claim.text).toContain('FROM scheduled_send_attachments ssa');
-    expect(claim.text).toContain('sum(cost) OVER (ORDER BY scheduled_for, id) AS running_cost');
+    expect(claim.text).toContain('PARTITION BY user_id ORDER BY scheduled_for, id');
+    expect(claim.text).toContain('GREATEST(scheduled_for, retry_at) <= now()');
+    expect(claim.text).toContain('FOR UPDATE OF scheduled_sends SKIP LOCKED');
+    expect(claim.text).toContain(
+      'sum(cost) OVER (ORDER BY turn, scheduled_for, id) AS running_cost',
+    );
     // The first row always fits; the rest only while the running total does.
     expect(claim.text).toMatch(/due\.running_cost = due\.cost OR due\.running_cost <= \?/);
     expect(claim.values).toContain(20);

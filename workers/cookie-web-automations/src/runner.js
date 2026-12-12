@@ -35,7 +35,7 @@ const MAX_OUTPUT_LENGTH = 8000;
  *   publicRequest?: import('./mcpClient.js').PublicRequest,
  * }} RunnerEnv
  * @typedef {{
- *   id: string, userId: string, email: string, handler: string, instruction: string,
+ *   id: string, userId: string, email: string, dueAt?: Date, handler: string, instruction: string,
  *   trigger: unknown, mcpServers?: unknown, useCookieMcp?: boolean,
  * }} RunnableAutomation
  * @typedef {(operation: string, error: unknown, extra?: Record<string, unknown>) => void} Report
@@ -57,6 +57,7 @@ const MAX_OUTPUT_LENGTH = 8000;
 export async function executeRun(sql, env, automation, runId, now, report) {
   /** @type {{status: 'succeeded' | 'failed', summary: string}} */
   let outcome;
+  const started = Date.now();
   let output = '';
   /** @type {import('./agent.js').ToolLog[]} */
   const logs = [];
@@ -137,6 +138,7 @@ export async function executeRun(sql, env, automation, runId, now, report) {
   console.log(
     JSON.stringify({
       event: 'automation_run',
+      durationMs: Date.now() - started,
       handler: automation.handler,
       status: outcome.status,
     }),
@@ -159,10 +161,13 @@ async function claimNext(sql, now, report) {
   const claim = await sql.begin(async (tx) => {
     const [row] = await tx`
       SELECT a.id, a.user_id AS "userId", lower(u.email) AS email, a.handler, a.instruction,
-             a.trigger, a.mcp_servers AS "mcpServers",
+             a.next_run_at AS "dueAt", a.trigger, a.mcp_servers AS "mcpServers",
              COALESCE((to_jsonb(a)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
       FROM automations a JOIN users u ON u.id = a.user_id
       WHERE a.enabled AND a.next_run_at <= ${now}
+      AND NOT EXISTS (
+          SELECT 1 FROM automation_runs r WHERE r.automation_id = a.id AND r.status = 'running'
+        )
       ORDER BY a.next_run_at
       LIMIT 1
       FOR UPDATE OF a SKIP LOCKED
@@ -196,7 +201,7 @@ async function claimNext(sql, now, report) {
 /**
  * The cron tick: settles runs that never finished, drops runs older than 30
  * days, sees that the system automations exist, then
- * claims and runs the automations that have come due, one at a time.
+ * claims due automations as execution slots become available.
  *
  * Each automation is claimed only when its turn comes, so whatever stops the
  * tick early (a failed claim, the invocation ending) leaves the rest due for
@@ -208,9 +213,10 @@ async function claimNext(sql, now, report) {
  * @param {RunnerEnv} env
  * @param {Date} now
  * @param {Report} report
+ * @param {1 | 2} [concurrency] Maximum simultaneous runs in this invocation.
  * @returns {Promise<number>} How many automations were claimed.
  */
-export async function runDueAutomations(sql, env, now, report) {
+export async function runDueAutomations(sql, env, now, report, concurrency = 1) {
   await sql`
     UPDATE automation_runs
     SET status = 'failed', summary = 'The run did not finish.', finished_at = now()
@@ -226,15 +232,35 @@ export async function runDueAutomations(sql, env, now, report) {
     report('system_automations', error);
   }
   let claimed = 0;
-  while (claimed < MAX_RUNS_PER_TICK) {
-    const next = await claimNext(sql, now, report);
-    if (!next) break;
-    claimed += 1;
-    try {
-      await executeRun(sql, env, next.automation, next.runId, now, report);
-    } catch (error) {
-      report('run_outcome', error, { handler: next.automation.handler });
+  /** @type {Set<Promise<void>>} */
+  const active = new Set();
+  try {
+    while (claimed < MAX_RUNS_PER_TICK) {
+      if (active.size >= concurrency) await Promise.race(active);
+      const next = await claimNext(sql, now, report);
+      if (!next) break;
+      claimed += 1;
+      const { automation, runId } = next;
+      if (automation.dueAt) {
+        console.log(
+          JSON.stringify({
+            event: 'automation_claim',
+            queueAgeMs: Math.max(0, Date.now() - new Date(automation.dueAt).getTime()),
+            concurrentRuns: active.size + 1,
+          }),
+        );
+      }
+      const work = executeRun(sql, env, automation, runId, now, report)
+        .then(() => undefined)
+        .catch((error) => report('run_outcome', error, { handler: automation.handler }))
+        .finally(() => {
+          active.delete(work);
+        });
+      active.add(work);
     }
+  } finally {
+    // The scheduled handler closes the SQL client as soon as this resolves.
+    await Promise.all(active);
   }
   return claimed;
 }

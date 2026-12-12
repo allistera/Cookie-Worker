@@ -206,6 +206,7 @@ const worker = {
         runnerEnv(env),
         new Date(controller.scheduledTime),
         (operation, error, extra) => captureHandledException(operation, error, env, extra),
+        2,
       )
         .catch((error) => captureHandledException('scheduled', error, env))
         .finally(() => sql.end({ timeout: 2 }).catch(() => undefined)),

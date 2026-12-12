@@ -2,7 +2,7 @@
 // fixed name, keeps a single alarm set to the earliest pending send. Queuing
 // a send arms it (worker.js, in waitUntil); when it fires it runs the same
 // claim-and-deliver core the flush route uses, then re-arms from the next
-// pending row still in the future. Retries, expired leases and the
+// eligible delivery. Expired leases and the
 // housekeeping sweeps stay with the scheduled-send-flusher cron, so a send
 // that keeps failing can never make this alarm spin, and a lost alarm costs
 // at most one cron interval.
@@ -97,11 +97,11 @@ export class ScheduledSendClock {
    */
   async rearmFromDatabase(sql) {
     const [row] = await sql`
-      SELECT min(scheduled_for) AS next
+      SELECT min(GREATEST(scheduled_for, retry_at)) AS next
       FROM scheduled_sends
-      WHERE status = 'pending' AND scheduled_for > now()
+      WHERE status = 'pending'
     `;
     const next = row?.next ? new Date(row.next).getTime() : NaN;
-    if (!Number.isNaN(next)) await this.armAt(next);
+    if (!Number.isNaN(next)) await this.armAt(next <= Date.now() ? Date.now() + 5000 : next);
   }
 }

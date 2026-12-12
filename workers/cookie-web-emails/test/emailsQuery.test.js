@@ -32,6 +32,7 @@ function mailboxCount(name) {
   const capture = captureQuery();
   fetchMailboxCounts(capture.sql, USER_ID);
   const query = capture.query();
+  if (name === 'mailbox') return query.slice(query.indexOf(') AS presence'));
   const end = query.indexOf(`) AS ${name}`);
   expect(end).toBeGreaterThan(0);
   return query.slice(query.lastIndexOf('(\n        SELECT', end), end);
@@ -231,23 +232,27 @@ describe('fetchMailboxCounts unread', () => {
 // folder that opens empty, or hide one that has mail in it.
 describe('fetchMailboxCounts spam', () => {
   test('counts exactly what the Spam folder lists', () => {
-    const query = mailboxCount('spam');
+    const query = mailboxCount('mailbox');
 
     expect(query).toContain("ai.spam_verdict = 'spam'");
     expect(query).toContain('NOT m.is_deleted AND NOT m.is_archived AND NOT m.is_sent');
-    expect(query).toContain('count(*)::int');
+    expect(query).toContain("count(*) FILTER (WHERE ai.spam_verdict = 'spam')::int AS spam");
+    expect(query.match(/JOIN message_ai/g)).toHaveLength(1);
+    expect(query).toContain(
+      "count(*) FILTER (WHERE ai.status IS DISTINCT FROM 'completed')::int AS processing",
+    );
   });
 });
 
 // Likewise for Snoozed: the count and folderPredicate('snoozed') must agree.
 describe('fetchMailboxCounts snoozed', () => {
   test('counts exactly what the Snoozed folder lists', () => {
-    const query = mailboxCount('snoozed');
+    const query = mailboxCount('mailbox');
 
     expect(query).toContain('m.scheduled_for > now()');
     expect(query).toContain("COALESCE(ai.spam_verdict, 'inbox') <> 'spam'");
     expect(query).toContain('NOT m.is_deleted AND NOT m.is_archived AND NOT m.is_sent');
-    expect(query).toContain('count(m.id)::int');
+    expect(query).toContain(')::int AS snoozed');
     expect(query).toContain("ai.status = 'completed'");
   });
 });
