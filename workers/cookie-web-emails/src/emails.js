@@ -27,7 +27,7 @@ const FOLDERS = new Set([
 /**
  * @param {import('postgres').Sql} sql
  * @param {string} folder
- * @param {string} [labelName]
+ * @param {string} labelName
  */
 function folderPredicate(sql, folder, labelName) {
   if (folder === 'processing')

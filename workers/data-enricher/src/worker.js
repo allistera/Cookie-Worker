@@ -194,7 +194,7 @@ async function runPhases(env, phases, options = {}) {
  *
  * @param {Env & {OPENAI_API_KEY?: string}} env
  */
-export async function runEnrichment(env) {
+async function runEnrichment(env) {
   return runPhases(env, [buildDailyTriage, buildNewsPhase]);
 }
 
@@ -215,7 +215,7 @@ export async function runDigestOnly(env) {
  * @param {Env & {OPENAI_API_KEY?: string}} env
  * @param {RunOptions} [options]
  */
-export async function runTodayRefresh(env, options = {}) {
+async function runTodayRefresh(env, options = {}) {
   return runPhases(env, [buildDailyTriage, buildNewsPhase], options);
 }
 

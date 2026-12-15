@@ -453,7 +453,7 @@ export async function sendNtfyTest(sql, userId, options = {}) {
  * @param {{baseUrl?: string, tokenKey?: string, fetchImpl?: typeof fetch, limit?: number}} [options]
  */
 export async function deliverPendingNtfy(sql, options = {}) {
-  const limit = Number.isInteger(options.limit) ? options.limit : 20;
+  const limit = options.limit !== undefined && Number.isInteger(options.limit) ? options.limit : 20;
   const rows = await sql`
     WITH pending AS (
       SELECT event.event_id, event.message_id, subscription.topic,
