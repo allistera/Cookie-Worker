@@ -348,6 +348,16 @@ describe('/google-calendar', () => {
       ctx,
     );
     expect(patch.status).toBe(400);
+    const color = await worker.fetch(
+      request('/google-calendar', {
+        method: 'PATCH',
+        body: JSON.stringify({ calendarId: 'work@example.com', color: 'red' }),
+      }),
+      googleEnv,
+      ctx,
+    );
+    expect(color.status).toBe(400);
+    expect((await color.json()).error).toContain('hex color');
   });
 
   test('the callback skips bearer auth and answers plainly for an unknown state', async () => {

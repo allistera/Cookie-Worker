@@ -32,6 +32,7 @@ import {
 export const GOOGLE_API_URL = 'https://www.googleapis.com/calendar/v3';
 const GOOGLE_ID_PREFIX = 'google:';
 const DEFAULT_CALENDAR_COLOR = '#4285f4';
+const COLOR_RE = /^#[0-9a-f]{6}$/i;
 const API_TIMEOUT_MS = 15_000;
 const PAGE_SIZE = 250;
 // Per calendar per window. A 210-day window with more than this many events
@@ -329,7 +330,7 @@ async function fetchCalendarList(client) {
       calendars.push({
         id: item.id,
         name: String(item.summaryOverride || item.summary || item.id).slice(0, 100),
-        color: /^#[0-9a-f]{6}$/i.test(String(item.backgroundColor ?? ''))
+        color: COLOR_RE.test(String(item.backgroundColor ?? ''))
           ? String(item.backgroundColor).toLowerCase()
           : DEFAULT_CALENDAR_COLOR,
         primary: item.primary === true,
@@ -530,7 +531,7 @@ export function googleCalendarEntries(connection) {
   return connection.selectedCalendars.map((calendar) => ({
     id: googleCalendarKey(calendar.id),
     name: calendar.name,
-    color: calendar.color,
+    color: calendar.customColor ?? calendar.color,
     source: 'google',
     googleCalendarId: calendar.id,
     readOnly: calendar.readOnly,
@@ -781,8 +782,16 @@ export async function deleteGoogleEvent(sql, userId, id, env, overrides = {}) {
  * @param {SelectedGoogleCalendar[]} available
  */
 function withSelection(connection, available) {
-  const selected = new Set(connection.selectedCalendars.map((calendar) => calendar.id));
-  return available.map((calendar) => ({ ...calendar, selected: selected.has(calendar.id) }));
+  const selected = new Map(connection.selectedCalendars.map((calendar) => [calendar.id, calendar]));
+  return available.map(({ customColor: _customColor, ...calendar }) => ({
+    ...calendar,
+    // `color` is what Cookie shows: the colour chosen here when there is one
+    // (updateGoogleCalendarColor), else Google's own, which `googleColor`
+    // always carries so Settings can offer to go back to it.
+    color: selected.get(calendar.id)?.customColor ?? calendar.color,
+    googleColor: calendar.color,
+    selected: selected.has(calendar.id),
+  }));
 }
 
 /**
@@ -1042,12 +1051,76 @@ export async function updateGoogleSelection(sql, userId, body, env, overrides = 
       { status: 400 },
     );
   }
-  const selected = ids.map(
-    (/** @type {string} */ id) => /** @type {SelectedGoogleCalendar} */ (byId.get(id)),
+  // A colour chosen in Cookie stays with its calendar for as long as it is
+  // selected; the rest of the snapshot is refreshed from Google.
+  const customColors = new Map(
+    connection.selectedCalendars.map((calendar) => [calendar.id, calendar.customColor]),
   );
+  const selected = ids.map((/** @type {string} */ id) => {
+    const calendar = /** @type {SelectedGoogleCalendar} */ (byId.get(id));
+    const customColor = customColors.get(id);
+    return customColor ? { ...calendar, customColor } : calendar;
+  });
   await saveSelectedCalendars(sql, userId, selected);
   connection.selectedCalendars = selected;
   return Response.json({ calendars: withSelection(connection, available) });
+}
+
+/**
+ * PATCH /google-calendar with `calendarId` and `color` — the colour one of the
+ * selected Google calendars has in Cookie. A hex colour overrides the one the
+ * calendar has in Google; null goes back to Google's. Kept in the selection
+ * snapshot only: nothing is written to Google, whose own colour stays as it
+ * is everywhere else.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {any} body
+ * @param {GoogleCalendarEnv} env
+ */
+export async function updateGoogleCalendarColor(sql, userId, body, env) {
+  const calendarId = body.calendarId;
+  const color = body.color;
+  if (
+    typeof calendarId !== 'string' ||
+    !calendarId ||
+    calendarId.length > MAX_CALENDAR_ID ||
+    (color !== null && (typeof color !== 'string' || !COLOR_RE.test(color)))
+  ) {
+    return Response.json(
+      { error: 'calendarId and a hex color (or null for the Google colour) are required' },
+      { status: 400 },
+    );
+  }
+  if (!isGoogleConfigured(env)) {
+    return Response.json({ error: 'Google Calendar is not configured' }, { status: 503 });
+  }
+  const connection = await loadConnectionIfAvailable(sql, userId);
+  if (!connection) {
+    return Response.json({ error: 'Google Calendar is not connected' }, { status: 404 });
+  }
+  const index = connection.selectedCalendars.findIndex((calendar) => calendar.id === calendarId);
+  if (index === -1) {
+    return Response.json(
+      { error: 'That Google calendar is not showing in Cookie' },
+      { status: 404 },
+    );
+  }
+
+  const calendar = { ...connection.selectedCalendars[index] };
+  const customColor = typeof color === 'string' ? color.toLowerCase() : null;
+  // Choosing Google's own colour is the same as having no override.
+  if (customColor && customColor !== calendar.color) calendar.customColor = customColor;
+  else delete calendar.customColor;
+  const selected = connection.selectedCalendars.with(index, calendar);
+  await saveSelectedCalendars(sql, userId, selected);
+  return Response.json({
+    calendar: {
+      id: calendar.id,
+      color: calendar.customColor ?? calendar.color,
+      googleColor: calendar.color,
+    },
+  });
 }
 
 /**

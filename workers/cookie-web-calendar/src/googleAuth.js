@@ -54,6 +54,7 @@ export async function authorizationDigest(value) {
  *   color: string,
  *   primary: boolean,
  *   readOnly: boolean,
+ *   customColor?: string,
  * }} SelectedGoogleCalendar
  */
 
