@@ -54,6 +54,7 @@ export async function authorizationDigest(value) {
  *   color: string,
  *   primary: boolean,
  *   readOnly: boolean,
+ *   customColor?: string,
  * }} SelectedGoogleCalendar
  */
 
@@ -354,6 +355,27 @@ export async function loadConnectionIfAvailable(sql, userId) {
     if (/** @type {{code?: string}} */ (error)?.code === '42P01') return null;
     throw error;
   }
+}
+
+/**
+ * Saves `next` only while the stored selection is still `previous`, so an edit
+ * made from a read cannot undo a change saved since (another tab's selection,
+ * a reconnect). Resolves to whether it was saved.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {SelectedGoogleCalendar[]} previous
+ * @param {SelectedGoogleCalendar[]} next
+ */
+export async function replaceSelectedCalendars(sql, userId, previous, next) {
+  const rows = await sql`
+    UPDATE google_calendar_connections
+    SET selected_calendars = ${sql.json(/** @type {any} */ (next))}, updated_at = now()
+    WHERE user_id = ${userId}
+      AND selected_calendars = ${sql.json(/** @type {any} */ (previous))}
+    RETURNING user_id
+  `;
+  return rows.length > 0;
 }
 
 /**

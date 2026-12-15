@@ -17,6 +17,7 @@ import {
   mapGoogleEvent,
   parseGoogleCalendarId,
   parseGoogleEventId,
+  updateGoogleCalendarColor,
   updateGoogleEvent,
   updateGoogleSelection,
   wallClock,
@@ -518,6 +519,16 @@ describe('googleCalendarEntries', () => {
       },
     ]);
   });
+
+  it('shows the colour chosen in Cookie over the one from Google', async () => {
+    const connection = /** @type {any} */ (
+      await connectionRow({ selectedCalendars: [{ ...WORK, customColor: '#d15c4e' }, PRIMARY] })
+    );
+    expect(googleCalendarEntries(connection).map((calendar) => calendar.color)).toEqual([
+      '#d15c4e',
+      '#9fe1e7',
+    ]);
+  });
 });
 
 const FIELDS = {
@@ -870,7 +881,9 @@ describe('getGoogleStatus', () => {
         }),
     });
     const response = await getGoogleStatus(
-      createMockSql([[await connectionRow({ selectedCalendars: [WORK] })]]),
+      createMockSql([
+        [await connectionRow({ selectedCalendars: [{ ...WORK, customColor: '#d15c4e' }] })],
+      ]),
       USER_ID,
       env,
       { fetchImpl },
@@ -887,6 +900,7 @@ describe('getGoogleStatus', () => {
         id: PRIMARY.id,
         name: 'person@example.com',
         color: '#4285f4',
+        googleColor: '#4285f4',
         primary: true,
         readOnly: false,
         selected: false,
@@ -894,7 +908,8 @@ describe('getGoogleStatus', () => {
       {
         id: WORK.id,
         name: 'Work',
-        color: '#4285f4',
+        color: '#d15c4e',
+        googleColor: '#4285f4',
         primary: false,
         readOnly: false,
         selected: true,
@@ -903,6 +918,7 @@ describe('getGoogleStatus', () => {
         id: SHARED.id,
         name: 'The Team',
         color: '#f6bf26',
+        googleColor: '#f6bf26',
         primary: false,
         readOnly: true,
         selected: false,
@@ -1182,6 +1198,37 @@ describe('updateGoogleSelection', () => {
     ).toEqual([SHARED.id, PRIMARY.id]);
   });
 
+  it('keeps a colour chosen in Cookie while its calendar stays selected', async () => {
+    const sql = createMockSql([
+      [await connectionRow({ selectedCalendars: [{ ...WORK, customColor: '#d15c4e' }, PRIMARY] })],
+      [],
+    ]);
+    const response = await updateGoogleSelection(
+      sql,
+      USER_ID,
+      { calendarIds: [WORK.id, SHARED.id] },
+      env,
+      { fetchImpl: list() },
+    );
+    expect(response.status).toBe(200);
+    expect(sql.calls[1].values[0]).toEqual([{ ...WORK, customColor: '#d15c4e' }, SHARED]);
+    const body = await response.json();
+    expect(
+      body.calendars.map((/** @type {any} */ calendar) => [
+        calendar.id,
+        calendar.color,
+        calendar.googleColor,
+      ]),
+    ).toEqual([
+      [PRIMARY.id, '#9fe1e7', '#9fe1e7'],
+      [WORK.id, '#d15c4e', '#4285f4'],
+      [SHARED.id, '#f6bf26', '#f6bf26'],
+    ]);
+    expect(body.calendars.some((/** @type {any} */ calendar) => 'customColor' in calendar)).toBe(
+      false,
+    );
+  });
+
   it('validates the ids and refuses ones Google does not list', async () => {
     expect((await updateGoogleSelection(createMockSql(), USER_ID, {}, env)).status).toBe(400);
     expect(
@@ -1221,5 +1268,83 @@ describe('disconnectGoogle', () => {
 describe('GOOGLE_API_URL', () => {
   it('points at the v3 REST API', () => {
     expect(GOOGLE_API_URL).toBe('https://www.googleapis.com/calendar/v3');
+  });
+});
+
+describe('updateGoogleCalendarColor', () => {
+  it('saves a colour for a selected calendar without calling Google', async () => {
+    const sql = createMockSql([[await connectionRow()], [{ userId: USER_ID }]]);
+    const response = await updateGoogleCalendarColor(
+      sql,
+      USER_ID,
+      { calendarId: WORK.id, color: '#D15C4E' },
+      env,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      calendar: { id: WORK.id, color: '#d15c4e', googleColor: '#4285f4' },
+    });
+    expect(sql.calls[1].text).toContain('SET selected_calendars =');
+    expect(sql.calls[1].values[0]).toEqual([PRIMARY, { ...WORK, customColor: '#d15c4e' }]);
+    // Saved only over the selection it was read from.
+    expect(sql.calls[1].text).toContain('AND selected_calendars =');
+    expect(sql.calls[1].values[2]).toEqual([PRIMARY, WORK]);
+  });
+
+  it('refuses to save over a selection that changed since it was read', async () => {
+    const sql = createMockSql([[await connectionRow()], []]);
+    const response = await updateGoogleCalendarColor(
+      sql,
+      USER_ID,
+      { calendarId: WORK.id, color: '#d15c4e' },
+      env,
+    );
+    expect(response.status).toBe(409);
+  });
+
+  it('goes back to the Google colour on null, or when that colour is chosen', async () => {
+    for (const color of [null, WORK.color]) {
+      const sql = createMockSql([
+        [
+          await connectionRow({
+            selectedCalendars: [PRIMARY, { ...WORK, customColor: '#d15c4e' }],
+          }),
+        ],
+        [{ userId: USER_ID }],
+      ]);
+      const response = await updateGoogleCalendarColor(
+        sql,
+        USER_ID,
+        { calendarId: WORK.id, color },
+        env,
+      );
+      expect(await response.json()).toEqual({
+        calendar: { id: WORK.id, color: '#4285f4', googleColor: '#4285f4' },
+      });
+      expect(sql.calls[1].values[0]).toEqual([PRIMARY, WORK]);
+    }
+  });
+
+  it('validates the body and refuses a calendar that is not showing', async () => {
+    for (const body of [
+      {},
+      { calendarId: WORK.id },
+      { calendarId: WORK.id, color: 'red' },
+      { calendarId: WORK.id, color: '#fff' },
+      { calendarId: '', color: '#ffffff' },
+      { calendarId: 7, color: '#ffffff' },
+    ]) {
+      expect((await updateGoogleCalendarColor(createMockSql(), USER_ID, body, env)).status).toBe(
+        400,
+      );
+    }
+    const body = { calendarId: SHARED.id, color: '#ffffff' };
+    expect((await updateGoogleCalendarColor(createMockSql(), USER_ID, body, {})).status).toBe(503);
+    expect((await updateGoogleCalendarColor(createMockSql([[]]), USER_ID, body, env)).status).toBe(
+      404,
+    );
+    const sql = createMockSql([[await connectionRow()]]);
+    expect((await updateGoogleCalendarColor(sql, USER_ID, body, env)).status).toBe(404);
+    expect(sql.calls).toHaveLength(1);
   });
 });

@@ -32,6 +32,7 @@ import {
   finishGoogleAuthorization,
   getGoogleStatus,
   handleGoogleCallback,
+  updateGoogleCalendarColor,
   updateGoogleSelection,
 } from './googleCalendar.js';
 
@@ -113,7 +114,13 @@ async function route(url, request, sql, userId, env, ctx) {
     if (request.method === 'POST') {
       return Response.json({ error: 'Unsupported action' }, { status: 400 });
     }
-    if (request.method === 'PATCH') return updateGoogleSelection(sql, userId, body, env);
+    if (request.method === 'PATCH') {
+      // One calendar's colour in Cookie, or which calendars show.
+      const setsColor = body !== null && typeof body === 'object' && 'calendarId' in body;
+      return setsColor
+        ? updateGoogleCalendarColor(sql, userId, body, env)
+        : updateGoogleSelection(sql, userId, body, env);
+    }
     return disconnectGoogle(sql, userId, env);
   }
 
