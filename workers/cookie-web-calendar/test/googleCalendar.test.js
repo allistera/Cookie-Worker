@@ -1273,7 +1273,7 @@ describe('GOOGLE_API_URL', () => {
 
 describe('updateGoogleCalendarColor', () => {
   it('saves a colour for a selected calendar without calling Google', async () => {
-    const sql = createMockSql([[await connectionRow()], []]);
+    const sql = createMockSql([[await connectionRow()], [{ userId: USER_ID }]]);
     const response = await updateGoogleCalendarColor(
       sql,
       USER_ID,
@@ -1286,6 +1286,20 @@ describe('updateGoogleCalendarColor', () => {
     });
     expect(sql.calls[1].text).toContain('SET selected_calendars =');
     expect(sql.calls[1].values[0]).toEqual([PRIMARY, { ...WORK, customColor: '#d15c4e' }]);
+    // Saved only over the selection it was read from.
+    expect(sql.calls[1].text).toContain('AND selected_calendars =');
+    expect(sql.calls[1].values[2]).toEqual([PRIMARY, WORK]);
+  });
+
+  it('refuses to save over a selection that changed since it was read', async () => {
+    const sql = createMockSql([[await connectionRow()], []]);
+    const response = await updateGoogleCalendarColor(
+      sql,
+      USER_ID,
+      { calendarId: WORK.id, color: '#d15c4e' },
+      env,
+    );
+    expect(response.status).toBe(409);
   });
 
   it('goes back to the Google colour on null, or when that colour is chosen', async () => {
@@ -1296,7 +1310,7 @@ describe('updateGoogleCalendarColor', () => {
             selectedCalendars: [PRIMARY, { ...WORK, customColor: '#d15c4e' }],
           }),
         ],
-        [],
+        [{ userId: USER_ID }],
       ]);
       const response = await updateGoogleCalendarColor(
         sql,

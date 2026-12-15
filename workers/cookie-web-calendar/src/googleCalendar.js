@@ -25,6 +25,7 @@ import {
   getAccessToken,
   isGoogleConfigured,
   loadConnectionIfAvailable,
+  replaceSelectedCalendars,
   saveSelectedCalendars,
   stageAuthorizationCode,
 } from './googleAuth.js';
@@ -1113,7 +1114,12 @@ export async function updateGoogleCalendarColor(sql, userId, body, env) {
   if (customColor && customColor !== calendar.color) calendar.customColor = customColor;
   else delete calendar.customColor;
   const selected = connection.selectedCalendars.with(index, calendar);
-  await saveSelectedCalendars(sql, userId, selected);
+  if (!(await replaceSelectedCalendars(sql, userId, connection.selectedCalendars, selected))) {
+    return Response.json(
+      { error: 'The Google calendars changed meanwhile. Reload and try again.' },
+      { status: 409 },
+    );
+  }
   return Response.json({
     calendar: {
       id: calendar.id,
