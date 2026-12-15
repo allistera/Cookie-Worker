@@ -462,23 +462,31 @@ export async function syncCalendar(sql, userId, body, env, sync = syncCalendarSu
   );
 }
 
+// Renames a calendar, recolours it, or both: `name` and `color` are each
+// optional but at least one is required, and a field left out keeps its value.
 /**
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {any} body
  */
-export async function renameCalendar(sql, userId, body) {
-  const id = validId(body.id) ? String(body.id) : null;
-  const name = id ? validName(body.name) : null;
-  if (!id || !name) {
-    return Response.json({ error: 'id and a valid name (max 50) are required' }, { status: 400 });
+export async function updateCalendar(sql, userId, body) {
+  const id = validId(body?.id) ? String(body.id) : null;
+  const hasName = id !== null && body.name !== undefined;
+  const hasColor = id !== null && body.color !== undefined;
+  const name = hasName ? validName(body.name) : null;
+  const color = hasColor && COLOR_RE.test(String(body.color)) ? String(body.color) : null;
+  if (!id || (!hasName && !hasColor) || (hasName && !name) || (hasColor && !color)) {
+    return Response.json(
+      { error: 'id and a valid name (max 50) or hex color are required' },
+      { status: 400 },
+    );
   }
 
   let calendar;
   try {
     [calendar] = await sql`
       UPDATE calendars c
-      SET name = ${name}
+      SET name = COALESCE(${name}, c.name), color = COALESCE(${color}, c.color)
       WHERE c.id = ${id} AND c.user_id = ${userId}
       RETURNING c.id, c.name, c.color
     `;

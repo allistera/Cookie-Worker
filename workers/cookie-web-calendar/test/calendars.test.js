@@ -9,7 +9,7 @@ import {
   fetchCalendars,
   listCalendars,
   refreshSubscriptions,
-  renameCalendar,
+  updateCalendar,
   setDefaultCalendar,
   syncCalendar,
 } from '../src/calendars.js';
@@ -345,7 +345,7 @@ describe('POST calendar management', () => {
 describe('PATCH calendar management', () => {
   it('renames a calendar', async () => {
     sqlQueue = [[{ id: CALENDAR_ID, name: 'Travel', color: '#3b82f6' }]];
-    const response = await renameCalendar(makeSql(), USER_ID, { id: CALENDAR_ID, name: 'Travel' });
+    const response = await updateCalendar(makeSql(), USER_ID, { id: CALENDAR_ID, name: 'Travel' });
 
     expect(response.status).toBe(200);
     expect((await response.json()).calendar.name).toBe('Travel');
@@ -353,24 +353,50 @@ describe('PATCH calendar management', () => {
 
   it('404s when the calendar is not the caller’s', async () => {
     sqlQueue = [[]];
-    const response = await renameCalendar(makeSql(), USER_ID, { id: CALENDAR_ID, name: 'Travel' });
+    const response = await updateCalendar(makeSql(), USER_ID, { id: CALENDAR_ID, name: 'Travel' });
 
     expect(response.status).toBe(404);
   });
 
   it('409s on a duplicate-name unique violation', async () => {
     sqlQueue = [Promise.reject(Object.assign(new Error('duplicate'), { code: '23505' }))];
-    const response = await renameCalendar(makeSql(), USER_ID, { id: CALENDAR_ID, name: 'Work' });
+    const response = await updateCalendar(makeSql(), USER_ID, { id: CALENDAR_ID, name: 'Work' });
 
     expect(response.status).toBe(409);
   });
 
   it('rejects a malformed id or empty name with 400', async () => {
-    const first = await renameCalendar(makeSql(), USER_ID, { id: 'not-a-uuid', name: 'Travel' });
+    const first = await updateCalendar(makeSql(), USER_ID, { id: 'not-a-uuid', name: 'Travel' });
     expect(first.status).toBe(400);
 
-    const second = await renameCalendar(makeSql(), USER_ID, { id: CALENDAR_ID, name: '' });
+    const second = await updateCalendar(makeSql(), USER_ID, { id: CALENDAR_ID, name: '' });
     expect(second.status).toBe(400);
+  });
+
+  it('recolours a calendar without a name', async () => {
+    sqlQueue = [[{ id: CALENDAR_ID, name: 'Work', color: '#e5484d' }]];
+    const response = await updateCalendar(makeSql(), USER_ID, {
+      id: CALENDAR_ID,
+      color: '#e5484d',
+    });
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).calendar.color).toBe('#e5484d');
+  });
+
+  it('rejects an invalid color, or neither a name nor a color, with 400', async () => {
+    const first = await updateCalendar(makeSql(), USER_ID, { id: CALENDAR_ID, color: 'red' });
+    expect(first.status).toBe(400);
+
+    const second = await updateCalendar(makeSql(), USER_ID, {
+      id: CALENDAR_ID,
+      name: 'Travel',
+      color: '#12',
+    });
+    expect(second.status).toBe(400);
+
+    const third = await updateCalendar(makeSql(), USER_ID, { id: CALENDAR_ID });
+    expect(third.status).toBe(400);
   });
 });
 
