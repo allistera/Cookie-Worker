@@ -8,7 +8,7 @@ const databaseUrl = import.meta.env.SCREENING_RETENTION_TEST_DATABASE_URL;
 
 test.skipIf(!databaseUrl)('notification credentials follow the saved server URL', async () => {
   stubPublicDns();
-  const database = postgres(/** @type {string} */ (databaseUrl), { max: 1 });
+  const database = postgres(/** @type {string} */ (databaseUrl), { infer: true, max: 1 });
   const options = {
     tokenKey: btoa(String.fromCharCode(...new Uint8Array(32))),
     fetchImpl: vi.fn(async (_url, _init) => new Response(null, { status: 200 })),

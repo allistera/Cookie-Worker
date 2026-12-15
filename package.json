@@ -19,46 +19,46 @@
     "deploy": "node scripts/workers.mjs deploy"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "^2.4.0",
-    "@sentry/cloudflare": "^11.12.0",
-    "@sentry/core": "^11.16.0",
+    "@modelcontextprotocol/server": "^2.5.0",
+    "@sentry/cloudflare": "^11.27.0",
+    "@sentry/core": "^11.27.0",
     "@vercel/blob": "^2.9.0",
     "hast-util-from-html": "^2.1.0",
-    "hast-util-to-mdast": "^10.1.3",
-    "jose": "^6.2.17",
+    "hast-util-to-mdast": "^10.1.4",
+    "jose": "^6.3.1",
     "mdast-util-gfm": "^3.1.0",
-    "mdast-util-to-markdown": "^2.2.3",
-    "meilisearch": "^0.63.0",
-    "node-ical": "^0.27.6",
+    "mdast-util-to-markdown": "^2.2.6",
+    "meilisearch": "^0.64.0",
+    "node-ical": "^0.27.7",
     "postal-mime": "^4.2.1",
-    "postgres": "^3.4.9",
-    "resend": "^6.38.1",
+    "postgres": "^4.3.0",
+    "resend": "^6.45.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261115.1",
+    "@cloudflare/workers-types": "^5.20261214.1",
     "@eslint/js": "^10.0.1",
-    "@types/node": "^26.6.6",
-    "@vitest/coverage-v8": "5.1.1",
-    "eslint": "^10.15.0",
-    "globals": "^17.14.0",
+    "@types/node": "^26.6.12",
+    "@vitest/coverage-v8": "5.1.2",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
     "jsonc-parser": "^3.3.1",
-    "knip": "^6.48.0",
-    "prettier": "3.10.1",
+    "knip": "^6.56.0",
+    "prettier": "3.10.3",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.0",
-    "wrangler": "^4.162.0"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
   },
   "overrides": {
     "@vercel/blob": {
-      "undici": "6.29.1"
+      "undici": "6.29.2"
     },
     "@vercel/cli-config": {
       "zod": "4.6.7"
     },
     "miniflare": {
-      "undici": "7.30.2"
+      "undici": "7.30.5"
     },
-    "minimatch": "11.0.12"
+    "minimatch": "11.0.13"
   }
 }

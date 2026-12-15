@@ -71,6 +71,7 @@ async function main() {
   // scripts/backfill-embeddings.js, which connects to the same database the
   // same way (direct connection, not through Hyperdrive like the Workers do).
   const sql = postgres(DATABASE_URL, {
+    infer: true,
     ssl: 'require',
     max: 5,
     idle_timeout: 20,

@@ -31,6 +31,7 @@ const ALLOWED = '44444444-4444-4444-8444-444444444444';
 function connect(applicationName) {
   if (!databaseUrl) throw new Error('Disposable retention database is not configured');
   return postgres(databaseUrl, {
+    infer: true,
     max: 1,
     connection: {
       application_name: applicationName,

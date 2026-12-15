@@ -19,7 +19,7 @@ describe.skipIf(!databaseUrl)('progress queries on PostgreSQL', () => {
   it.each(['UTC', 'Europe/London', 'America/New_York', 'Pacific/Kiritimati'])(
     'counts local days and weeks in %s, excluding other owners and future events',
     async (timeZone) => {
-      const sql = postgres(/** @type {string} */ (databaseUrl), { max: 1 });
+      const sql = postgres(/** @type {string} */ (databaseUrl), { infer: true, max: 1 });
       try {
         await sql.begin(async (tx) => {
           // Connection-local tables shadow public tables and vanish on commit.
