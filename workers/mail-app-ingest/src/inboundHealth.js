@@ -50,7 +50,7 @@ export function positiveSetting(value, fallback) {
  * the senders' clocks say. An owner with no inbound mail at all counts as stale.
  *
  * @param {import('postgres').Sql} sql
- * @param {{ownerEmail: string | undefined, staleHours: number, now: Date}} options
+ * @param {{ownerEmail: string, staleHours: number, now: Date}} options
  */
 export async function checkStaleInbound(sql, { ownerEmail, staleHours, now }) {
   const [row] = await sql`
@@ -172,7 +172,7 @@ export async function withSql(createSql, connection, run) {
  * It never throws. The scheduled handler awaits it after the ingest sweeps, and a
  * failing check must neither stop those sweeps nor change the cron's outcome.
  *
- * @param {Env & {OWNER_EMAIL?: string, INBOUND_STALE_HOURS?: string, PENDING_ENRICHMENT_MAX_MINUTES?: string, EMAIL_ROUTING_ZONE_ID?: string, CLOUDFLARE_EMAIL_ROUTING_TOKEN?: string}} env
+ * @param {Env & {INBOUND_STALE_HOURS?: string, PENDING_ENRICHMENT_MAX_MINUTES?: string, EMAIL_ROUTING_ZONE_ID?: string, CLOUDFLARE_EMAIL_ROUTING_TOKEN?: string}} env
  * @param {{
  *   createSql: (url: string) => any,
  *   fetchImpl?: typeof fetch,

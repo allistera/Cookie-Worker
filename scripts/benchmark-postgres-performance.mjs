@@ -18,6 +18,7 @@ const { fetchEmails: before } = await import(pathToFileURL(baselineFile).href);
 import { fetchEmails as after } from '../workers/cookie-web-emails/src/emails.js';
 import assert from 'node:assert/strict';
 const sql = postgres({
+  infer: true,
   host: '/var/run/postgresql',
   database: 'cookie_performance',
   max: 1,

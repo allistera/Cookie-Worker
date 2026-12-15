@@ -241,4 +241,20 @@ describe('document image collection', () => {
     expect(sql.calls[1].values.slice(0, 2)).toEqual([PATH, USER]);
     expect(sql.calls[2].values).toEqual(['next-page']);
   });
+
+  it('resets the inventory cursor after the last page', async () => {
+    const sql = createMockSql([[{ cursor: 'last-page' }], []]);
+    const listBlobs = vi.fn().mockResolvedValue({ blobs: [], hasMore: false });
+    await inventoryDocumentImages(sql, 'test', listBlobs);
+    expect(sql.calls[1].values).toEqual([null]);
+  });
+
+  it('preserves the inventory position when a non-final page lacks a cursor', async () => {
+    const sql = createMockSql([[{ cursor: 'previous-page' }]]);
+    const listBlobs = vi.fn().mockResolvedValue({ blobs: [], hasMore: true });
+    await expect(inventoryDocumentImages(sql, 'test', listBlobs)).rejects.toThrow(
+      'Blob listing omitted the next page cursor',
+    );
+    expect(sql.calls).toHaveLength(1);
+  });
 });

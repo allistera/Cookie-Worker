@@ -13,6 +13,7 @@ import {
 import { reorderTaskItems } from '../workers/cookie-web-tasks/src/taskItems.js';
 import { getTaskPage, getTaskDetail } from '../workers/cookie-web-tasks/src/taskPages.js';
 const sql = postgres({
+  infer: true,
   host: '/var/run/postgresql',
   database: 'cookie_performance',
   max: 1,

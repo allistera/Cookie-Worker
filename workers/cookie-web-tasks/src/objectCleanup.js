@@ -41,6 +41,8 @@ export async function inventoryDocumentImages(sql, token, listBlobs = list) {
     limit: 100,
     cursor: state?.cursor ?? undefined,
   });
+  const nextCursor = page.hasMore ? page.cursor : null;
+  if (nextCursor === undefined) throw new Error('Blob listing omitted the next page cursor');
   for (const blob of page.blobs) {
     const match = IMAGE_PATH.exec(blob.pathname);
     if (!match) continue;
@@ -52,7 +54,7 @@ export async function inventoryDocumentImages(sql, token, listBlobs = list) {
   }
   await sql`
     INSERT INTO object_cleanup_cursors (name, cursor)
-    VALUES ('document-images', ${page.hasMore ? page.cursor : null})
+    VALUES ('document-images', ${nextCursor})
     ON CONFLICT (name) DO UPDATE SET cursor = EXCLUDED.cursor
   `;
 }

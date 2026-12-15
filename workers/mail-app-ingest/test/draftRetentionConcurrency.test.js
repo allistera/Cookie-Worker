@@ -34,6 +34,7 @@ const UNSTARRED = '55555555-5555-4555-8555-555555555555';
 function connect(applicationName) {
   if (!databaseUrl) throw new Error('Disposable retention database is not configured');
   return postgres(databaseUrl, {
+    infer: true,
     max: 1,
     connection: {
       application_name: applicationName,
