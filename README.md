@@ -93,6 +93,27 @@ To run the PostgreSQL tests, set `COMMITMENTS_TEST_DATABASE_URL` to an empty,
 disposable localhost database named `cookie_commitments_test` and run
 `npm test -- commitment`. The tests use simulated model responses.
 
+## Private notes
+
+Apply `migrations/0129_private_notes.sql` before deploying `cookie-web-messages`,
+then release Cookie-Web. The messages Worker serves the signed-in owner's notes
+on their own mail at `/messages/notes`:
+
+- `GET ?messageId=<UUID>` lists every note in that message's conversation, oldest
+  first (up to 500). `messageId` is `null` on a note about the whole conversation.
+- `POST` accepts `{ "messageId": "<UUID>", "scope": "message", "body": "..." }`;
+  the other scope is `conversation`. It returns `201` with the `note`.
+- `PATCH` accepts `{ "id": "<note UUID>", "body": "..." }`.
+- `DELETE ?id=<note UUID>` returns `204`, also when the note is already gone.
+
+A note is plain text of 1 to 10,000 characters. Notes have their own table, which
+sending, quoting, search, AI features and `cookie-mcp` do not read. Permanently
+deleting a message or conversation deletes its notes.
+
+To run the PostgreSQL tests, set `PRIVATE_NOTES_TEST_DATABASE_URL` to an empty,
+disposable localhost database named `cookie_private_notes_test` and run
+`npm test -- private-notes`.
+
 ## HTTP health checks
 
 The twelve `cookie-web-*` API Workers and `cookie-mcp` expose public
