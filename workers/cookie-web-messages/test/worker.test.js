@@ -122,6 +122,46 @@ describe('commitments', () => {
   });
 });
 
+describe('private notes', () => {
+  const path = '/messages/notes';
+  const send = (/** @type {string} */ method, /** @type {unknown} */ body) =>
+    worker.fetch(
+      request(path, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+      env,
+      ctx,
+    );
+  test('lists for the authenticated owner and never caches', async () => {
+    mockQuery.mockResolvedValueOnce([{ thread_id: 'thread-1' }]);
+    const response = await worker.fetch(request(`${path}?messageId=${MESSAGE_ID}`), env, ctx);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toContain('no-store');
+    expect(await response.json()).toEqual({ notes: [] });
+    expect(mockQuery.mock.calls.flat()).toContain('user-1');
+  });
+  test('rejects invalid input before touching the database', async () => {
+    const note = { messageId: MESSAGE_ID, scope: 'message', body: 'Note' };
+    for (const body of [
+      null,
+      { ...note, messageId: '1' },
+      { ...note, scope: 'everyone' },
+      { ...note, body: '  ' },
+      { ...note, body: 7 },
+      { ...note, body: 'a'.repeat(10_001) },
+    ])
+      expect((await send('POST', body)).status).toBe(400);
+    expect((await send('PATCH', { id: '1', body: 'Note' })).status).toBe(400);
+    expect((await send('PATCH', { id: MESSAGE_ID, body: '' })).status).toBe(400);
+    expect((await worker.fetch(request(path), env, ctx)).status).toBe(400);
+    expect((await worker.fetch(request(path, { method: 'DELETE' }), env, ctx)).status).toBe(400);
+    expect((await send('PUT', note)).status).toBe(405);
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+});
+
 describe('routing', () => {
   test('GET /messages?id= dispatches to getMessage', async () => {
     const response = await worker.fetch(request(`/messages?id=${MESSAGE_ID}`), env, ctx);

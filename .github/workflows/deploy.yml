@@ -87,6 +87,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      private-notes-postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: private-notes-test-only
+          POSTGRES_DB: cookie_private_notes_test
+        ports:
+          - 127.0.0.1:5437:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cookie_private_notes_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       SCREENING_RETENTION_TEST_DATABASE_URL: postgres://postgres:retention-test-only@127.0.0.1:5432/cookie_screening_retention_test
       # One disposable server per migration suite: each creates the Supabase
@@ -95,6 +108,7 @@ jobs:
       TASK_ACTIVITY_TEST_DATABASE_URL: postgres://postgres:activity-test-only@127.0.0.1:5434/cookie_task_activity_test
       OBJECT_CLEANUP_TEST_DATABASE_URL: postgres://postgres:cleanup-test-only@127.0.0.1:5435/cookie_object_cleanup_test
       COMMITMENTS_TEST_DATABASE_URL: postgres://postgres:commitments-test-only@127.0.0.1:5436/cookie_commitments_test
+      PRIVATE_NOTES_TEST_DATABASE_URL: postgres://postgres:private-notes-test-only@127.0.0.1:5437/cookie_private_notes_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

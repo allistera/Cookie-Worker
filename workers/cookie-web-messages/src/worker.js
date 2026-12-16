@@ -12,6 +12,7 @@ import { invitationSender } from '../../../shared/calendarInvitation.js';
 import { getContacts } from './contacts.js';
 import { getContactInsights, patchContactInsights } from './contactInsights.js';
 import { handleCommitments } from './commitments.js';
+import { handlePrivateNotes } from './privateNotes.js';
 import { getSubscriptions } from './subscriptions.js';
 import { getAttachmentLibrary } from './attachmentLibrary.js';
 import {
@@ -90,6 +91,7 @@ function reindexMessages(env, ctx, messageIds) {
  * /messages/subscriptions, the senders the mailbox is subscribed to, was
  * added here later (subscriptions.js), and so was GET /messages/attachments,
  * every file the mailbox received or sent (attachmentLibrary.js).
+ * /messages/notes holds the owner's private notes (privateNotes.js).
  *
  * @param {URL} url
  * @param {Request} request
@@ -115,6 +117,7 @@ async function route(url, request, sql, userId, env, ctx) {
       'calendar-invite',
       'subscriptions',
       'commitments',
+      'notes',
     ].includes(sub)
   ) {
     return Response.json({ error: 'Not Found' }, { status: 404 });
@@ -122,6 +125,10 @@ async function route(url, request, sql, userId, env, ctx) {
 
   if (sub === 'commitments') {
     return handleCommitments(request, sql, userId, env.OPENAI_API_KEY);
+  }
+
+  if (sub === 'notes') {
+    return handlePrivateNotes(request, sql, userId);
   }
 
   if (sub === 'contacts') {
