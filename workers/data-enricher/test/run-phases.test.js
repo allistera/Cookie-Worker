@@ -9,6 +9,9 @@ vi.mock('postgres', () => ({
     return sql;
   },
 }));
+vi.mock('../../../shared/commitments.js', () => ({
+  scanCommitments: vi.fn(async () => ({ checked: 0, more: false })),
+}));
 vi.mock('../src/digest.js', () => ({
   fetchDigestMessages: vi.fn(async () => [{ id: 'msg-1' }]),
   buildDigest: vi.fn(async () => ({
@@ -46,6 +49,7 @@ vi.mock('../src/store.js', () => ({
 }));
 
 import worker, { runDigestOnly } from '../src/worker.js';
+import { scanCommitments } from '../../../shared/commitments.js';
 import { buildDigest } from '../src/digest.js';
 import { buildNews } from '../src/news.js';
 import {
@@ -107,6 +111,7 @@ describe('POST /run phase routing', () => {
     expect(buildDigest).toHaveBeenCalled();
     expect(storeDigest).toHaveBeenCalled();
     expect(buildNews).not.toHaveBeenCalled();
+    expect(scanCommitments).not.toHaveBeenCalled();
   });
 
   test('rebuilds inbox triage and news for ?phase=today', async () => {
@@ -241,6 +246,14 @@ describe('a scheduled run', () => {
     expect(storeDigest).toHaveBeenCalled();
     expect(buildNews).toHaveBeenCalled();
     expect(storeNews).toHaveBeenCalled();
+  });
+
+  test('checks the owner’s commitments and isolates a failed scan from AI Today', async () => {
+    vi.mocked(scanCommitments).mockRejectedValueOnce(new Error('Scan unavailable'));
+    const response = await run('?phase=today&scheduled=1');
+    expect(response.status).toBe(200);
+    expect(scanCommitments).toHaveBeenCalledWith(expect.anything(), 'user-1', 'key', 'gpt-6-luna');
+    expect(storeDigest).toHaveBeenCalled();
   });
 
   // News sources cover the previous UK day, so an hourly rebuild only

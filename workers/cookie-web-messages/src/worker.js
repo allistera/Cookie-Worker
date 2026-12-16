@@ -11,6 +11,7 @@ import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import { invitationSender } from '../../../shared/calendarInvitation.js';
 import { getContacts } from './contacts.js';
 import { getContactInsights, patchContactInsights } from './contactInsights.js';
+import { handleCommitments } from './commitments.js';
 import { getSubscriptions } from './subscriptions.js';
 import { getAttachmentLibrary } from './attachmentLibrary.js';
 import {
@@ -113,9 +114,14 @@ async function route(url, request, sql, userId, env, ctx) {
       'contact-insights',
       'calendar-invite',
       'subscriptions',
+      'commitments',
     ].includes(sub)
   ) {
     return Response.json({ error: 'Not Found' }, { status: 404 });
+  }
+
+  if (sub === 'commitments') {
+    return handleCommitments(request, sql, userId, env.OPENAI_API_KEY);
   }
 
   if (sub === 'contacts') {

@@ -19,6 +19,7 @@ import {
   storeNews,
 } from './store.js';
 
+import { scanCommitments } from '../../../shared/commitments.js';
 import { configureOpenAi } from '../../../shared/openai.js';
 
 /**
@@ -162,9 +163,8 @@ async function runPhases(env, phases, options = {}) {
       { attempts: 3, isRetryable: isTransientDbError },
     );
     const runtimeEnv = { ...env, AI_MODEL: settings.model };
-    // The phases are independent, so they run side by side: a refresh waits
-    // for the slower one rather than for both in turn, and one failing
-    // cannot starve the other. Only triage reads through the run's client.
+    // The phases run independently in parallel. Only triage reads through
+    // the run's client.
     const outcomes = await Promise.allSettled(
       phases.map((phase) => phase(sql, runtimeEnv, userId, options)),
     );
@@ -189,13 +189,26 @@ async function runPhases(env, phases, options = {}) {
   }
 }
 
+// A temporary failure or pending migration must not break AI Today. Unchecked
+// messages remain eligible for the next run. Do not log email or model output.
+async function updateCommitments(_sql, env, userId) {
+  if (!env.OPENAI_API_KEY) return;
+  try {
+    await withFreshClient(env, (sql) =>
+      scanCommitments(sql, userId, env.OPENAI_API_KEY, env.AI_MODEL),
+    );
+  } catch (error) {
+    captureHandledException('commitments', error, env);
+  }
+}
+
 /**
- * All entry points run inbox triage and news generation.
+ * Full refresh runs inbox triage, news generation and commitment tracking.
  *
  * @param {Env & {OPENAI_API_KEY?: string}} env
  */
 async function runEnrichment(env) {
-  return runPhases(env, [buildDailyTriage, buildNewsPhase]);
+  return runPhases(env, [buildDailyTriage, buildNewsPhase, updateCommitments]);
 }
 
 /**
@@ -216,7 +229,7 @@ export async function runDigestOnly(env) {
  * @param {RunOptions} [options]
  */
 async function runTodayRefresh(env, options = {}) {
-  return runPhases(env, [buildDailyTriage, buildNewsPhase], options);
+  return runPhases(env, [buildDailyTriage, buildNewsPhase, updateCommitments], options);
 }
 
 const worker = {
@@ -226,7 +239,7 @@ const worker = {
    * its own. Its schedule is the AI Today automation in
    * cookie-web-automations, whose runs arrive here through cookie-web-tasks
    * as `?phase=today&scheduled=1`, beside the page's own refresh button.
-   * When no phase is specified, all phases run (inbox triage + news generation).
+   * When no phase is specified, triage, news and commitment tracking all run.
    * The today/digest aliases and response phase names remain compatible with
    * deployed callers.
    *

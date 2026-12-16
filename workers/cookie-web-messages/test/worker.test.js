@@ -96,6 +96,32 @@ describe('auth', () => {
   });
 });
 
+describe('commitments', () => {
+  const path = '/messages/commitments';
+  test('uses the authenticated mailbox and never caches the list', async () => {
+    const response = await worker.fetch(request(path + '?userId=other'), env, ctx);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toContain('no-store');
+    expect(await response.json()).toEqual({ commitments: [] });
+    expect(mockQuery.mock.calls.flat()).toContain('user-1');
+  });
+  test('rejects invalid changes, missing credentials and unsupported methods', async () => {
+    const patch = await worker.fetch(
+      request(path, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: MESSAGE_ID, status: 'abc' }),
+      }),
+      env,
+      ctx,
+    );
+    expect(patch.status).toBe(400);
+    expect((await worker.fetch(request(path, { method: 'POST' }), env, ctx)).status).toBe(501);
+    expect((await worker.fetch(request(path, { method: 'DELETE' }), env, ctx)).status).toBe(405);
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+});
+
 describe('routing', () => {
   test('GET /messages?id= dispatches to getMessage', async () => {
     const response = await worker.fetch(request(`/messages?id=${MESSAGE_ID}`), env, ctx);
