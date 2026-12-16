@@ -6,6 +6,9 @@
 # Same store, same token as mail-app-ingest's BLOB_READ_WRITE_TOKEN.
 BLOB_READ_WRITE_TOKEN=""
 
+# Optional for local development. Used by manual commitment scans and AI unsubscribe.
+OPENAI_API_KEY=""
+
 # Enables mailto: unsubscribe sends. Without it, the mailto fallback hands
 # the client a mailto: URI to open instead.
 RESEND_API_KEY=""
