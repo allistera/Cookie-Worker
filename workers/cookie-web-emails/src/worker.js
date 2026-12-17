@@ -8,6 +8,7 @@ import { preflightResponse, withCors } from '../../../shared/cors.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import { withUserSql } from '../../../shared/db.js';
 import { handleList, handleState } from './emails.js';
+import { getEmailExpiry, putEmailExpiry } from './emailExpiry.js';
 import { getSpamRetention, putSpamRetention } from './spamRetention.js';
 import { getComposePreferences, putComposePreferences } from './composePreferences.js';
 import { getOutOfOffice, putOutOfOffice } from './outOfOffice.js';
@@ -28,6 +29,7 @@ async function route(url, request, sql, userId) {
   const segments = url.pathname.split('/').filter(Boolean);
   const sub = segments.length === 2 ? segments[1] : null;
   const isState = sub === 'state';
+  const isExpiry = sub === 'expiry';
   const isSpamRetention = sub === 'spam-retention';
   const isComposePreferences = sub === 'compose-preferences';
   const isOutOfOffice = sub === 'out-of-office';
@@ -36,6 +38,7 @@ async function route(url, request, sql, userId) {
     segments[0] !== 'emails' ||
     (segments.length > 1 &&
       !isState &&
+      !isExpiry &&
       !isSpamRetention &&
       !isComposePreferences &&
       !isOutOfOffice &&
@@ -43,7 +46,8 @@ async function route(url, request, sql, userId) {
   ) {
     return Response.json({ error: 'Not Found' }, { status: 404 });
   }
-  if (isSpamRetention || isComposePreferences || isOutOfOffice || isSenders) {
+  if (isExpiry || isSpamRetention || isComposePreferences || isOutOfOffice || isSenders) {
+    if (isExpiry && request.method === 'GET') return getEmailExpiry(sql, userId);
     if (request.method === 'GET')
       return isSenders
         ? getSenders(sql, userId, url)
@@ -69,6 +73,7 @@ async function route(url, request, sql, userId) {
       if (errorResponse) return errorResponse;
       throw error;
     }
+    if (isExpiry) return putEmailExpiry(sql, userId, body);
     return isSenders
       ? putSenders(sql, userId, body)
       : isOutOfOffice

@@ -1,3 +1,4 @@
+import { expiryDeadline } from '../../../shared/emailExpiry.js';
 import { createTimings } from '../../../shared/performance.js';
 // Ported from Cookie-Web's api/messages.js. Behaviorally identical (same
 // queries, same validation, same response shapes/status codes) — only the
@@ -44,6 +45,7 @@ const ARRIVAL_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 export function fetchOwnedMessageBody(sql, id, userId) {
   return sql`
     SELECT m.id, m.thread_id, m.subject, m.body_html, m.body_text, m.headers, m.screening_status,
+           ${expiryDeadline(sql)} AS expires_at,
            CASE WHEN t.ai_summary_message_id = latest.id
                 THEN t.ai_summary ELSE NULL END AS thread_summary,
            latest.id AS thread_latest_message_id,
@@ -97,6 +99,9 @@ export function fetchOwnedMessageBody(sql, id, userId) {
            ), '[]'::json) AS attachments
     FROM messages m
     JOIN threads t ON t.id = m.thread_id AND t.user_id = m.user_id
+    JOIN users u ON u.id = m.user_id
+    LEFT JOIN message_ai ai ON ai.message_id = m.id
+    LEFT JOIN email_categories c ON c.id = m.category_id AND c.user_id = m.user_id
     LEFT JOIN LATERAL (
       SELECT newest.id
       FROM messages newest

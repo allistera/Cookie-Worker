@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { putEmailExpiry } from '../../workers/cookie-web-emails/src/emailExpiry.js';
+import { purgeExpiredEmails } from '../../workers/mail-app-ingest/src/emailExpirySweep.js';
 import { getMessage, postMessage } from '../../workers/cookie-web-messages/src/messages.js';
 
 const database = process.env.THREAD_READ_TEST_DATABASE_URL;
@@ -32,15 +34,23 @@ describe.skipIf(!database)('reading a conversation on PostgreSQL', () => {
         IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF;
         IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated; END IF;
       END $$;
-      CREATE TABLE users (id uuid PRIMARY KEY);
+      CREATE TABLE users (id uuid PRIMARY KEY, prefs jsonb NOT NULL DEFAULT '{}');
       CREATE TABLE threads (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid REFERENCES users(id),
         is_muted boolean NOT NULL DEFAULT false, ai_summary text, ai_summary_message_id uuid);
       CREATE TABLE messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid REFERENCES users(id),
         thread_id uuid NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
         from_name text, from_address text, subject text, snippet text, body_html text, body_text text,
+        is_starred boolean DEFAULT false, is_archived boolean DEFAULT false,
+        scheduled_for timestamptz, category_id uuid,
         headers jsonb, screening_status text NOT NULL DEFAULT 'allowed',
         sent_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
         is_sent boolean NOT NULL DEFAULT false, is_deleted boolean NOT NULL DEFAULT false);
+      CREATE TABLE email_categories (id uuid PRIMARY KEY, user_id uuid, name text);
+      CREATE TABLE labels (id uuid PRIMARY KEY, user_id uuid, name text);
+      CREATE TABLE message_labels (label_id uuid, message_id uuid);
+      CREATE TABLE message_ai (message_id uuid PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        status text, spam_verdict text, priority text);
+      ALTER TABLE messages ADD COLUMN search_indexed_at timestamptz DEFAULT now();
       CREATE TABLE attachments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), message_id uuid,
         filename text, content_type text, size_bytes bigint, blob_url text);
     `);
@@ -51,7 +61,7 @@ describe.skipIf(!database)('reading a conversation on PostgreSQL', () => {
   });
   afterAll(async () => {
     if (created)
-      await sql.unsafe(`DROP TABLE IF EXISTS attachments, messages, threads, users;
+      await sql.unsafe(`DROP TABLE IF EXISTS labels, message_labels, email_categories, message_ai, attachments, messages, threads, users;
         DROP FUNCTION IF EXISTS stamp_message_released_at()`);
     await sql?.end();
   });
@@ -75,6 +85,50 @@ describe.skipIf(!database)('reading a conversation on PostgreSQL', () => {
     return postMessage(sql, user, { id, action: 'read_thread', read_through }, {});
   }
   const readThrough = async () => (await open()).thread_read_through;
+
+  it('uses the same owner-specific expiry in the reader and the scheduled soft delete', async () => {
+    const days = { codes: 1, links: 3, promotions: 7 };
+    const save = (emailExpiry) => putEmailExpiry(sql, owner, { emailExpiry });
+    const sweep = () =>
+      purgeExpiredEmails(
+        { HYPERDRIVE: { connectionString: database } },
+        { createSql: () => postgres(database, { max: 1 }) },
+      );
+    const past = new Date(Date.now() - 10 * 86400000).toISOString();
+    const code = await arrive(past, { subject: 'Your verification code' });
+    const promo = await arrive(past, {
+      subject: 'Flash sale',
+      headers: sql.json([{ key: 'List-Unsubscribe' }]),
+    });
+    const link = await arrive(past, { subject: 'Your sign-in link' });
+    const keep = await arrive(past, { subject: 'Your login code', is_starred: true });
+    const receipt = await arrive(past, { subject: 'Receipt for your flash sale purchase' });
+    const ordinary = await arrive(past, { subject: 'Your project update' });
+    await sql`INSERT INTO message_ai SELECT id, 'completed', 'inbox', 'normal' FROM messages`;
+    expect((await open(code)).expires_at).toBeNull();
+    await putEmailExpiry(sql, other, { emailExpiry: days });
+    expect((await open(code)).expires_at).toBeNull();
+    expect((await save(days)).status).toBe(200);
+    for (const [id, duration] of [
+      [code, 1],
+      [link, 3],
+      [promo, 7],
+    ]) {
+      const date = Date.parse((await open(id)).expires_at);
+      expect(Math.abs(date - Date.now() - duration * 86400000)).toBeLessThan(30000);
+    }
+    for (const id of [keep, receipt, ordinary]) expect((await open(id)).expires_at).toBeNull();
+    await sweep();
+    expect((await open(code)).id).toBe(code);
+    await sql`UPDATE users SET prefs = jsonb_set(prefs, '{emailExpiry,codes,since}',
+      to_jsonb(extract(epoch FROM now() - interval '2 days'))) WHERE id = ${owner}`;
+    await save({ ...days, links: 0 });
+    expect((await open(link)).expires_at).toBeNull();
+    await sweep();
+    const removed = await sql`SELECT id, search_indexed_at FROM messages WHERE is_deleted`;
+    expect(removed).toEqual([{ id: code, search_indexed_at: null }]);
+    await sql`UPDATE users SET prefs = '{}'`;
+  });
 
   it('starts unread and keeps the exact arrival time it is given', async () => {
     const before = await open();

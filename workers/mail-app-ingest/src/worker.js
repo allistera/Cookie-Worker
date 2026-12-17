@@ -15,6 +15,7 @@ import {
   sweepWorkspaceSearchDrift,
   WORKSPACE_SWEEP_CRON,
 } from './searchDriftSweep.js';
+import { purgeExpiredEmails } from './emailExpirySweep.js';
 import { purgeExpiredSpam } from './spamRetentionSweep.js';
 import { purgeExpiredDrafts } from './draftRetentionSweep.js';
 import { purgeExpiredNotificationEvents } from './notificationEventsSweep.js';
@@ -386,6 +387,7 @@ const worker = {
           recoverPendingEnrichment(env),
           sweepSearchDrift(env, { createSql }),
           purgeExpiredSpam(env, { createSql }),
+          purgeExpiredEmails(env, { createSql }),
           purgeExpiredDrafts(env, { createSql }),
           purgeExpiredNotificationEvents(env, { createSql }),
         ]);

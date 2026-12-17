@@ -176,6 +176,36 @@ describe('routing', () => {
     });
   });
 
+  test('expiry defaults to off and returns only whole-day settings for the signed-in owner', async () => {
+    const get = () => worker.fetch(request('/emails/expiry'), env, ctx);
+    expect(await (await get()).json()).toEqual({
+      emailExpiry: { codes: 0, links: 0, promotions: 0 },
+    });
+    mockQuery.mockResolvedValueOnce([
+      { expiry: { codes: { days: 1, since: 100 }, links: { days: -1 } } },
+    ]);
+    expect(await (await get()).json()).toEqual({
+      emailExpiry: { codes: 1, links: 0, promotions: 0 },
+    });
+    expect(mockQuery.mock.calls[0]).toContain('user-1');
+  });
+
+  test.each([1.5, -1, 366, '1', null])(
+    'rejects invalid expiry days %j without writing',
+    async (codes) => {
+      const response = await worker.fetch(
+        request('/emails/expiry', {
+          method: 'PUT',
+          body: JSON.stringify({ emailExpiry: { codes, links: 0, promotions: 7 } }),
+        }),
+        env,
+        ctx,
+      );
+      expect(response.status).toBe(400);
+      expect(mockQuery).not.toHaveBeenCalled();
+    },
+  );
+
   test('GET /emails/spam-retention returns the stored preference with its bounds', async () => {
     mockQuery.mockResolvedValueOnce([{ days: 14 }]);
     const response = await worker.fetch(request('/emails/spam-retention'), env, ctx);

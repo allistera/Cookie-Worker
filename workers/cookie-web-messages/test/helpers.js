@@ -18,6 +18,9 @@ export function createMockSql(results = []) {
 
   /** @type {any} */
   const sql = vi.fn((strings, ...values) => {
+    // Nested expressions are interpolated into the outer statement. They
+    // do not consume a queued result of their own.
+    if (/^\s*CASE\b/i.test(strings[0])) return { fragment: strings.join('?') };
     calls.push({ text: strings.join('?'), values });
     return Promise.resolve(queue.length ? queue.shift() : []);
   });
