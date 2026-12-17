@@ -7,6 +7,7 @@ import * as Sentry from '@sentry/cloudflare';
 import { preflightResponse, withCors } from '../../../shared/cors.js';
 import { createSql, withUserSql } from '../../../shared/db.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
+import { handleInboxPause } from './inboxPause.js';
 import { handleNotificationEvent } from './notificationEvents.js';
 import {
   DEFAULT_BASE_URL,
@@ -31,6 +32,7 @@ import { captureHandledException, createSentryOptions } from './sentry.js';
  * @param {{baseUrl: string, tokenKey?: string}} ntfy
  */
 async function route(url, request, sql, userId, ntfy) {
+  if (url.pathname === '/inbox-pause') return handleInboxPause(sql, userId, request);
   if (url.pathname === '/ntfy/test') {
     if (request.method !== 'POST') {
       return Response.json(

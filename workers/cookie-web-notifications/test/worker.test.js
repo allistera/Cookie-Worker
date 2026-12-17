@@ -437,3 +437,33 @@ describe('a dropped connection', () => {
     expect(captureHandledException).toHaveBeenCalledOnce();
   });
 });
+
+describe('inbox pause', () => {
+  test('reads and updates only the authenticated account', async () => {
+    mockQuery.mockResolvedValueOnce([{ paused: true }]);
+    const response = await worker.fetch(request('/inbox-pause'), env, ctx);
+    expect(await response.json()).toEqual({ paused: true });
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(mockQuery.mock.calls[0].slice(1)).toEqual(['user-1']);
+    const saved = await worker.fetch(
+      request('/inbox-pause', {
+        method: 'PUT',
+        body: JSON.stringify({ userId: 'other', paused: false }),
+      }),
+      env,
+      ctx,
+    );
+    expect(await saved.json()).toEqual({ paused: false });
+    expect(mockQuery.mock.calls[1].slice(1)).toEqual([false, 'user-1', false]);
+  });
+
+  test('rejects a non-boolean without changing the preference', async () => {
+    const response = await worker.fetch(
+      request('/inbox-pause', { method: 'PUT', body: '{"paused":"false"}' }),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(400);
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+});

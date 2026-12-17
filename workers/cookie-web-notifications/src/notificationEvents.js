@@ -16,6 +16,7 @@ function claimNotificationEvent(sql, userId, eventId) {
     SET claim_token = gen_random_uuid(),
         claimed_until = now() + interval '30 seconds'
     FROM messages message
+    JOIN users owner ON owner.id = message.user_id
     LEFT JOIN message_ai ai ON ai.message_id = message.id
     LEFT JOIN email_categories category
       ON category.id = message.category_id AND category.user_id = message.user_id
@@ -42,6 +43,11 @@ function claimNotificationEvent(sql, userId, eventId) {
       AND (ai.status IS DISTINCT FROM 'pending'
         OR ai.updated_at <= now() - interval '5 minutes')
       AND (message.category_id IS NULL OR category.notifications_enabled)
+      AND (event.created_at > coalesce((owner.prefs ->> 'importantOnlyUntil')::timestamptz, '-infinity')
+        OR ai.priority = 'high'
+        OR lower(trim(category.name)) = 'important'
+        OR message.scheduled_for <= now()
+        OR message.follow_up_at <= now())
     RETURNING event.event_id, event.claim_token, event.claimed_until,
               message.id AS message_id, message.from_name,
               message.from_address, message.subject

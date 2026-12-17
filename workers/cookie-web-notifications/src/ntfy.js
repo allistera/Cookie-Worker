@@ -463,6 +463,7 @@ export async function deliverPendingNtfy(sql, options = {}) {
       JOIN ntfy_subscriptions subscription ON subscription.user_id = event.user_id
       JOIN messages message
         ON message.id = event.message_id AND message.user_id = event.user_id
+      JOIN users owner ON owner.id = message.user_id
       LEFT JOIN message_ai ai ON ai.message_id = message.id
       LEFT JOIN email_categories category
         ON category.id = message.category_id AND category.user_id = message.user_id
@@ -490,6 +491,11 @@ export async function deliverPendingNtfy(sql, options = {}) {
         AND (ai.status IS DISTINCT FROM 'pending'
           OR ai.updated_at <= now() - interval '5 minutes')
         AND (message.category_id IS NULL OR category.notifications_enabled)
+        AND (event.created_at > coalesce((owner.prefs ->> 'importantOnlyUntil')::timestamptz, '-infinity')
+          OR ai.priority = 'high'
+          OR lower(trim(category.name)) = 'important'
+          OR message.scheduled_for <= now()
+          OR message.follow_up_at <= now())
       ORDER BY event.created_at
       LIMIT ${limit}
       FOR UPDATE OF event SKIP LOCKED
@@ -526,6 +532,12 @@ export async function deliverPendingNtfy(sql, options = {}) {
             // or notifications switched off while a publish waits to retry.
             const [event] = await sql`SELECT event.attempts,
                 (subscription.enabled
+                  AND (message.category_id IS NULL OR category.notifications_enabled)
+                  AND (event.created_at > coalesce((owner.prefs ->> 'importantOnlyUntil')::timestamptz, '-infinity')
+                    OR ai.priority = 'high'
+                    OR lower(trim(category.name)) = 'important'
+                    OR message.scheduled_for <= now()
+                    OR message.follow_up_at <= now())
                   AND message.is_unread
                   AND NOT message.is_archived
                   AND NOT message.is_deleted
@@ -536,6 +548,10 @@ export async function deliverPendingNtfy(sql, options = {}) {
           WHERE t.id = message.thread_id AND t.user_id = message.user_id AND t.is_muted)) AS eligible
               FROM ntfy_notification_events event
               JOIN messages message ON message.id = event.message_id AND message.user_id = event.user_id
+              JOIN users owner ON owner.id = message.user_id
+              LEFT JOIN message_ai ai ON ai.message_id = message.id
+              LEFT JOIN email_categories category
+                ON category.id = message.category_id AND category.user_id = message.user_id
               LEFT JOIN ntfy_subscriptions subscription ON subscription.user_id = event.user_id
               WHERE event.event_id = ${row.event_id} AND event.published_at IS NULL`;
             if (event && Number(event.attempts) !== Number(row.attempts)) {
