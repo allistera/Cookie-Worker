@@ -114,6 +114,29 @@ To run the PostgreSQL tests, set `PRIVATE_NOTES_TEST_DATABASE_URL` to an empty,
 disposable localhost database named `cookie_private_notes_test` and run
 `npm test -- private-notes`.
 
+## Thread changes
+
+Apply `migrations/0130_thread_read_through.sql` before deploying
+`cookie-web-messages`, then release Cookie-Web. The Worker reads the new column
+on every `GET /messages`, so deploying it first breaks the reader.
+
+`threads.read_through_at` is the arrival time of the newest message the owner has
+seen in a conversation. `GET /messages?id=<UUID>` returns it as
+`thread_read_through` (`null` until the conversation is first opened) and gives
+each `thread` entry a `received_at` to compare with it. Both are UTC with
+microseconds, so they compare as text. Mail released from sender screening counts
+as arriving when it was released (`messages.released_at`, stamped by a trigger).
+A conversation over the 50-message limit keeps unread arrivals first.
+
+`POST /messages` with `{ "id": "<message UUID>", "action": "read_thread",
+"read_through": "<received_at>" }` moves the mark and returns `thread` with its
+`id` and `read_through`. The mark never moves back or past the current time.
+Reading a message does not move it; the client says what it showed.
+
+To run the PostgreSQL tests, set `THREAD_READ_TEST_DATABASE_URL` to an empty,
+disposable localhost database named `cookie_thread_read_test` and run
+`npm test -- thread-read`.
+
 ## HTTP health checks
 
 The twelve `cookie-web-*` API Workers and `cookie-mcp` expose public
