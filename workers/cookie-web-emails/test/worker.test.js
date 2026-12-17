@@ -188,6 +188,13 @@ describe('routing', () => {
     });
   });
 
+  test('GET /emails/expiry returns the stored settings', async () => {
+    mockQuery.mockResolvedValueOnce([{ settings: { code: { enabled: true, days: 2 } } }]);
+    const response = await worker.fetch(request('/emails/expiry'), env, ctx);
+    expect(response.status).toBe(200);
+    expect((await response.json()).expiry.code).toEqual({ enabled: true, days: 2 });
+  });
+
   test('GET /emails/compose-preferences requires auth and uses the verified user', async () => {
     mockQuery.mockResolvedValueOnce([{ preferences: null }]);
     const response = await worker.fetch(request('/emails/compose-preferences'), env, ctx);

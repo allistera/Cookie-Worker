@@ -69,6 +69,14 @@ describe('AI enrichment', () => {
     expect(request.input[0].content).toContain('Set paper_trail to true only when');
     expect(request.text.format.schema.properties.paper_trail).toEqual({ type: 'boolean' });
     expect(request.text.format.schema.required).toContain('paper_trail');
+    expect(request.input[0].content).toContain('Set expiry.type');
+    expect(request.text.format.schema.properties.expiry.properties.type.enum).toEqual([
+      'none',
+      'code',
+      'promotion',
+      'other',
+    ]);
+    expect(request.text.format.schema.required).toContain('expiry');
     expect(request.input[0].content).toContain('Write preview for the mail list');
     expect(request.text.format.schema.properties.preview).toEqual({ type: 'string' });
     expect(request.text.format.schema.required).toContain('preview');
@@ -365,6 +373,43 @@ describe('AI enrichment', () => {
     expect(
       statements.filter((query) => query.text.includes('INSERT INTO message_labels')),
     ).toHaveLength(1);
+  });
+
+  test.each([
+    ['a confident type', { expiry: { type: 'code', confidence: 0.9 } }, 'code'],
+    ['an unsure type', { expiry: { type: 'promotion', confidence: 0.89 } }, null],
+    ['none', { expiry: { type: 'none', confidence: 1 } }, null],
+    ['an unknown type', { expiry: { type: 'newsletter', confidence: 1 } }, null],
+    ['an impossible confidence', { expiry: { type: 'other', confidence: 90 } }, null],
+    ['no answer', {}, null],
+    ['Paper Trail mail', { expiry: { type: 'other', confidence: 1 }, paper_trail: true }, null],
+    [
+      'spam',
+      { expiry: { type: 'promotion', confidence: 1 }, spam_verdict: 'spam', spam_score: 1 },
+      null,
+    ],
+  ])('stores the expiry type for %s', async (_name, overrides, expected) => {
+    const sql = createMockSql();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({ output_text: JSON.stringify(responseResult(overrides)) }),
+      })),
+    );
+
+    await enrichMessage(
+      sql,
+      { messageId: '<id>', fromAddress: 'sender@example.com', subject: 'Hi', bodyText: 'Body' },
+      'message-1',
+      'key',
+    );
+
+    const write = sql.transactions[0].find((query) =>
+      query.text.includes('INSERT INTO message_ai'),
+    );
+    expect(write.text).toContain('expiry_type = EXCLUDED.expiry_type');
+    expect(write.values.at(-1)).toBe(expected);
   });
 
   test('requires the high-confidence threshold before moving mail to spam', async () => {

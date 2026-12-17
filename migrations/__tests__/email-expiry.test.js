@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getMessage, patchMessage } from '../../workers/cookie-web-messages/src/messages.js';
 import {
   PURGE_LIMIT,
   purgeExpiredMail,
@@ -40,14 +41,20 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
         IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role; END IF;
       END $$;
       CREATE TABLE users (id uuid PRIMARY KEY, prefs jsonb NOT NULL DEFAULT '{}');
-      CREATE TABLE threads (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
+      CREATE TABLE threads (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid DEFAULT '${owner}',
+        is_muted boolean NOT NULL DEFAULT false, read_through_at timestamptz,
+        ai_summary text, ai_summary_message_id uuid);
       CREATE TABLE messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         user_id uuid NOT NULL REFERENCES users(id), thread_id uuid NOT NULL REFERENCES threads(id),
+        from_name text, from_address text, subject text, snippet text, body_html text, body_text text,
+        headers jsonb, sent_at timestamptz NOT NULL DEFAULT now(), is_unread boolean NOT NULL DEFAULT true,
         created_at timestamptz NOT NULL DEFAULT now(), released_at timestamptz,
         scheduled_for timestamptz, screening_status text NOT NULL DEFAULT 'allowed',
         is_starred boolean NOT NULL DEFAULT false, is_archived boolean NOT NULL DEFAULT false,
         is_sent boolean NOT NULL DEFAULT false, is_deleted boolean NOT NULL DEFAULT false,
         search_indexed_at timestamptz DEFAULT now());
+      CREATE TABLE attachments (id uuid, message_id uuid, filename text, content_type text,
+        size_bytes bigint, blob_url text);
       CREATE TABLE message_ai (message_id uuid PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         spam_verdict text, processed_at timestamptz);
       CREATE TABLE labels (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, name text, kind text);
@@ -65,7 +72,7 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
   afterAll(async () => {
     if (created)
       await sql.unsafe(`DROP FUNCTION IF EXISTS message_expires_at(uuid);
-        DROP TABLE IF EXISTS scheduled_sends, drafts, private_notes, message_labels, labels,
+        DROP TABLE IF EXISTS attachments, scheduled_sends, drafts, private_notes, message_labels, labels,
           message_ai, messages, threads, users`);
     await sql?.end();
   });
@@ -226,7 +233,7 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
 
   it('deletes at most one batch per tick', async () => {
     await sql`
-      WITH t AS (INSERT INTO threads SELECT gen_random_uuid() FROM generate_series(1, ${PURGE_LIMIT + 1}) RETURNING id),
+      WITH t AS (INSERT INTO threads (id) SELECT gen_random_uuid() FROM generate_series(1, ${PURGE_LIMIT + 1}) RETURNING id),
         m AS (INSERT INTO messages (user_id, thread_id, created_at)
           SELECT ${owner}, id, ${at(daysAgo(20))} FROM t RETURNING id)
       INSERT INTO message_ai (message_id, expiry_type, processed_at)
@@ -260,6 +267,27 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
     });
     await sweep();
     expect(await isDeleted(message)).toBe(false);
+  });
+
+  it('tells the reader the type and date, until the owner keeps the email', async () => {
+    const message = await arrive({ age: 10 });
+    const open = async () =>
+      (await getMessage(sql, owner, message.id, { deferCalendar: true })).json();
+    expect(await open()).toMatchObject({
+      expiry_type: 'promotion',
+      expires_at: at(daysAgo(-4)),
+    });
+
+    const stranger = await patchMessage(sql, crypto.randomUUID(), {
+      id: message.id,
+      is_kept: true,
+    });
+    expect(stranger.status).toBe(404);
+    expect((await open()).expires_at).not.toBeNull();
+
+    const kept = await patchMessage(sql, owner, { id: message.id, is_kept: true });
+    expect(kept.status).toBe(200);
+    expect((await open()).expires_at).toBeNull();
   });
 
   /** A client that runs `between` before its transaction's second statement. */
