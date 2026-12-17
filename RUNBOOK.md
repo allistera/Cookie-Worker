@@ -73,7 +73,7 @@ The separate `mail-app-ingest` classification and recovery flow is unchanged:
 
 After forwarding succeeds, the Worker starts best-effort enrichment with a fresh database client. Enrichment is AI classification only; search indexing is a separate best-effort write to Meilisearch.
 
-The scheduled handler runs every 15 minutes. It retries up to three `pending` or `failed` rows older than two minutes.
+The scheduled handler runs every 15 minutes. It retries up to three `pending` or `failed` rows older than two minutes. A message is given up on after three failures, not counting those where OpenAI turned away every request (`401`, `429`, `5xx`): those are retried until it answers.
 
 ## Search indexing
 
@@ -136,10 +136,11 @@ Cloudflare `permanent error (5xx)` forwarding refusal is logged as
 `forward_failed_permanent` and reported to Sentry, but the inbound delivery is
 accepted. Replaying the same message cannot repair a permanent Gmail rejection.
 The copy remains available in Cookie; this does not mean Gmail received it.
-Two refusals are the sender's doing and are logged without a Sentry report: a
+Three refusals are the sender's doing and are logged without a Sentry report: a
 sender that failed authentication (`non-authenticated emails cannot be
-forwarded`), and Gmail refusing the copy as spam (`550 5.7.1 ... likely
-unsolicited mail`). To see how often Gmail refuses mail, filter the Worker
+forwarded`), Gmail refusing the copy as spam (`550 5.7.1 ... likely
+unsolicited mail`), and Gmail refusing it under the sender's DMARC policy
+(`550 5.7.26 Unauthenticated email from ...`). To see how often Gmail refuses mail, filter the Worker
 logs for `forward_failed_permanent`.
 Transient SMTP failures and unknown failures still propagate for MTA retry. If
 no stored copy exists, even a permanent forwarding refusal propagates so the
@@ -180,7 +181,7 @@ After the sweeps, the 15-minute run also checks inbound health. Each failing con
 - `Message enrichment has stayed pending` (`pending-enrichment`): a message's classification has been pending for longer than `PENDING_ENRICHMENT_MAX_MINUTES` (default 60). Check `OPENAI_API_KEY`, the shared AI budget, and recent `ai_recovery` reports.
 - `Catch-all email routing no longer delivers to mail-app-ingest` (`email-routing-drift`): the catch-all rule is disabled or has no worker action naming this Worker. The check needs both `CLOUDFLARE_EMAIL_ROUTING_TOKEN` (a secret) and `EMAIL_ROUTING_ZONE_ID` (a variable). Without them it is skipped, and one log line says so. The token needs zone-scoped read access to Email Routing rules; confirm the exact permission name in Cloudflare's token form.
 
-The routing API read retries a request timeout once after one second, with a fresh 10-second deadline. API rejections fail immediately and are reported as a failed check. A second timeout is only logged, as `email_routing_check_timed_out`: the next tick reads the rule again, and mail that has really stopped arriving is caught by the stale-inbound check.
+The routing API read retries a request timeout or a `5xx` once after one second, with a fresh 10-second deadline. Other API rejections fail immediately and are reported as a failed check. A second timeout is only logged, as `email_routing_check_timed_out`: the next tick reads the rule again, and mail that has really stopped arriving is caught by the stale-inbound check.
 
 A check that cannot run is reported as an `inbound_health` exception. The checks never throw, and a failing check does not stop the sweeps. The owner's address is never sent to Sentry.
 
@@ -188,7 +189,7 @@ A check that cannot run is reported as an `inbound_health` exception. The checks
 
 After the inbound checks, the 15-minute run reads Postgres's own statistics, which cover every client of the database and not only the Workers. Each failing condition is an error-level Sentry message under the `db_health` operation with a fixed fingerprint, so repeats on later ticks stay one issue. Every tick also logs one `db_health_checked` line with what it saw.
 
-- `Database statements are running slower than their baseline` (`query-regression`): a statement's mean execution time since the previous tick is at least three times its mean before it, and at least `DB_REGRESSION_MIN_MS` (default 200). It needs five calls in the interval and twenty before it. The issue carries query ids, call counts and timings, never the statement. Read the statement in Supabase's SQL editor:
+- `Database statements are running slower than their baseline` (`query-regression`): a statement's mean execution time since the previous tick is at least three times its mean before it, and at least `DB_REGRESSION_MIN_MS` (default 200). It needs twenty calls in the interval and twenty before it, and leaves out advisory locks, whose time is spent waiting. The issue carries query ids, call counts and timings, never the statement. Read the statement in Supabase's SQL editor:
 
   ```sql
   SELECT query, calls, mean_exec_time, max_exec_time, rows

@@ -61,6 +61,21 @@ function isTransientOpenAiError(error) {
 }
 
 /**
+ * OpenAI turning away every request, whatever the message: a bad key, no credit
+ * or too many requests, or an outage. It must not count against the message, or
+ * mail that arrives meanwhile is never classified and never reaches the inbox
+ * (Sentry COOKIE-WEB-22).
+ *
+ * @param {unknown} error
+ */
+function isOpenAiUnavailable(error) {
+  return (
+    error instanceof ResponsesApiError &&
+    (error.status === 401 || error.status === 429 || error.status >= 500)
+  );
+}
+
+/**
  * @template T
  * @param {() => Promise<T>} operation
  * @returns {Promise<T>}
@@ -514,15 +529,16 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
     // not be flipped to 'failed', or the recovery sweep would retry it on
     // every tick for nothing. Counting the failure lets the sweep stop after
     // MAX_ENRICHMENT_ATTEMPTS.
+    const counted = isOpenAiUnavailable(error) ? 0 : 1;
     await sql`
       INSERT INTO message_ai (
         message_id, status, provider, model, prompt_version, error_code,
         enrichment_attempts, updated_at
       )
-      VALUES (${messageUuid}, 'failed', 'openai', ${model}, ${PROMPT_VERSION}, 'enrichment_failed', 1, now())
+      VALUES (${messageUuid}, 'failed', 'openai', ${model}, ${PROMPT_VERSION}, 'enrichment_failed', ${counted}, now())
       ON CONFLICT (message_id) DO UPDATE SET
         status = 'failed', error_code = 'enrichment_failed',
-        enrichment_attempts = message_ai.enrichment_attempts + 1, updated_at = now()
+        enrichment_attempts = message_ai.enrichment_attempts + EXCLUDED.enrichment_attempts, updated_at = now()
       WHERE message_ai.provider IS DISTINCT FROM 'user'
     `.catch(() => undefined);
     throw error;

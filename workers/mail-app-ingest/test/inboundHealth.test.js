@@ -223,6 +223,23 @@ describe('checkEmailRoutingDrift', () => {
     }
   });
 
+  test('reads the rule again after a server error', async () => {
+    vi.useFakeTimers();
+    try {
+      const rule = { enabled: true, actions: [{ type: 'worker', value: ['mail-app-ingest'] }] };
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('{}', { status: 500 }))
+        .mockResolvedValueOnce(Response.json({ result: rule }));
+      const result = checkEmailRoutingDrift({ token: 't', zoneId: 'zone-1', fetchImpl });
+      await vi.runAllTimersAsync();
+      expect(await result).toMatchObject({ drifted: false });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('stops after two timeouts instead of retrying forever', async () => {
     vi.useFakeTimers();
     try {

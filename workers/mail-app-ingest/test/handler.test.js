@@ -759,6 +759,19 @@ describe('email handler', () => {
     },
   );
 
+  test('logs but does not report a forward Gmail refused under the sender’s DMARC policy', async () => {
+    postgres.mockReturnValue(sqlReturning({ outcome: 'inserted', messageUuid: 'm1' }));
+    const message = fakeMessage(simpleFixture);
+    message.forward.mockRejectedValueOnce(
+      new Error(
+        "could not send email: Permanent Unknown error: permanent error (550): 5.7.26 Unauthenticated email from example.com is not accepted due to domain's DMARC policy. Please contact the administrator of example.com domain if this was a legitimate mail.",
+      ),
+    );
+    await worker.email(message, env(), ctx());
+    expect(messageFromLog('forward_failed_permanent')).toBeTruthy();
+    expect(sentry.captureException).not.toHaveBeenCalled();
+  });
+
   test('swallows and reports other permanent forward errors for duplicates', async () => {
     postgres.mockReturnValue(sqlReturning({ outcome: 'duplicate', messageUuid: null }));
     const message = fakeMessage(simpleFixture);

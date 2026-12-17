@@ -120,8 +120,12 @@ export async function checkEmailRoutingDrift({
         url,
         { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } },
         async (response) => {
-          if (!response.ok)
-            throw new Error(`Cloudflare email routing API responded ${response.status}`);
+          if (!response.ok) {
+            throw Object.assign(
+              new Error(`Cloudflare email routing API responded ${response.status}`),
+              { status: response.status },
+            );
+          }
           const body = /** @type {any} */ (await response.json());
           return body?.result ?? null;
         },
@@ -130,10 +134,12 @@ export async function checkEmailRoutingDrift({
       ),
     {
       // Only our request deadline aborts this read. A transient timeout
-      // (COOKIE-WEB-1R) gets one more chance with a fresh abort controller.
+      // (COOKIE-WEB-1R) gets one more chance with a fresh abort controller, and
+      // so does a failure on Cloudflare's side (COOKIE-WEB-20).
       attempts: 2,
       baseDelayMs: 1000,
-      isRetryable: (error) => error instanceof Error && error.name === 'AbortError',
+      isRetryable: (/** @type {any} */ error) =>
+        error?.name === 'AbortError' || error?.status >= 500,
     },
   );
   const actions = Array.isArray(rule?.actions) ? rule.actions : [];

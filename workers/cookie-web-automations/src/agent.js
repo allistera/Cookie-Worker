@@ -2,7 +2,13 @@
 // tools of tools.js, calls the tools it needs, and ends by saying whether
 // the task was done and what it did. That answer is the run's outcome.
 
-import { OpenAIOutputError, parseOutputJson, requestResponses } from '../../../shared/openai.js';
+import {
+  OpenAIOutputError,
+  parseOutputJson,
+  requestResponses,
+  ResponsesApiError,
+} from '../../../shared/openai.js';
+import { retryWithBackoff } from '../../../shared/retry.js';
 import { RunError } from './jobTools.js';
 import { localDate } from './schedule.js';
 import { callTool, toolDefinitions } from './tools.js';
@@ -63,6 +69,17 @@ function systemPrompt(timeZone, now, servers = []) {
 }
 
 /**
+ * A step that timed out (Sentry COOKIE-WEB-26), lost its connection or met an
+ * OpenAI outage, as opposed to one OpenAI refused.
+ *
+ * @param {unknown} error
+ */
+function isInterrupted(error) {
+  if (error instanceof ResponsesApiError) return error.status === 408 || error.status >= 500;
+  return error instanceof TypeError || (error instanceof Error && error.name === 'AbortError');
+}
+
+/**
  * @typedef {{tool: string, failed: boolean}} ToolLog
  * @typedef {{
  *   instruction: string,
@@ -102,19 +119,24 @@ export async function runAgent({
   ];
   let toolCalls = 0;
   for (let step = 0; step < MAX_STEPS; step += 1) {
-    const response = await requestResponses({
-      apiKey,
-      fetchImpl,
-      timeoutMs: STEP_TIMEOUT_MS,
-      model: model || DEFAULT_MODEL,
-      // Nothing is kept at OpenAI, so each step sends the whole run so far.
-      store: false,
-      maxOutputTokens: MAX_OUTPUT_TOKENS,
-      reasoningEffort: 'low',
-      input,
-      tools,
-      format: OUTCOME,
-    });
+    // Asking again is safe: the tools a step calls only run once it answers.
+    const response = await retryWithBackoff(
+      () =>
+        requestResponses({
+          apiKey,
+          fetchImpl,
+          timeoutMs: STEP_TIMEOUT_MS,
+          model: model || DEFAULT_MODEL,
+          // Nothing is kept at OpenAI, so each step sends the whole run so far.
+          store: false,
+          maxOutputTokens: MAX_OUTPUT_TOKENS,
+          reasoningEffort: 'low',
+          input,
+          tools,
+          format: OUTCOME,
+        }),
+      { attempts: 2, isRetryable: isInterrupted },
+    );
     const output = Array.isArray(response?.output) ? response.output : [];
     const calls = output.filter((/** @type {any} */ item) => item?.type === 'function_call');
     if (!calls.length) {

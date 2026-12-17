@@ -24,8 +24,11 @@ export const DEFAULT_DB_LONG_QUERY_SECONDS = 30;
 // times its mean over everything before that tick.
 export const REGRESSION_FACTOR = 3;
 // Calls a statement needs since the last tick before its recent mean is
-// trusted, and calls it needs before that for its baseline to be trusted.
-export const REGRESSION_MIN_CALLS = 5;
+// trusted, and calls it needs before that for its baseline to be trusted. Five
+// recent calls were too few: one brief stall moved their mean past the
+// threshold for statements that were fast again by the next tick (Sentry
+// COOKIE-WEB-1X).
+export const REGRESSION_MIN_CALLS = 20;
 export const BASELINE_MIN_CALLS = 20;
 // Sessions waiting on a lock for longer than this are reported.
 export const LOCK_WAIT_SECONDS = 10;
@@ -54,7 +57,9 @@ let notInstalledLogged = false;
  * went backwards (a statistics reset, or an entry evicted and re-added) is
  * not compared this tick and gets a fresh snapshot. Only this role's own
  * data statements in this database are tracked, which leaves out Supabase's
- * internal sessions and transaction control.
+ * internal sessions and transaction control. Advisory locks are left out too:
+ * their time is spent waiting for another transaction, which checkActivity
+ * reports when it lasts.
  *
  * @param {import('postgres').Sql} sql
  * @param {{minMs: number}} options
@@ -74,6 +79,7 @@ export async function checkQueryRegressions(sql, { minMs }) {
           AND s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
           AND s.queryid IS NOT NULL
           AND s.query ~* '^\\s*(select|insert|update|delete|with|merge)\\M'
+          AND s.query !~* '^\\s*select\\s+pg_(try_)?advisory'
         GROUP BY s.queryid
       ), regressed AS (
         SELECT c.queryid,
