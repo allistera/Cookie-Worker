@@ -24,7 +24,7 @@ describe.skipIf(!database)('commitments on PostgreSQL', () => {
   let sql;
   let created = false;
   beforeAll(async () => {
-    sql = postgres(database, { infer: true, max: 1 });
+    sql = postgres(database, { max: 1 });
     await sql.unsafe(`
       DO $$ BEGIN
         IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF;

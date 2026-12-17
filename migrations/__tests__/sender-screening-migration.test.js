@@ -37,7 +37,7 @@ const OTHER_THREAD = '44444444-4444-4444-8444-444444444444';
 describe.skipIf(!databaseUrl)('sender screening and private inbox pings on PostgreSQL', () => {
   let sql;
   beforeAll(async () => {
-    sql = postgres(databaseUrl, { infer: true, max: 2 });
+    sql = postgres(databaseUrl, { max: 2 });
     // Minimum pre-0088 public contract. Read and execute the shipped migration,
     // not a JavaScript imitation of its trigger/notification behavior.
     await sql.unsafe(`

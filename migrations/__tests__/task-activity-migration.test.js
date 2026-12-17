@@ -23,7 +23,7 @@ describe.skipIf(!databaseUrl)('0097 task activity on PostgreSQL', () => {
   let sql;
   let backfill;
   beforeAll(async () => {
-    sql = postgres(databaseUrl, { infer: true, max: 1 });
+    sql = postgres(databaseUrl, { max: 1 });
     await sql.unsafe(`
       CREATE ROLE anon; CREATE ROLE authenticated;
       CREATE TABLE public.users (id uuid PRIMARY KEY);

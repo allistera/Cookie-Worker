@@ -542,7 +542,7 @@ export async function updateDocument(sql, userId, body, deps, env = {}) {
         { error: 'tags must be an array of valid document tags' },
         { status: 400 },
       );
-    updates.tags = tags;
+    updates.tags = sql.array(tags);
   }
   if (Object.keys(updates).length === 0) {
     return Response.json({ error: 'Nothing to update' }, { status: 400 });

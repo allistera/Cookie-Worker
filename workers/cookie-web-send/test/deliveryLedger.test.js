@@ -37,7 +37,6 @@ const copy = {
 function connect() {
   if (!databaseUrl) throw new Error('Test database is not configured');
   return postgres(databaseUrl, {
-    infer: true,
     max: 1,
     connection: { search_path: 'outbound_delivery_fixture', statement_timeout: 10000 },
   });
