@@ -99,6 +99,39 @@ describe('postMessage — thread muting', () => {
   });
 });
 
+describe('postMessage — reading a thread', () => {
+  const read_through = '2026-12-16T09:30:00.123456Z';
+  const body = { id: MESSAGE_ID, action: 'read_thread', read_through };
+
+  test('returns how far the conversation is now read', async () => {
+    const thread = { id: LABEL_ID, read_through };
+    const sql = createMockSql([[thread]]);
+    const response = await postMessage(sql, USER_ID, body, unsubscribeDeps());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ thread });
+  });
+
+  test.each([
+    undefined,
+    null,
+    5,
+    'yesterday',
+    '2026-12-16T09:30:00Z',
+    '2026-13-40T09:30:00.000000Z',
+  ])('rejects read_through %s before touching the database', async (value) => {
+    const sql = createMockSql();
+    const input = { ...body, read_through: value };
+    const response = await postMessage(sql, USER_ID, input, unsubscribeDeps());
+    expect(response.status).toBe(400);
+    expect(sql).not.toHaveBeenCalled();
+  });
+
+  test('answers 404 for a message that is not the caller’s', async () => {
+    const response = await postMessage(createMockSql([[]]), USER_ID, body, unsubscribeDeps());
+    expect(response.status).toBe(404);
+  });
+});
+
 describe('postMessage — label actions', () => {
   test('applies a label and returns the message label set', async () => {
     const sql = createMockSql([

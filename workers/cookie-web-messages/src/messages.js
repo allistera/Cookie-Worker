@@ -24,6 +24,11 @@ const SIGNED_URL_TTL_MS = 5 * 60 * 1000;
 // Unsubscribe actions can perform outbound POSTs or send email, so cap the
 // rate per user to prevent abuse of provider quotas.
 const UNSUBSCRIBE_RATE_LIMIT = { limit: 10, windowMs: 60_000 };
+// Arrival times leave the Worker, and come back in read_thread, with the
+// microseconds Postgres keeps: rounded to milliseconds, the newest message
+// read would compare as later than its own read mark and stay new.
+const ARRIVAL_FORMAT = 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"';
+const ARRIVAL_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 
 /**
  * GET /messages?id=<uuid> — the full body of a single message owned by the
@@ -43,6 +48,7 @@ export function fetchOwnedMessageBody(sql, id, userId) {
                 THEN t.ai_summary ELSE NULL END AS thread_summary,
            latest.id AS thread_latest_message_id,
            t.is_muted AS thread_muted,
+           to_char(t.read_through_at AT TIME ZONE 'UTC', ${ARRIVAL_FORMAT}) AS thread_read_through,
            COALESCE((
              SELECT json_agg(
                json_build_object(
@@ -51,12 +57,14 @@ export function fetchOwnedMessageBody(sql, id, userId) {
                  'from_address', thread_row.from_address,
                  'snippet', thread_row.snippet,
                  'sent_at', thread_row.sent_at,
+                 'received_at', thread_row.received_at,
                  'is_sent', thread_row.is_sent
                ) ORDER BY thread_row.sort_at ASC
              )
              FROM (
                SELECT older.id, older.from_name, older.from_address, older.snippet,
                       to_char(older.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS sent_at,
+                      to_char(older.created_at AT TIME ZONE 'UTC', ${ARRIVAL_FORMAT}) AS received_at,
                       older.is_sent, older.sent_at AS sort_at
                FROM messages older
                WHERE older.thread_id = m.thread_id AND older.user_id = m.user_id
@@ -845,8 +853,39 @@ async function unsubscribe(sql, userId, id, deps, allowAi = false) {
 }
 
 /**
- * POST /messages — unsubscribe, label/category edits, mute_thread/unmute_thread, or
- * mark_not_important/undo_not_important.
+ * Records how far the owner has read the message's conversation. `readThrough`
+ * is the newest received_at the reader showed, so mail that arrived after it
+ * was loaded stays new. The mark only moves forward: a second device or a late
+ * request holding an older copy cannot bring read messages back.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string} id
+ * @param {unknown} readThrough
+ */
+async function markThreadRead(sql, userId, id, readThrough) {
+  if (
+    typeof readThrough !== 'string' ||
+    !ARRIVAL_TIME.test(readThrough) ||
+    Number.isNaN(Date.parse(readThrough))
+  ) {
+    return Response.json({ error: 'A valid read_through is required' }, { status: 400 });
+  }
+  const [thread] = await sql`
+    UPDATE threads t
+    SET read_through_at = GREATEST(t.read_through_at, LEAST(${readThrough}::text::timestamptz, now()))
+    FROM messages m
+    WHERE m.id = ${id} AND m.user_id = ${userId} AND NOT m.is_deleted
+      AND t.id = m.thread_id AND t.user_id = ${userId}
+    RETURNING t.id, to_char(t.read_through_at AT TIME ZONE 'UTC', ${ARRIVAL_FORMAT}) AS read_through
+  `;
+  if (!thread) return Response.json({ error: 'Message not found' }, { status: 404 });
+  return Response.json({ thread });
+}
+
+/**
+ * POST /messages — unsubscribe, label/category edits, mute_thread/unmute_thread,
+ * read_thread, or mark_not_important/undo_not_important.
  * Muting applies to the owned message's entire conversation and clears queued alerts.
  *
  * @param {import('postgres').Sql} sql
@@ -894,6 +933,10 @@ export async function postMessage(sql, userId, body, deps) {
     });
     if (!thread) return Response.json({ error: 'Message not found' }, { status: 404 });
     return Response.json({ thread });
+  }
+
+  if (action === 'read_thread') {
+    return markThreadRead(sql, userId, id, body.read_through);
   }
 
   if (action === 'add_label' || action === 'remove_label') {
