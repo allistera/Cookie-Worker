@@ -31,7 +31,7 @@ describe.skipIf(!databaseUrl)(
     let legacyDeliveries;
 
     beforeAll(async () => {
-      sql = postgres(databaseUrl, { infer: true, max: 2 });
+      sql = postgres(databaseUrl, { max: 2 });
       await sql.unsafe(`
       CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
       CREATE TABLE users (id uuid PRIMARY KEY);

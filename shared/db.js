@@ -19,9 +19,6 @@ export function createSql(databaseUrl) {
     // asking the driver for TLS makes every connect fail and retry until the
     // invocation dies with "Too many subrequests".
     sql = postgres(databaseUrl, {
-      // v4 leaves parameter types to the server. infer keeps v3's JavaScript
-      // typing for dates, booleans, bytea, bigints, and arrays.
-      infer: true,
       prepare: false,
       max: 1,
       idle_timeout: 20,

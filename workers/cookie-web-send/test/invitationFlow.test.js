@@ -79,7 +79,6 @@ describe.skipIf(!databaseUrl)('calendar invitations on PostgreSQL', () => {
 
   beforeAll(async () => {
     sql = postgres(/** @type {string} */ (databaseUrl), {
-      infer: true,
       max: 1,
       connection: { search_path: SCHEMA, statement_timeout: 10000 },
       onnotice: () => {},

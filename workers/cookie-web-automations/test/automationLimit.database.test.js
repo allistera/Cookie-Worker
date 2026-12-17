@@ -21,13 +21,11 @@ test.skipIf(!databaseUrl)(
   async () => {
     const schema = `automation_limit_${Date.now()}`;
     const admin = postgres(/** @type {string} */ (databaseUrl), {
-      infer: true,
       max: 1,
       onnotice: () => {},
     });
     const connect = () =>
       postgres(/** @type {string} */ (databaseUrl), {
-        infer: true,
         max: 1,
         connection: { search_path: schema },
       });
