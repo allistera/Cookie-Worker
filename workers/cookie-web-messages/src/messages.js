@@ -64,14 +64,20 @@ export function fetchOwnedMessageBody(sql, id, userId) {
              FROM (
                SELECT older.id, older.from_name, older.from_address, older.snippet,
                       to_char(older.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS sent_at,
-                      to_char(older.created_at AT TIME ZONE 'UTC', ${ARRIVAL_FORMAT}) AS received_at,
+                      to_char(COALESCE(older.released_at, older.created_at) AT TIME ZONE 'UTC',
+                              ${ARRIVAL_FORMAT}) AS received_at,
                       older.is_sent, older.sent_at AS sort_at
                FROM messages older
                WHERE older.thread_id = m.thread_id AND older.user_id = m.user_id
                  AND NOT older.is_deleted AND older.screening_status = 'allowed'
-               -- Keep the newest messages of a long thread; json_agg puts
-               -- them back in reading order.
-               ORDER BY older.sent_at DESC
+               -- Keep the newest messages of a long thread, and before them
+               -- what arrived since it was read: a late reply can carry an
+               -- older date than everything kept. json_agg puts them back in
+               -- reading order.
+               ORDER BY COALESCE(
+                          COALESCE(older.released_at, older.created_at) > t.read_through_at, false
+                        ) DESC,
+                        older.sent_at DESC
                LIMIT ${MAX_THREAD_MESSAGES}
              ) thread_row
            ), '[]'::json) AS thread,

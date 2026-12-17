@@ -124,7 +124,9 @@ on every `GET /messages`, so deploying it first breaks the reader.
 seen in a conversation. `GET /messages?id=<UUID>` returns it as
 `thread_read_through` (`null` until the conversation is first opened) and gives
 each `thread` entry a `received_at` to compare with it. Both are UTC with
-microseconds, so they compare as text.
+microseconds, so they compare as text. Mail released from sender screening counts
+as arriving when it was released (`messages.released_at`, stamped by a trigger).
+A conversation over the 50-message limit keeps unread arrivals first.
 
 `POST /messages` with `{ "id": "<message UUID>", "action": "read_thread",
 "read_through": "<received_at>" }` moves the mark and returns `thread` with its

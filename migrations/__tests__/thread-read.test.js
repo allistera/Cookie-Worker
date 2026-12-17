@@ -28,6 +28,10 @@ describe.skipIf(!database)('reading a conversation on PostgreSQL', () => {
   beforeAll(async () => {
     sql = postgres(database, { max: 1 });
     await sql.unsafe(`
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF;
+        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated; END IF;
+      END $$;
       CREATE TABLE users (id uuid PRIMARY KEY);
       CREATE TABLE threads (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid REFERENCES users(id),
         is_muted boolean NOT NULL DEFAULT false, ai_summary text, ai_summary_message_id uuid);
@@ -46,7 +50,9 @@ describe.skipIf(!database)('reading a conversation on PostgreSQL', () => {
     await sql.unsafe(await readFile(migration, 'utf8'));
   });
   afterAll(async () => {
-    if (created) await sql.unsafe('DROP TABLE IF EXISTS attachments, messages, threads, users');
+    if (created)
+      await sql.unsafe(`DROP TABLE IF EXISTS attachments, messages, threads, users;
+        DROP FUNCTION IF EXISTS stamp_message_released_at()`);
     await sql?.end();
   });
   beforeEach(async () => {
@@ -86,6 +92,35 @@ describe.skipIf(!database)('reading a conversation on PostgreSQL', () => {
     const body = await open(late);
     const unseen = body.thread.filter((message) => message.received_at > body.thread_read_through);
     expect(unseen.map((message) => message.id)).toEqual([late]);
+  });
+
+  it('keeps a late arrival with an old date in a conversation over the limit', async () => {
+    await sql`
+      INSERT INTO messages (user_id, thread_id, sent_at, created_at)
+      SELECT ${owner}, ${thread}, at, at
+      FROM generate_series(1, 60) n, LATERAL (SELECT ${FIRST}::text::timestamptz + n * interval '1 minute' AS at) t`;
+    const before = await open();
+    expect(before.thread).toHaveLength(50);
+    await read(before.thread.at(-1).received_at);
+    const late = await arrive(SECOND, { sent_at: '2020-01-01T00:00:00Z' });
+    const { thread: shown } = await open();
+    expect(shown).toHaveLength(50);
+    expect(shown[0]).toMatchObject({ id: late, received_at: SECOND });
+  });
+
+  it('counts mail released from screening as new, though it was stored earlier', async () => {
+    const held = await arrive(FIRST, { screening_status: 'held' });
+    await arrive(SECOND);
+    await read(SECOND);
+    await sql`UPDATE messages SET screening_status = 'blocked' WHERE id = ${held}`;
+    expect((await open()).thread.map((message) => message.id)).not.toContain(held);
+
+    await sql`UPDATE messages SET screening_status = 'allowed'`;
+    const body = await open();
+    const unseen = body.thread.filter((message) => message.received_at > body.thread_read_through);
+    expect(unseen.map((message) => message.id)).toEqual([held]);
+    await read(unseen[0].received_at);
+    expect(await readThrough()).toBe(unseen[0].received_at);
   });
 
   it('never moves back, nor past the present', async () => {

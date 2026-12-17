@@ -834,7 +834,7 @@ describe('getMessage', () => {
     fetchOwnedMessageBody(sql, MESSAGE_ID, USER_ID);
 
     const text = sql.calls[0].text.replace(/\s+/g, ' ');
-    expect(text).toContain('ORDER BY older.sent_at DESC LIMIT ?');
+    expect(text).toContain('older.sent_at DESC LIMIT ?');
     expect(text).toContain('ORDER BY thread_row.sort_at ASC');
   });
 
