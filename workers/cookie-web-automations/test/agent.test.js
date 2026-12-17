@@ -56,6 +56,30 @@ describe('runAgent', () => {
     expect(api.requests).toHaveLength(1);
   });
 
+  // COOKIE-WEB-26: one slow answer ended the whole run.
+  test.each([
+    ['timed out', () => new DOMException('The operation was aborted', 'AbortError'), 2],
+    ['lost its connection', () => new TypeError('fetch failed'), 2],
+  ])('asks once more when a step %s', async (_name, failure, requests) => {
+    vi.useFakeTimers();
+    try {
+      const api = createResponsesApi([modelAnswer({ succeeded: true, summary: 'Done.' })]);
+      const fetchImpl = vi.fn(api.fetchImpl).mockRejectedValueOnce(failure());
+      const result = run({ fetchImpl });
+      await vi.runAllTimersAsync();
+      await expect(result).resolves.toMatchObject({ summary: 'Done.' });
+      expect(fetchImpl).toHaveBeenCalledTimes(requests);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('does not ask again when OpenAI refuses', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ error: {} }, { status: 429 }));
+    await expect(run({ fetchImpl })).rejects.toMatchObject({ status: 429 });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
   test('asks with the task, the tools and the outcome format, keeping nothing at OpenAI', async () => {
     const api = createResponsesApi([modelAnswer({ succeeded: true, summary: 'Done.' })]);
 

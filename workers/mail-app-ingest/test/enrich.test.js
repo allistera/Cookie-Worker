@@ -651,7 +651,37 @@ describe('AI enrichment', () => {
     const failure = sql.queries.find((query) => query.text.includes('enrichment_failed'));
     expect(failure).toBeDefined();
     // Each failed run is counted so recovery stops after MAX_ENRICHMENT_ATTEMPTS.
-    expect(failure.text).toContain('enrichment_attempts = message_ai.enrichment_attempts + 1');
+    expect(failure.text).toContain(
+      'enrichment_attempts = message_ai.enrichment_attempts + EXCLUDED.enrichment_attempts',
+    );
+  });
+
+  // COOKIE-WEB-22: mail that arrived while the account had no credit used up
+  // its attempts and was never classified.
+  test.each([
+    [401, 0],
+    [429, 0],
+    [503, 0],
+    [400, 1],
+  ])('a %i from OpenAI counts as %i attempts', async (status, counted) => {
+    const sql = createMockSql();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: false, status, json: async () => ({}) })),
+    );
+    await expect(
+      enrichMessage(
+        sql,
+        { messageId: '<id>', fromAddress: 'a@b.com', subject: 'Hi', bodyText: 'Body' },
+        'message-1',
+        'key',
+      ),
+    ).rejects.toThrow();
+    const failure = sql.queries.find((query) => query.text.includes('enrichment_failed'));
+    expect(failure.values.at(-1)).toBe(counted);
+    // A run OpenAI turned away gives its slot of the daily budget back.
+    const returned = sql.queries.filter((query) => query.text.includes('request_count - 1'));
+    expect(returned).toHaveLength(counted ? 0 : 1);
   });
 
   test('retries a transient classification failure within the run', async () => {

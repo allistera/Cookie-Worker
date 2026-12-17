@@ -627,6 +627,11 @@ const UNAUTHENTICATED_SENDER_ERROR = /non-authenticated emails cannot be forward
 // point at Cookie's own forwarding path and stay reported.
 const UNSOLICITED_MAIL_ERROR = /likely unsolicited mail/iu;
 
+// Gmail's own DMARC refusal, "550 5.7.26 Unauthenticated email from <domain> is
+// not accepted due to domain's DMARC policy", for mail Cloudflare let through.
+const DMARC_REFUSAL_ERROR =
+  /unauthenticated email from \S+ is not accepted due to domain's dmarc/iu;
+
 const PERMANENT_FORWARD_ERRORS = [
   // Cloudflare includes the upstream SMTP result in this fixed wrapper.
   // A permanent 5xx refusal cannot be repaired by redelivering the same mail.
@@ -638,13 +643,16 @@ const PERMANENT_FORWARD_ERRORS = [
 /**
  * A permanent forward failure that is the sender's doing rather than a fault
  * in Cookie's configuration: logged, never reported (Sentry COOKIE-WEB-9 for
- * unauthenticated senders, COOKIE-WEB-1T for mail Gmail refused as spam).
+ * unauthenticated senders, COOKIE-WEB-1T for mail Gmail refused as spam,
+ * COOKIE-WEB-1Z for mail Gmail refused under the sender's DMARC policy).
  *
  * @param {unknown} err
  */
 function isSenderCausedForwardError(err) {
   const text = err instanceof Error ? err.message : String(err);
-  return UNAUTHENTICATED_SENDER_ERROR.test(text) || UNSOLICITED_MAIL_ERROR.test(text);
+  return [UNAUTHENTICATED_SENDER_ERROR, UNSOLICITED_MAIL_ERROR, DMARC_REFUSAL_ERROR].some(
+    (pattern) => pattern.test(text),
+  );
 }
 
 /**

@@ -98,9 +98,8 @@ describe('getConnection', () => {
       token: 'access-2',
       tokens: () => ({ json: { access_token: 'access-2', expires_in: 3600 } }),
     });
-    const sql = createMockSql([
-      [{ auth: 'oauth', credentials: await seal({ ...OAUTH_CREDENTIALS, expiresAt: 1 }) }],
-    ]);
+    const row = { auth: 'oauth', credentials: await seal({ ...OAUTH_CREDENTIALS, expiresAt: 1 }) };
+    const sql = createMockSql([[row], [row]]);
 
     const response = await getConnection(sql, USER, 'todoist', ENV, NOW, request);
 
@@ -109,12 +108,44 @@ describe('getConnection', () => {
       grant_type: 'refresh_token',
       refresh_token: 'refresh-1',
     });
-    expect(sql.calls[1].text).toContain('UPDATE mcp_connections SET credentials');
-    expect(await open(sql.calls[1].values[0])).toMatchObject({
+    expect(sql.begin).toHaveBeenCalledOnce();
+    expect(sql.calls[1].text).toContain('FOR UPDATE');
+    expect(sql.calls[2].text).toContain('UPDATE mcp_connections SET credentials');
+    expect(await open(sql.calls[2].values[0])).toMatchObject({
       accessToken: 'access-2',
       refreshToken: 'refresh-1',
       expiresAt: NOW.getTime() + 3600_000,
     });
+  });
+
+  // Todoist withdrew the sign-in when two automations used one refresh token.
+  test('takes the tokens another run saved instead of using the refresh token again', async () => {
+    const { request, requests } = createMcpServer({ token: 'access-2' });
+    const before = await seal({ ...OAUTH_CREDENTIALS, expiresAt: 1 });
+    const after = await seal({
+      ...OAUTH_CREDENTIALS,
+      accessToken: 'access-2',
+      refreshToken: 'refresh-2',
+    });
+    const sql = createMockSql([[{ auth: 'oauth', credentials: before }], [{ credentials: after }]]);
+
+    const response = await getConnection(sql, USER, 'todoist', ENV, NOW, request);
+
+    expect((await response.json()).connection.tools).toEqual(TOOLS);
+    expect(requests.some((sent) => sent.body.grant_type === 'refresh_token')).toBe(false);
+    expect(sql.calls).toHaveLength(2);
+  });
+
+  test('says a connection removed while it was being refreshed is gone', async () => {
+    const { request } = createMcpServer();
+    const credentials = await seal({ ...OAUTH_CREDENTIALS, expiresAt: 1 });
+    const sql = createMockSql([[{ auth: 'oauth', credentials }], []]);
+
+    const response = await getConnection(sql, USER, 'todoist', ENV, NOW, request);
+
+    expect((await response.json()).connection.toolsError).toBe(
+      'Todoist is not connected. Connect it in Connections.',
+    );
   });
 
   test('refreshes once when the server turns a token away, then asks to connect again', async () => {
@@ -123,7 +154,8 @@ describe('getConnection', () => {
       token: 'never',
       tokens: () => ({ json: { access_token: 'access-2' } }),
     });
-    const sql = createMockSql([[{ auth: 'oauth', credentials: await seal(OAUTH_CREDENTIALS) }]]);
+    const row = { auth: 'oauth', credentials: await seal(OAUTH_CREDENTIALS) };
+    const sql = createMockSql([[row], [row]]);
 
     const response = await getConnection(sql, USER, 'todoist', ENV, NOW, request);
 

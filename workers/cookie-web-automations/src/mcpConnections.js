@@ -149,10 +149,28 @@ export async function openConnection(
   if (!key || !credentials) {
     throw new ConnectionError('The saved sign-in could not be read. Connect again.');
   }
-  const saved = credentials;
+  let saved = credentials;
   const canRefresh = Boolean(saved.refreshToken && saved.tokenEndpoint && saved.clientId);
   let token = saved.accessToken;
-  const refresh = async () => {
+  // A refresh token works once: a server that sees one again can withdraw the
+  // whole sign-in. Two runs may find the same access token run out, so the row
+  // is locked, and whoever comes second takes the tokens the first one saved.
+  const refreshLocked = async (/** @type {import('postgres').TransactionSql} */ tx) => {
+    const [row] = await tx`
+      SELECT credentials FROM mcp_connections
+      WHERE user_id = ${userId} AND server = ${server.id}
+      FOR UPDATE
+    `;
+    if (!row?.credentials) {
+      throw new ConnectionError(`${server.name} is not connected. Connect it in Connections.`);
+    }
+    if (row.credentials !== stored) {
+      saved = JSON.parse(await decryptToken(row.credentials, key));
+      if (saved.accessToken !== token) {
+        token = saved.accessToken;
+        return;
+      }
+    }
     const tokens = await refreshTokens(
       {
         tokenEndpoint: /** @type {string} */ (saved.tokenEndpoint),
@@ -168,11 +186,12 @@ export async function openConnection(
     );
     token = tokens.accessToken;
     const sealed = await encryptToken(JSON.stringify({ ...saved, ...tokens }), key);
-    await sql`
+    await tx`
       UPDATE mcp_connections SET credentials = ${sealed}, updated_at = ${now}
       WHERE user_id = ${userId} AND server = ${server.id}
     `;
   };
+  const refresh = () => sql.begin(refreshLocked);
 
   let refreshed = false;
   try {
@@ -190,6 +209,7 @@ export async function openConnection(
       return await openSession(server.url, { token, request });
     }
   } catch (error) {
+    if (error instanceof ConnectionError) throw error;
     const refused =
       (error instanceof McpError && (error.status === 401 || error.status === 403)) ||
       (error instanceof Error && error.name === 'OAuthError');
