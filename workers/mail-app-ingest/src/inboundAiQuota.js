@@ -17,3 +17,17 @@ export async function claimInboundAiRequest(sql, userId) {
     throw new InboundAiQuotaExceeded();
   }
 }
+
+/**
+ * Gives back the slot of a run OpenAI turned away. It cost nothing, and without
+ * this an outage would spend the day's budget on retries and leave mail waiting
+ * after OpenAI is back. The count stays above zero, which the table requires.
+ *
+ * @param {import('postgres').Sql} sql @param {string} userId
+ */
+export async function returnInboundAiRequest(sql, userId) {
+  await sql`
+    UPDATE api_rate_limits SET request_count = request_count - 1, updated_at = now()
+    WHERE user_id = ${userId} AND scope = 'inbound-ai' AND request_count > 1
+  `;
+}

@@ -679,6 +679,9 @@ describe('AI enrichment', () => {
     ).rejects.toThrow();
     const failure = sql.queries.find((query) => query.text.includes('enrichment_failed'));
     expect(failure.values.at(-1)).toBe(counted);
+    // A run OpenAI turned away gives its slot of the daily budget back.
+    const returned = sql.queries.filter((query) => query.text.includes('request_count - 1'));
+    expect(returned).toHaveLength(counted ? 0 : 1);
   });
 
   test('retries a transient classification failure within the run', async () => {

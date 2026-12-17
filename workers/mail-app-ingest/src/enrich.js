@@ -1,4 +1,8 @@
-import { claimInboundAiRequest, InboundAiQuotaExceeded } from './inboundAiQuota.js';
+import {
+  claimInboundAiRequest,
+  InboundAiQuotaExceeded,
+  returnInboundAiRequest,
+} from './inboundAiQuota.js';
 import { ResponsesApiError, parseOutputJson, requestResponses } from '../../../shared/openai.js';
 import { ensurePaperTrailLabel } from '../../../shared/paperTrailLabel.js';
 import { retryWithBackoff } from '../../../shared/retry.js';
@@ -529,7 +533,9 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
     // not be flipped to 'failed', or the recovery sweep would retry it on
     // every tick for nothing. Counting the failure lets the sweep stop after
     // MAX_ENRICHMENT_ATTEMPTS.
-    const counted = isOpenAiUnavailable(error) ? 0 : 1;
+    const turnedAway = isOpenAiUnavailable(error);
+    if (turnedAway) await returnInboundAiRequest(sql, state.user_id).catch(() => undefined);
+    const counted = turnedAway ? 0 : 1;
     await sql`
       INSERT INTO message_ai (
         message_id, status, provider, model, prompt_version, error_code,
