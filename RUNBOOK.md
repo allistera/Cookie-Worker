@@ -242,6 +242,8 @@ For storage or delivery failures, inspect Worker logs and Sentry first. If neede
 
 Use the Cloudflare dashboard or `npx wrangler rollback --config workers/mail-app-ingest/wrangler.jsonc` to restore the last known-good Worker version.
 
+The next deploy of a Worker that was rolled back must go one Worker at a time with **after_rollback** ticked in the `Deploy` workflow. Without it the run stops at "Secret edit failed", because Cloudflare will not change secrets while the newest version is not the live one.
+
 Avoid rolling back database migrations during an incident. The AI schema changes are additive and safe to leave in place while the Worker is reverted.
 
 ## Task subtree repair

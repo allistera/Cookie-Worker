@@ -9,6 +9,11 @@ on:
         required: true
         default: all
         type: string
+      after_rollback:
+        description: The Worker was rolled back, so deploy its code before its secrets
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -159,6 +164,18 @@ jobs:
         env:
           SELECTED_WORKER: ${{ inputs.worker }}
         run: npm run dry-run -- "$SELECTED_WORKER"
+
+      # Cloudflare refuses to change secrets while a Worker's newest version is
+      # not the live one, which is how a rollback leaves it. Deploying first,
+      # with the secrets it already has, lets the Worker's own step below sync.
+      - name: Deploy code after a rollback
+        if: inputs.after_rollback && inputs.worker != 'all'
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: workers/${{ inputs.worker }}
+          command: deploy
 
       - name: Deploy cookie-web-ai and synchronize its secrets
         if: inputs.worker == 'all' || inputs.worker == 'cookie-web-ai'
