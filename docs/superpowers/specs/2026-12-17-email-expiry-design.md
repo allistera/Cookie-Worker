@@ -1,6 +1,6 @@
 # Email Expiry design
 
-Status: awaiting approval. Covers Cookie-Worker, Cookie-Web and Cookie-Docs.
+Status: approved 2026-12-17. Covers Cookie-Worker, Cookie-Web and Cookie-Docs.
 
 ## Intent
 
@@ -10,7 +10,7 @@ assumed reason is to keep the inbox and search free of dead mail without manual
 tidying.
 
 **Decided by the owner:** existing mail does not need to be covered.
-Everything else below is a proposal until this document is approved.
+They approved the rest of this document as written.
 
 ## Goals
 
@@ -66,6 +66,8 @@ written by a person are not short-lived.
 - Ever snoozed (`scheduled_for` is set), so it cannot vanish as it returns.
 - In a conversation containing a message the owner sent. This also covers
   follow-up reminders, which exist only on sent mail.
+- Being replied to: a saved draft or scheduled send answers it. (Added while
+  planning.)
 - With a private note on the email or its conversation.
 - Held, blocked or spam. Those keep their existing rules.
 - Classified with confidence below 0.9.
