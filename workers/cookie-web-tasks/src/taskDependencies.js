@@ -78,6 +78,13 @@ async function searchBlockers(sql, userId, task, search) {
     FROM task_items t
     WHERE t.user_id = ${userId} AND t.kind = 'task' AND t.completed_at IS NULL
       AND t.id <> ${task}
+      -- Not the task's own parent or sub-task (a link to either is refused),
+      -- nor a sub-task of a finished task, which no list shows any more.
+      AND t.parent_id IS DISTINCT FROM ${task}
+      AND t.id IS DISTINCT FROM (SELECT s.parent_id FROM task_items s
+                                 WHERE s.id = ${task} AND s.user_id = ${userId})
+      AND NOT EXISTS (SELECT 1 FROM task_items p
+                      WHERE p.id = t.parent_id AND p.completed_at IS NOT NULL)
       AND t.content ILIKE ${pattern}
       AND NOT EXISTS (SELECT 1 FROM task_dependencies d
                       WHERE d.task_id = ${task} AND d.blocker_id = t.id)

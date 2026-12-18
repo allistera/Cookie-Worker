@@ -46,7 +46,7 @@ export function createMockSql(results = []) {
     const text = strings.join('?');
     if (
       text.includes('task_dependencies') &&
-      !/^\s*(SELECT|INSERT|UPDATE|DELETE|WITH)\b/.test(text)
+      /^\s*(COALESCE\(\(|EXISTS \(|\(t\.completed_at IS NULL AND EXISTS)/.test(text)
     ) {
       return { __fragment: text };
     }

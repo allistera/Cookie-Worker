@@ -394,6 +394,15 @@ describe.skipIf(!databaseUrl)('0097 task activity on PostgreSQL', () => {
           .filter((name) => name !== 'Lease review'),
       );
       expect(lease).toBeTruthy();
+      // Its own parent and sub-tasks could never be linked, and a sub-task of
+      // a finished task is not in any list to be found again.
+      const parent = await task({ content: 'Move house' });
+      await sql`UPDATE task_items SET parent_id = ${parent} WHERE id = ${waiting}`;
+      await task({ content: 'Label the house keys', parent_id: waiting });
+      const finished = await task({ content: 'Old plan', completed_at: new Date() });
+      await task({ content: 'House viewing', parent_id: finished });
+      await task({ content: 'House insurance' });
+      expect(await search('house')).toEqual(['House insurance']);
     });
 
     it('finds blocked and blocking tasks with a filter', async () => {
