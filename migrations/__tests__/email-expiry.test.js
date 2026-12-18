@@ -2,7 +2,11 @@ import { readFile } from 'node:fs/promises';
 import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getMessage, patchMessage } from '../../workers/cookie-web-messages/src/messages.js';
+import {
+  getMessage,
+  getMessageExpiry,
+  patchMessage,
+} from '../../workers/cookie-web-messages/src/messages.js';
 import {
   PURGE_LIMIT,
   purgeExpiredMail,
@@ -62,18 +66,35 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
         label_id uuid REFERENCES labels(id));
       CREATE TABLE private_notes (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         thread_id uuid, message_id uuid);
-      CREATE TABLE drafts (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), reply_to_message_id uuid);
-      CREATE TABLE scheduled_sends (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), reply_to_message_id uuid);
+      CREATE TABLE drafts (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        reply_to_message_id uuid REFERENCES messages(id) ON DELETE SET NULL);
+      CREATE TABLE scheduled_sends (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        reply_to_message_id uuid REFERENCES messages(id) ON DELETE SET NULL);
+      CREATE TABLE commitments (message_id uuid REFERENCES messages(id) ON DELETE CASCADE,
+        status text NOT NULL DEFAULT 'open');
+      CREATE TABLE calendar_invitations (message_id uuid REFERENCES messages(id) ON DELETE SET NULL);
     `);
     created = true;
     await sql`INSERT INTO users (id) VALUES (${owner})`;
     await sql.unsafe(await readFile(new URL('../0132_email_expiry.sql', import.meta.url), 'utf8'));
+    // The inbox ping the migration regenerates, wired as 0090 wires it.
+    await sql.unsafe(`
+      CREATE SCHEMA IF NOT EXISTS realtime;
+      CREATE TABLE IF NOT EXISTS realtime.pings (topic text);
+      CREATE OR REPLACE FUNCTION realtime.send(jsonb, text, text, boolean) RETURNS void
+        LANGUAGE sql AS 'INSERT INTO realtime.pings (topic) VALUES ($3)';
+      CREATE TRIGGER messages_notify_update AFTER UPDATE ON messages
+        REFERENCING NEW TABLE AS changed_new OLD TABLE AS changed_old
+        FOR EACH STATEMENT EXECUTE FUNCTION notify_inbox_updated_statement();
+    `);
   });
   afterAll(async () => {
     if (created)
-      await sql.unsafe(`DROP FUNCTION IF EXISTS message_expires_at(uuid);
-        DROP TABLE IF EXISTS attachments, scheduled_sends, drafts, private_notes, message_labels, labels,
-          message_ai, messages, threads, users`);
+      await sql.unsafe(`DROP FUNCTION IF EXISTS message_expires_at(uuid), message_expiry_due(uuid);
+        DROP SCHEMA IF EXISTS realtime CASCADE;
+        DROP TABLE IF EXISTS attachments, commitments, calendar_invitations, scheduled_sends, drafts, private_notes, message_labels, labels,
+          message_ai, messages, threads, users;
+        DROP FUNCTION IF EXISTS notify_inbox_updated_statement()`);
     await sql?.end();
   });
   beforeEach(async () => {
@@ -82,24 +103,34 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
   });
   afterEach(async () => {
     vi.restoreAllMocks();
-    await sql`TRUNCATE threads, labels, private_notes, drafts, scheduled_sends CASCADE`;
+    await sql`TRUNCATE threads, labels, private_notes CASCADE`;
   });
 
   /** @param {any} emailExpiry */
   const settings = (emailExpiry) =>
     sql`UPDATE users SET prefs = ${sql.json({ emailExpiry })} WHERE id = ${owner}`;
 
-  /** An email that expired six days ago unless told otherwise. */
+  /**
+   * An email that expired six days ago unless told otherwise, and has been due
+   * to expire since it arrived. `armed: null` is mail no sweep has seen yet.
+   */
   async function arrive({
     type = 'promotion',
     age = 20,
     processed = age,
     verdict = 'inbox',
+    armed = age,
     ...values
   } = {}) {
     const [thread] = await sql`INSERT INTO threads DEFAULT VALUES RETURNING id`;
     const [message] = await sql`
-      INSERT INTO messages ${sql({ user_id: owner, thread_id: thread.id, created_at: at(daysAgo(age)), ...values })}
+      INSERT INTO messages ${sql({
+        user_id: owner,
+        thread_id: thread.id,
+        created_at: at(daysAgo(age)),
+        expiry_armed_at: armed === null ? null : at(daysAgo(armed)),
+        ...values,
+      })}
       RETURNING id, thread_id`;
     await sql`INSERT INTO message_ai (message_id, spam_verdict, processed_at, expiry_type)
       VALUES (${message.id}, ${verdict}, ${at(daysAgo(processed))}, ${type})`;
@@ -192,6 +223,11 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
       'with a scheduled reply',
       (m) => sql`INSERT INTO scheduled_sends (reply_to_message_id) VALUES (${m.id})`,
     ],
+    ['with an open commitment', (m) => sql`INSERT INTO commitments (message_id) VALUES (${m.id})`],
+    [
+      'carrying a calendar invitation',
+      (m) => sql`INSERT INTO calendar_invitations (message_id) VALUES (${m.id})`,
+    ],
     [
       'in Paper Trail',
       async (m) => {
@@ -234,8 +270,8 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
   it('deletes at most one batch per tick', async () => {
     await sql`
       WITH t AS (INSERT INTO threads (id) SELECT gen_random_uuid() FROM generate_series(1, ${PURGE_LIMIT + 1}) RETURNING id),
-        m AS (INSERT INTO messages (user_id, thread_id, created_at)
-          SELECT ${owner}, id, ${at(daysAgo(20))} FROM t RETURNING id)
+        m AS (INSERT INTO messages (user_id, thread_id, created_at, expiry_armed_at)
+          SELECT ${owner}, id, ${at(daysAgo(20))}, ${at(daysAgo(20))} FROM t RETURNING id)
       INSERT INTO message_ai (message_id, expiry_type, processed_at)
       SELECT id, 'promotion', ${at(daysAgo(20))} FROM m`;
     const left = async () =>
@@ -246,17 +282,123 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
     expect(await left()).toBe(0);
   });
 
-  // The sweep rechecks in a second statement, whose snapshot sees what was
-  // committed after it chose its candidates.
-  it('keeps mail replied to after it was chosen', async () => {
+  // Choosing locks the message and its conversation, so a reply, draft or
+  // note cannot land between choosing and deleting: it waits its turn.
+  it('holds off a reply to mail it is deleting', async () => {
     const message = await arrive();
-    await sweep(() =>
-      interrupted(
-        () =>
-          sql`INSERT INTO messages (user_id, thread_id, is_sent) VALUES (${owner}, ${message.thread}, true)`,
-      ),
-    );
+    const other = postgres(String(database), { max: 1 });
+    /** @type {Promise<any> | undefined} */
+    let reply;
+    let landedEarly = true;
+    try {
+      await sweep(() =>
+        interrupted(4, async () => {
+          reply = other`INSERT INTO messages (user_id, thread_id, is_sent)
+            VALUES (${owner}, ${message.thread}, true)`.then(() => 'landed');
+          landedEarly =
+            (await Promise.race([reply, new Promise((r) => setTimeout(r, 300, 'waiting'))])) ===
+            'landed';
+        }),
+      );
+      expect(landedEarly).toBe(false);
+      expect(await reply).toBe('landed');
+      expect(await isDeleted(message)).toBe(true);
+    } finally {
+      await other.end();
+    }
+  });
+
+  // The settings are not covered by those locks; the second statement's
+  // snapshot is what sees them.
+  it('keeps mail whose type is switched off after it was chosen', async () => {
+    const message = await arrive();
+    await sweep(() => interrupted(4, () => settings({ promotion: { ...ON, enabled: false } })));
     expect(await isDeleted(message)).toBe(false);
+  });
+
+  describe('a day’s notice', () => {
+    it('is given to mail no sweep has seen', async () => {
+      const message = await arrive({ armed: null });
+      expect(await expiresAt(message)).toBeGreaterThanOrEqual(now + DAY);
+      await sweep();
+      expect(await isDeleted(message)).toBe(false);
+      expect(await expiresAt(message)).toBeGreaterThanOrEqual(now + DAY);
+      await sql`UPDATE messages SET expiry_armed_at = now() - interval '25 hours'`;
+      await sweep();
+      expect(await isDeleted(message)).toBe(true);
+    });
+
+    it.each([
+      [
+        'a star',
+        (m) => sql`UPDATE messages SET is_starred = true WHERE id = ${m.id}`,
+        (m) => sql`UPDATE messages SET is_starred = false WHERE id = ${m.id}`,
+      ],
+      [
+        'a snooze',
+        (m) => sql`UPDATE messages SET scheduled_for = now() + interval '1 day' WHERE id = ${m.id}`,
+        (m) => sql`UPDATE messages SET scheduled_for = NULL WHERE id = ${m.id}`,
+      ],
+      [
+        'a draft reply',
+        (m) => sql`INSERT INTO drafts (reply_to_message_id) VALUES (${m.id})`,
+        () => sql`TRUNCATE drafts`,
+      ],
+      [
+        'a note',
+        (m) => sql`INSERT INTO private_notes (message_id) VALUES (${m.id})`,
+        () => sql`TRUNCATE private_notes`,
+      ],
+    ])(
+      'starts again when old mail loses %s',
+      async (
+        _name,
+        /** @type {(m: any) => any} */ protect,
+        /** @type {(m: any) => any} */ expose,
+      ) => {
+        const message = await arrive();
+        await protect(message);
+        await sweep();
+        await expose(message);
+        expect(await expiresAt(message)).toBeGreaterThanOrEqual(now + DAY);
+        await sweep();
+        await sweep();
+        expect(await isDeleted(message)).toBe(false);
+        expect(await expiresAt(message)).toBeGreaterThanOrEqual(now + DAY - 5);
+      },
+    );
+
+    it('does not start again for mail that stayed due to expire', async () => {
+      const message = await arrive({ age: 13 });
+      await sweep();
+      const [row] = await sql`SELECT expiry_armed_at FROM messages WHERE id = ${message.id}`;
+      expect(Math.round(row.expiry_armed_at.getTime() / 1000)).toBe(daysAgo(13));
+    });
+  });
+
+  it('survives settings no date can be made from', async () => {
+    const message = await arrive();
+    await settings({ promotion: { ...ON, enabledAt: 1e300, daysChangedAt: -1e15 } });
+    expect(await expiresAt(message)).toBeNull();
+    await settings({ promotion: { ...ON, daysChangedAt: 1e300 } });
+    expect(await expiresAt(message)).toBe(daysAgo(6));
+  });
+
+  it('tells the owner’s other tabs about a Keep and a deletion, not about its own bookkeeping', async () => {
+    const pings = async () => {
+      const rows = await sql`DELETE FROM realtime.pings RETURNING topic`;
+      return rows.map((row) => row.topic);
+    };
+    const message = await arrive({ armed: null });
+    await pings();
+    await sweep();
+    expect(await pings()).toEqual([]);
+    await patchMessage(sql, owner, { id: message.id, is_kept: true });
+    expect(await pings()).toEqual([`inbox:${owner}`]);
+    await arrive();
+    await pings();
+    await sweep();
+    expect(await pings()).toEqual([`inbox:${owner}`]);
   });
 
   it('skips mail being changed as it runs, then respects the change', async () => {
@@ -285,13 +427,31 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
     expect(stranger.status).toBe(404);
     expect((await open()).expires_at).not.toBeNull();
 
+    const lookup = await getMessageExpiry(sql, owner, message.id);
+    expect(await lookup.json()).toEqual({ expiry_type: 'promotion', expires_at: at(daysAgo(-4)) });
+    expect((await getMessageExpiry(sql, crypto.randomUUID(), message.id)).status).toBe(404);
+
     const kept = await patchMessage(sql, owner, { id: message.id, is_kept: true });
     expect(kept.status).toBe(200);
     expect((await open()).expires_at).toBeNull();
   });
 
-  /** A client that runs `between` before its transaction's second statement. */
-  function interrupted(/** @type {() => any} */ between) {
+  it('brings back mail that was deleted just before the owner kept it', async () => {
+    const message = await arrive();
+    await sweep();
+    expect(await isDeleted(message)).toBe(true);
+    const kept = await patchMessage(sql, owner, { id: message.id, is_kept: true });
+    expect((await kept.json()).message).toMatchObject({ is_deleted: false });
+    await sweep();
+    expect(await isDeleted(message)).toBe(false);
+    // Any other change leaves deleted mail deleted.
+    await sql`UPDATE messages SET is_deleted = true WHERE id = ${message.id}`;
+    await patchMessage(sql, owner, { id: message.id, is_starred: true });
+    expect(await isDeleted(message)).toBe(true);
+  });
+
+  /** A client that runs `between` before the given statement of its transaction. */
+  function interrupted(/** @type {number} */ statement, /** @type {() => any} */ between) {
     const client = postgres(String(database), { max: 1 });
     const begin = client.begin.bind(client);
     client.begin = /** @type {any} */ (
@@ -299,7 +459,7 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
         begin((tx) => {
           let calls = 0;
           return work(async (/** @type {any} */ ...args) => {
-            if (++calls === 2) await between();
+            if (++calls === statement) await between();
             return /** @type {any} */ (tx)(...args);
           });
         })

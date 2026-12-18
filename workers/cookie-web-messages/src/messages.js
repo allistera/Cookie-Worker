@@ -115,6 +115,30 @@ export function fetchOwnedMessageBody(sql, id, userId) {
 const MAX_THREAD_MESSAGES = 50;
 
 /**
+ * GET /messages/expiry?id=<uuid> — whether and when Email Expiry will delete
+ * the message. The reader asks each time it shows a message it already holds:
+ * the date moves or goes with a reply, a note, a star or a change of
+ * settings, and is unknown until the message has been classified.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string | null} id
+ */
+export async function getMessageExpiry(sql, userId, id) {
+  if (!id || !validId(id)) {
+    return Response.json({ error: 'A valid message id is required' }, { status: 400 });
+  }
+  const [row] = await sql`
+    SELECT ai.expiry_type, message_expires_at(m.id) AS expires_at
+    FROM messages m
+    LEFT JOIN message_ai ai ON ai.message_id = m.id
+    WHERE m.id = ${id} AND m.user_id = ${userId} AND NOT m.is_deleted
+  `;
+  if (!row) return Response.json({ error: 'Message not found' }, { status: 404 });
+  return Response.json({ expiry_type: row.expiry_type, expires_at: row.expires_at });
+}
+
+/**
  * A message's attachments, ordered by filename. The private Blob URL never
  * leaves the server; the client only learns whether the ownership-checked
  * attachment download endpoint can issue a short-lived URL. messageId
@@ -1238,7 +1262,10 @@ export async function patchMessage(sql, userId, body, deps = {}) {
         is_unread   = COALESCE(${is_unread ?? null}::boolean, m.is_unread),
         is_starred  = COALESCE(${is_starred ?? null}::boolean, m.is_starred),
         is_archived = COALESCE(${is_archived ?? null}::boolean, m.is_archived),
-        is_deleted  = COALESCE(${is_deleted ?? null}::boolean, m.is_deleted),
+        -- Keep also brings back a message Email Expiry deleted while its
+        -- notice was still on screen: Cookie has no Trash to find it in.
+        is_deleted  = COALESCE(${is_deleted ?? null}::boolean, m.is_deleted)
+                      AND ${is_kept ?? null}::boolean IS NOT TRUE,
         is_kept     = COALESCE(${is_kept ?? null}::boolean, m.is_kept),
         -- Every column this statement writes (and, via is_spam, the verdict
         -- written after it) is part of the message's search document, so

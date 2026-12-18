@@ -298,6 +298,20 @@ describe('routing', () => {
     expect(response.status).toBe(404);
   });
 
+  test('GET /messages/expiry dispatches to getMessageExpiry', async () => {
+    const found = await worker.fetch(request(`/messages/expiry?id=${MESSAGE_ID}`), env, ctx);
+    // The stubbed sql returns no row: a 404 from the handler, not the router.
+    expect(await found.json()).toEqual({ error: 'Message not found' });
+    const invalid = await worker.fetch(request('/messages/expiry?id=nope'), env, ctx);
+    expect(invalid.status).toBe(400);
+    const posted = await worker.fetch(
+      request(`/messages/expiry?id=${MESSAGE_ID}`, { method: 'POST', body: '{}' }),
+      env,
+      ctx,
+    );
+    expect(posted.status).toBe(405);
+  });
+
   test('PATCH /messages dispatches to patchMessage', async () => {
     const response = await worker.fetch(
       request('/messages', {

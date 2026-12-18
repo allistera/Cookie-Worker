@@ -20,6 +20,7 @@ import {
   getAttachmentContent,
   getCalendarInvite,
   getMessage,
+  getMessageExpiry,
   patchMessage,
   postMessage,
 } from './messages.js';
@@ -115,6 +116,7 @@ async function route(url, request, sql, userId, env, ctx) {
       'contacts',
       'contact-insights',
       'calendar-invite',
+      'expiry',
       'subscriptions',
       'commitments',
       'notes',
@@ -196,6 +198,15 @@ async function route(url, request, sql, userId, env, ctx) {
     return getAttachmentContent(sql, userId, url.searchParams.get('id'), (blobUrl) =>
       get(blobUrl, { access: 'private', token: env.BLOB_READ_WRITE_TOKEN }),
     );
+  }
+
+  if (sub === 'expiry') {
+    if (request.method !== 'GET')
+      return Response.json(
+        { error: 'Method not allowed' },
+        { status: 405, headers: { Allow: 'GET' } },
+      );
+    return getMessageExpiry(sql, userId, url.searchParams.get('id'));
   }
 
   if (sub === 'calendar-invite') {

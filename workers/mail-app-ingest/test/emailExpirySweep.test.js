@@ -40,23 +40,23 @@ describe('purgeExpiredMail', () => {
   });
 
   it('reports how many it deleted and closes its client', async () => {
-    const sql = createMockSql([ROW], [ROW]);
+    const sql = createMockSql([], [], [ROW], [ROW]);
     await purgeExpiredMail(ENV, { createSql: () => sql });
     expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'expired_mail_purged', deleted: 1 }));
     expect(sql.end).toHaveBeenCalledOnce();
   });
 
-  it('stops after the first statement, silently, when nothing has expired', async () => {
-    const sql = createMockSql([]);
+  it('stops before deleting, silently, when nothing has expired', async () => {
+    const sql = createMockSql([], [], []);
     await purgeExpiredMail(ENV, { createSql: () => sql });
-    expect(sql.tx).toHaveBeenCalledOnce();
+    expect(sql.tx).toHaveBeenCalledTimes(3);
     expect(log).not.toHaveBeenCalled();
   });
 
   it('retries a dropped connection on a fresh client', async () => {
     vi.useFakeTimers();
     const first = createMockSql(new Error('Network connection lost.'));
-    const second = createMockSql([ROW], [ROW]);
+    const second = createMockSql([], [], [ROW], [ROW]);
     const createSql = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second);
     const purge = purgeExpiredMail(ENV, { createSql });
     await vi.advanceTimersByTimeAsync(1000);

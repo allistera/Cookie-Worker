@@ -71,6 +71,20 @@ written by a person are not short-lived.
 - With a private note on the email or its conversation.
 - Held, blocked or spam. Those keep their existing rules.
 - Classified with confidence below 0.9.
+- With an open commitment or a calendar invitation attached. (Added after
+  review.)
+
+### A day's notice (added after review)
+
+The rules above say when an email is due. It is deleted no sooner than a day
+after a sweep first found it due to expire, and the count starts again if it
+stops being due in between. So an old email whose star, note, draft reply or
+snooze is removed shows its notice for a day before it goes, and no email is
+deleted on the first sweep that sees it. The sweep records this in
+`messages.expiry_armed_at`; no other Worker has to.
+
+Keep on an email that was deleted while its notice was still on screen brings
+it back.
 
 ### Notice
 
@@ -87,12 +101,15 @@ notice stays and an error is shown.
 - **Migration:** nullable expiry type on `message_ai`; a kept flag on `messages`.
 - **`mail-app-ingest`:** the classifier returns a type and a confidence. A new
   sweep on the 15-minute cron soft-deletes expired mail, at most 500 per tick,
-  clears `search_indexed_at`, and rechecks its conditions on the rows it updates.
+  clears `search_indexed_at`, and locks each email and its conversation while it
+  rechecks, so a reply, note or draft cannot land in between.
   Failures are logged and reported without stopping other sweeps.
 - **Shared rule:** one SQL definition of the delete date, used by both the sweep
   and `cookie-web-messages`, which returns the type and date with an email.
-- **`cookie-web-messages`:** accepts Keep.
-- **`cookie-web-emails`:** `GET`/`PUT /emails/expiry`, stored in `users.prefs`.
+- **`cookie-web-messages`:** accepts Keep, and `GET /messages/expiry?id=` gives
+  the type and date alone, which the notice asks for each time it is shown.
+- **`cookie-web-emails`:** `GET`/`PUT /emails/expiry`, stored in `users.prefs`. A
+  save changes only the types it names.
 - **Cookie-Web:** the settings section and the notice.
 - **Cookie-Docs:** document it and remove the idea from `ideas.md`.
 

@@ -74,6 +74,20 @@ describe('putEmailExpiry', () => {
     expect(sql.stored.other).toEqual({ ...other, days: 2, daysChangedAt: NOW });
   });
 
+  test('a type left out is left as it is', async () => {
+    const promotion = { enabled: true, days: 14, enabledAt: 5, daysChangedAt: 6 };
+    const sql = stubSql({ promotion });
+    const response = await putEmailExpiry(sql, USER_ID, {
+      expiry: { code: { enabled: true, days: 1 } },
+    });
+    expect(sql.stored.promotion).toEqual(promotion);
+    expect((await response.json()).expiry).toEqual({
+      ...OFF,
+      code: { enabled: true, days: 1 },
+      promotion: { enabled: true, days: 14 },
+    });
+  });
+
   test('switching a type off and on again starts afresh', async () => {
     const sql = stubSql({ code: { enabled: true, days: 1, enabledAt: 5, daysChangedAt: 6 } });
     await putEmailExpiry(sql, USER_ID, { expiry: OFF });
@@ -85,7 +99,8 @@ describe('putEmailExpiry', () => {
   test.each([
     [undefined],
     [{}],
-    [{ expiry: { code: OFF.code } }],
+    [{ expiry: {} }],
+    [{ expiry: { codes: OFF.code } }],
     [{ expiry: { ...OFF, code: { enabled: 'yes', days: 1 } } }],
     [{ expiry: { ...OFF, code: { enabled: true, days: 0 } } }],
     [{ expiry: { ...OFF, code: { enabled: true, days: 366 } } }],

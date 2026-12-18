@@ -38,8 +38,9 @@ export async function getEmailExpiry(sql, userId) {
 }
 
 /**
- * PUT /emails/expiry — {expiry: {code, promotion, other}}, each
- * {enabled, days}.
+ * PUT /emails/expiry — {expiry: {code?, promotion?, other?}}, each
+ * {enabled, days}. A type left out is left as it is, so a page that loaded
+ * its settings a while ago cannot undo a change made elsewhere since.
  *
  * Two times are kept for each type. Mail that arrived before enabledAt never
  * expires, so switching a type on cannot delete what is already there, and
@@ -52,14 +53,16 @@ export async function getEmailExpiry(sql, userId) {
  */
 export async function putEmailExpiry(sql, userId, body) {
   const expiry = body?.expiry;
+  const changed = TYPES.filter((type) => expiry?.[type] !== undefined);
   if (
-    !TYPES.every(
-      (type) => typeof expiry?.[type]?.enabled === 'boolean' && validDays(expiry[type].days),
+    !changed.length ||
+    !changed.every(
+      (type) => typeof expiry[type]?.enabled === 'boolean' && validDays(expiry[type].days),
     )
   ) {
     return Response.json(
       {
-        error: `expiry must give ${TYPES.join(', ')} an enabled flag and a whole number of days from ${MIN_DAYS} to ${MAX_DAYS}`,
+        error: `expiry must give one or more of ${TYPES.join(', ')} an enabled flag and a whole number of days from ${MIN_DAYS} to ${MAX_DAYS}`,
       },
       { status: 400 },
     );
@@ -73,10 +76,12 @@ export async function putEmailExpiry(sql, userId, body) {
     const current = settingsFrom(row.settings);
     const next = Object.fromEntries(
       TYPES.map((type) => {
-        const { enabled, days } = expiry[type];
         const stored = row.settings?.[type];
+        const { enabled, days } = expiry[type] ?? current[type];
         const enabledAt =
-          current[type].enabled && Number.isFinite(stored.enabledAt) ? stored.enabledAt : row.now;
+          enabled && current[type].enabled && Number.isFinite(stored.enabledAt)
+            ? stored.enabledAt
+            : row.now;
         const daysChangedAt =
           current[type].days === days && Number.isFinite(stored?.daysChangedAt)
             ? stored.daysChangedAt
