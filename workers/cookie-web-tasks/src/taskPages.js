@@ -8,6 +8,14 @@ import {
 import { blockedByColumn } from './taskDependencies.js';
 import { cleanLabelName } from './taskLabels.js';
 
+// The notes a task was suggested from (Meeting Follow-through), as
+// {id, title}, or null. Only the task panel shows it, so only a detail read
+// pays for the lookup.
+function sourceDocumentColumn(sql) {
+  return sql`(SELECT jsonb_build_object('id', d.id, 'title', d.title) FROM documents d
+      WHERE d.id = t.source_document_id AND d.user_id = t.user_id) AS "sourceDocument",`;
+}
+
 function columns(sql, full = false) {
   return sql`t.id, t.kind, t.project_id AS "projectId", t.parent_id AS "parentId", t.content,
     ${full ? sql`t.description` : sql`left(t.description, 240)`} AS description,
@@ -15,6 +23,7 @@ function columns(sql, full = false) {
     t.duration_minutes AS "durationMinutes", t.labels, to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate", t.priority, t.position,
     t.today_position AS "todayPosition", t.completed_at AS "completedAt", t.created_at AS "createdAt",
     ${blockedByColumn(sql)},
+    ${full ? sourceDocumentColumn(sql) : sql``}
     to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time`;
 }
 

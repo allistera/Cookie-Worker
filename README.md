@@ -70,6 +70,32 @@ writer is waiting on Send. The route has its own quota (scope `reply-coverage`,
 Cookie-Web sends the reply unchecked after either. No migration or new secret is
 needed.
 
+`cookie-web-ai` also provides authenticated `POST /meeting-follow-through` for
+Cookie-Web's Meeting Follow-through, which reads the notes in a document and
+suggests what should happen next. The body is
+`{ "document": { "id": "…", "title": "…", "blocks": [...] }, "today": "YYYY-MM-DD" }`:
+the editor's current draft of a document the caller owns (up to 500 blocks, 1 MB
+and 40,000 characters of text; longer notes are refused with 400 rather than
+cut). It returns
+`{ "tasks": [{ "title", "owner", "mine", "dueDate" }], "decisions": ["…"], "emails": [{ "to": ["…"], "subject", "body" }] }`:
+at most 20 tasks, 15 decisions and 5 emails. `owner` is the name the notes give,
+`mine` says whether the task is the note-taker's (always true when no owner is
+named), and `dueDate` is set only when the notes give a day. `to` holds names or
+addresses as the notes write them; Cookie-Web matches names to contacts. Tasks
+already made from the document (`task_items.source_document_id`, migration
+`0134`) and decisions already listed under a "Decisions" heading are left out.
+Nothing is stored, created or sent by this route. A document with almost no text
+answers with empty lists without a model call or a quota claim. The route has
+its own quota (scope `meeting-follow-through`, 4 a minute per user); over it the
+answer is 429, and an upstream failure is 502. The model is the compose default,
+or `OPENAI_FOLLOW_THROUGH_MODEL` when set. No new secret is needed.
+
+`POST /task-items` on `cookie-web-tasks` accepts `sourceDocumentId`, a document
+the caller owns (404 otherwise), and names it on the new task as
+`sourceDocument: { id, title }`. `GET /task-items?view=detail` returns the same
+field, or `null`. Deleting the document keeps the task
+and clears the link.
+
 `POST /compose` sets `reasoning.effort` to `none` on a reasoning model, as
 `cookie-web-calendar`'s natural-language event drafts do: reasoning tokens share
 the call's output allowance (700 tokens for a draft, 500 for an event) and could

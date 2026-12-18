@@ -16,6 +16,11 @@ import {
   handleDocumentChat,
   MAX_CHAT_BODY_BYTES,
 } from './documentChat.js';
+import {
+  FOLLOW_THROUGH_RATE_LIMIT,
+  handleMeetingFollowThrough,
+  MAX_FOLLOW_THROUGH_BODY_BYTES,
+} from './meetingFollowThrough.js';
 import { COVERAGE_RATE_LIMIT, handleReplyCoverage } from './replyCoverage.js';
 import { handleRuleDraft } from './ruleDraft.js';
 import { handleComposeSuggest, SUGGEST_RATE_LIMIT } from './suggest.js';
@@ -34,11 +39,14 @@ import { configureOpenAi } from '../../../shared/openai.js';
 // typing pause, so they have a higher quota of their own that typing cannot
 // take from the 'ai' scope.
 // Reply coverage runs once per Send of a reply and likewise has its own scope.
+// Meeting follow-through reads a whole document, as document chat does, and
+// takes the same larger body; its scope is its own.
 const ROUTES = {
   'document-chat': {
     handler: handleDocumentChat,
     scope: 'document-chat',
     rateLimit: DOCUMENT_CHAT_RATE_LIMIT,
+    maxBytes: MAX_CHAT_BODY_BYTES,
     notConfigured: 'Document AI chat is not configured',
     unavailable: 'Document AI chat is temporarily unavailable',
     tooMany: 'Too many document AI requests, slow down',
@@ -74,6 +82,15 @@ const ROUTES = {
     notConfigured: 'Reply coverage is not configured',
     unavailable: 'Reply coverage is temporarily unavailable',
     tooMany: 'Too many reply checks, slow down',
+  },
+  'meeting-follow-through': {
+    handler: handleMeetingFollowThrough,
+    scope: 'meeting-follow-through',
+    rateLimit: FOLLOW_THROUGH_RATE_LIMIT,
+    maxBytes: MAX_FOLLOW_THROUGH_BODY_BYTES,
+    notConfigured: 'Meeting follow-through is not configured',
+    unavailable: 'Meeting follow-through is temporarily unavailable',
+    tooMany: 'Too many follow-through requests, slow down',
   },
   summarize: {
     handler: handleSummarize,
@@ -124,10 +141,7 @@ async function route(url, request, sql, userId, env) {
   // their input is known to be usable, right before the OpenAI call.
   let body;
   try {
-    body = await readJsonBody(
-      request,
-      url.pathname === '/document-chat' ? { maxBytes: MAX_CHAT_BODY_BYTES } : {},
-    );
+    body = await readJsonBody(request, 'maxBytes' in config ? { maxBytes: config.maxBytes } : {});
   } catch (error) {
     const errorResponse = bodyErrorResponse(/** @type {Error} */ (error));
     if (errorResponse) return errorResponse;

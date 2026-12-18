@@ -334,10 +334,22 @@ async function createTaskItemUnlocked(sql, userId, body, env) {
   }
   const priority = hasPriority ? body.priority : DEFAULT_PRIORITY;
 
+  // The notes this task was suggested from (Meeting Follow-through). Only a
+  // document the caller owns can be named.
+  const sourceDocumentId = body?.sourceDocumentId ?? null;
+  /** @type {any} */
+  let sourceDocument = null;
+  if (sourceDocumentId !== null) {
+    [sourceDocument] = validId(sourceDocumentId)
+      ? await sql`SELECT id, title FROM documents WHERE id = ${sourceDocumentId} AND user_id = ${userId}`
+      : [];
+    if (!sourceDocument) return Response.json({ error: 'Document not found' }, { status: 404 });
+  }
+
   await registerTaskLabels(sql, userId, metadata.labels);
   const [item] = await sql`
-    INSERT INTO task_items (user_id, project_id, parent_id, content, description, due_date, priority, recurrence, due_time, time_zone, labels, duration_minutes)
-    VALUES (${userId}, ${projectId}, ${parentId}, ${content}, ${description}, ${dueDate}, ${priority}, ${recurrence}, ${metadata.dueTime}::time, ${metadata.timeZone}, ${metadata.labels}::text[], ${durationMinutes})
+    INSERT INTO task_items (user_id, project_id, parent_id, content, description, due_date, priority, recurrence, due_time, time_zone, labels, duration_minutes, source_document_id)
+    VALUES (${userId}, ${projectId}, ${parentId}, ${content}, ${description}, ${dueDate}, ${priority}, ${recurrence}, ${metadata.dueTime}::time, ${metadata.timeZone}, ${metadata.labels}::text[], ${durationMinutes}, ${sourceDocumentId})
     RETURNING id, kind, project_id AS "projectId", parent_id AS "parentId", content, description, recurrence,
               to_char(due_time, 'HH24:MI') AS "dueTime", time_zone AS "timeZone", duration_minutes AS "durationMinutes", labels,
               to_char(due_date, 'YYYY-MM-DD') AS "dueDate", priority, position,
@@ -347,6 +359,9 @@ async function createTaskItemUnlocked(sql, userId, body, env) {
   // Best-effort: a sub-task lands on its parent's search document (the sync
   // walks up to the root), a top-level task gets its own.
   await syncTaskItemToMeili(sql, env, item.id);
+  // Named as the detail read names it, so the panel can link to the notes
+  // without reading the task again.
+  if (sourceDocument) item.sourceDocument = { id: sourceDocument.id, title: sourceDocument.title };
   return Response.json({ item }, { status: 201 });
 }
 

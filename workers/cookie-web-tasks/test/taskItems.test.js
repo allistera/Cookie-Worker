@@ -154,7 +154,7 @@ describe('POST /task-items', () => {
     const durationOf = async (/** @type {any} */ body) => {
       const sql = createMockSql([[{ id: ITEM_ID, projectId: null, content: 'Ship it' }]]);
       await createTaskItem(sql, USER_ID, { content: 'Ship it', ...body });
-      return sql.calls.find((call) => call.text.includes('INSERT INTO task_items')).values.at(-1);
+      return sql.calls.find((call) => call.text.includes('INSERT INTO task_items')).values.at(-2);
     };
 
     expect(await durationOf({})).toBe(30);
@@ -1480,7 +1480,7 @@ describe('estimated task duration', () => {
       expect(response.status).toBe(201);
       expect((await response.json()).item.durationMinutes).toBe(durationMinutes);
       expect(sql.calls[0].text).toContain('duration_minutes');
-      expect(sql.calls[0].values.at(-1)).toBe(durationMinutes);
+      expect(sql.calls[0].values.at(-2)).toBe(durationMinutes);
     },
   );
 
@@ -1596,5 +1596,46 @@ describe('anchored divider insertion', () => {
     const response = await createTaskItem(sql, USER_ID, { kind: 'divider', afterId: ITEM_ID });
     expect(response.status).toBe(404);
     expect(sql.calls.some((call) => call.text.includes('INSERT'))).toBe(false);
+  });
+});
+
+describe('a task made from a document', () => {
+  const DOCUMENT_ID = '99999999-9999-4999-8999-999999999999';
+
+  it('remembers the document it was suggested from', async () => {
+    const sql = createMockSql([
+      [{ id: DOCUMENT_ID, title: 'Kick-off' }],
+      [{ id: ITEM_ID, content: 'Send it' }],
+    ]);
+    const response = await createTaskItem(sql, USER_ID, {
+      content: 'Send it',
+      sourceDocumentId: DOCUMENT_ID,
+    });
+    expect(response.status).toBe(201);
+    expect((await response.json()).item.sourceDocument).toEqual({
+      id: DOCUMENT_ID,
+      title: 'Kick-off',
+    });
+    expect(sql.calls[0].text).toContain('FROM documents');
+    expect(sql.calls[0].values).toEqual([DOCUMENT_ID, USER_ID]);
+    expect(sql.calls[1].text).toContain('source_document_id');
+    expect(sql.calls[1].values.at(-1)).toBe(DOCUMENT_ID);
+  });
+
+  it('has no source unless one is named', async () => {
+    const sql = createMockSql([[{ id: ITEM_ID, content: 'Send it' }]]);
+    await createTaskItem(sql, USER_ID, { content: 'Send it' });
+    expect(sql.calls[0].values.at(-1)).toBeNull();
+  });
+
+  it.each([
+    ['a document that is not the caller’s', DOCUMENT_ID, 1],
+    ['an id that is not one', 'nope', 0],
+  ])('refuses %s', async (_name, sourceDocumentId, reads) => {
+    const sql = createMockSql([[]]);
+    const response = await createTaskItem(sql, USER_ID, { content: 'Send it', sourceDocumentId });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Document not found' });
+    expect(sql.calls).toHaveLength(reads);
   });
 });
