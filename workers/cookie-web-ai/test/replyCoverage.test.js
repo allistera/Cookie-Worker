@@ -95,6 +95,15 @@ describe('unansweredQuestions with awkward text', () => {
     ]);
   });
 
+  test('finds a quote whose capitals fold differently as a whole', () => {
+    expect(
+      unansweredQuestions(
+        open('Μπορείς να στείλεις ΤΙΣ ΤΙΜΕΣ;'),
+        'Γεια. Μπορείς να στείλεις ΤΙΣ ΤΙΜΕΣ; Ευχαριστώ',
+      ),
+    ).toEqual(['Μπορείς να στείλεις ΤΙΣ ΤΙΜΕΣ;']);
+  });
+
   test('drops a quote that runs to a paragraph', () => {
     const long = `Can you ${'really '.repeat(60)}confirm?`;
     expect(unansweredQuestions(open(long), `Hello. ${long} Thanks.`)).toEqual([]);

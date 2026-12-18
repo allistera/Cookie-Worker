@@ -26,8 +26,11 @@ const MIN_QUOTE_CHARS = 8;
 // sure of are shown.
 const MAX_QUOTE_CHARS = 300;
 const CONFIDENCE_THRESHOLD = 0.8;
-// An email with neither cannot be asking for anything worth a model call.
-const MIGHT_ASK = /\?|\b(?:please|could you|can you|would you|let me know|confirm|send)\b/i;
+// An email with none of these is taken not to ask for anything, which saves a
+// model call on newsletters and receipts. It leans English: a request in
+// another language with no question mark goes unchecked.
+const MIGHT_ASK =
+  /[?？؟;¿]|\b(?:please|pls|kindly|could you|can you|would you|will you|let me know|confirm|send|share|need|review|forward|provide|advise)\b/i;
 
 const SYSTEM_PROMPT =
   'You check an email reply before it is sent. original_email is the message being answered ' +
@@ -49,6 +52,32 @@ const fold = (/** @type {string} */ text) =>
   text.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
 
 /**
+ * The text folded a character at a time, runs of spacing as one space, with
+ * where in the text each folded character came from.
+ *
+ * @param {string} text
+ */
+function foldEach(text) {
+  /** @type {number[]} */
+  const positions = [];
+  let folded = '';
+  let space = true;
+  for (let index = 0; index < text.length; index += 1) {
+    // One character can fold to two ("İ" lower-cases to "i̇"), and each needs
+    // its place, or everything after it is found one too far along.
+    for (const char of fold(text[index]) || ' ') {
+      if (char === ' ') {
+        if (space) continue;
+        space = true;
+      } else space = false;
+      folded += char;
+      positions.push(index);
+    }
+  }
+  return { folded, positions };
+}
+
+/**
  * Where a quote sits in the email, comparing without regard to spacing, case
  * or curly quotes. Returns the email's own words, so Cookie-Web can find and
  * highlight them, or null when the email does not contain the quote.
@@ -58,25 +87,11 @@ const fold = (/** @type {string} */ text) =>
  * @returns {{start: number, text: string} | null}
  */
 function locate(original, quote) {
-  const wanted = fold(quote);
+  const { folded, positions } = foldEach(original);
+  // Folded the same way as the email: lower-casing a whole string and
+  // lower-casing its letters one at a time do not always agree (a final sigma).
+  const wanted = foldEach(quote).folded.trim();
   if (wanted.length < MIN_QUOTE_CHARS) return null;
-  // Folding changes lengths, so walk the original and fold as we go.
-  /** @type {number[]} */
-  const positions = [];
-  let folded = '';
-  let space = true;
-  for (let index = 0; index < original.length; index += 1) {
-    // One character can fold to two ("İ" lower-cases to "i̇"), and each needs
-    // its place, or everything after it is found one too far along.
-    for (const char of fold(original[index]) || ' ') {
-      if (char === ' ') {
-        if (space) continue;
-        space = true;
-      } else space = false;
-      folded += char;
-      positions.push(index);
-    }
-  }
   const at = folded.indexOf(wanted);
   if (at === -1) return null;
   const start = positions[at];
