@@ -81,6 +81,26 @@ describe('unansweredQuestions', () => {
   });
 });
 
+describe('unansweredQuestions with awkward text', () => {
+  const open = (/** @type {string} */ quote) => [{ quote, answered: false, confidence: 0.95 }];
+
+  test('returns the right words after a letter that folds to two', () => {
+    const original =
+      'İyi günler İbrahim. İSTANBUL ofisi için teklifi gönderebilir misiniz? Teşekkürler';
+    expect(
+      unansweredQuestions(open('İSTANBUL ofisi için teklifi gönderebilir misiniz?'), original),
+    ).toEqual(['İSTANBUL ofisi için teklifi gönderebilir misiniz?']);
+    expect(unansweredQuestions(open('Can you call me?'), 'Thanks İ. Can you call me?')).toEqual([
+      'Can you call me?',
+    ]);
+  });
+
+  test('drops a quote that runs to a paragraph', () => {
+    const long = `Can you ${'really '.repeat(60)}confirm?`;
+    expect(unansweredQuestions(open(long), `Hello. ${long} Thanks.`)).toEqual([]);
+  });
+});
+
 describe('handleReplyCoverage', () => {
   test('answers with the questions the reply leaves open', async () => {
     const fetchMock = stubModel([

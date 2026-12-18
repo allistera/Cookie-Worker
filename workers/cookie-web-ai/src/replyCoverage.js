@@ -24,6 +24,7 @@ const MAX_QUESTIONS = 5;
 const MIN_QUOTE_CHARS = 8;
 // A false alarm costs trust in the real ones: only verdicts the model is
 // sure of are shown.
+const MAX_QUOTE_CHARS = 300;
 const CONFIDENCE_THRESHOLD = 0.8;
 // An email with neither cannot be asking for anything worth a model call.
 const MIGHT_ASK = /\?|\b(?:please|could you|can you|would you|let me know|confirm|send)\b/i;
@@ -65,13 +66,16 @@ function locate(original, quote) {
   let folded = '';
   let space = true;
   for (let index = 0; index < original.length; index += 1) {
-    const char = fold(original[index]) || ' ';
-    if (char === ' ') {
-      if (space) continue;
-      space = true;
-    } else space = false;
-    folded += char;
-    positions.push(index);
+    // One character can fold to two ("İ" lower-cases to "i̇"), and each needs
+    // its place, or everything after it is found one too far along.
+    for (const char of fold(original[index]) || ' ') {
+      if (char === ' ') {
+        if (space) continue;
+        space = true;
+      } else space = false;
+      folded += char;
+      positions.push(index);
+    }
   }
   const at = folded.indexOf(wanted);
   if (at === -1) return null;
@@ -101,7 +105,8 @@ export function unansweredQuestions(questions, original) {
     )
       continue;
     const place = locate(original, question.quote);
-    if (place) found.set(place.start, place.text);
+    // "One sentence" is only asked of the model; a paragraph is not a question.
+    if (place && place.text.length <= MAX_QUOTE_CHARS) found.set(place.start, place.text);
   }
   return [...found.entries()]
     .sort(([a], [b]) => a - b)
