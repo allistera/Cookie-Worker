@@ -74,15 +74,24 @@ async function searchBlockers(sql, userId, task, search) {
   // The words are matched as typed: % and _ are not wildcards here.
   const pattern = `%${text.replace(/[\\%_]/g, '\\$&')}%`;
   const tasks = await sql`
+    WITH RECURSIVE above(id, parent_id, depth) AS (
+      SELECT id, parent_id, 0 FROM task_items WHERE user_id = ${userId} AND id = ${task}
+      UNION ALL
+      SELECT p.id, p.parent_id, above.depth + 1 FROM task_items p JOIN above ON p.id = above.parent_id
+        WHERE p.user_id = ${userId} AND above.depth < ${MAX_CHAIN}
+    ), below(id, depth) AS (
+      SELECT ${task}::uuid, 0
+      UNION ALL
+      SELECT c.id, below.depth + 1 FROM task_items c JOIN below ON c.parent_id = below.id
+        WHERE c.user_id = ${userId} AND below.depth < ${MAX_CHAIN}
+    )
     SELECT t.id, t.content, t.project_id AS "projectId"
     FROM task_items t
     WHERE t.user_id = ${userId} AND t.kind = 'task' AND t.completed_at IS NULL
       AND t.id <> ${task}
-      -- Not the task's own parent or sub-task (a link to either is refused),
-      -- nor a sub-task of a finished task, which no list shows any more.
-      AND t.parent_id IS DISTINCT FROM ${task}
-      AND t.id IS DISTINCT FROM (SELECT s.parent_id FROM task_items s
-                                 WHERE s.id = ${task} AND s.user_id = ${userId})
+      -- Not a task above or below it, however far (a link to either is
+      -- refused), nor a sub-task of a finished task, which no list shows.
+      AND t.id NOT IN (SELECT id FROM above UNION ALL SELECT id FROM below)
       AND NOT EXISTS (SELECT 1 FROM task_items p
                       WHERE p.id = t.parent_id AND p.completed_at IS NOT NULL)
       AND t.content ILIKE ${pattern}

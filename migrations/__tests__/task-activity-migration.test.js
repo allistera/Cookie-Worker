@@ -398,7 +398,10 @@ describe.skipIf(!databaseUrl)('0097 task activity on PostgreSQL', () => {
       // a finished task is not in any list to be found again.
       const parent = await task({ content: 'Move house' });
       await sql`UPDATE task_items SET parent_id = ${parent} WHERE id = ${waiting}`;
-      await task({ content: 'Label the house keys', parent_id: waiting });
+      const child = await task({ content: 'Label the house keys', parent_id: waiting });
+      await task({ content: 'Buy house key tags', parent_id: child });
+      const grandparent = await task({ content: 'New house year' });
+      await sql`UPDATE task_items SET parent_id = ${grandparent} WHERE id = ${parent}`;
       const finished = await task({ content: 'Old plan', completed_at: new Date() });
       await task({ content: 'House viewing', parent_id: finished });
       await task({ content: 'House insurance' });
