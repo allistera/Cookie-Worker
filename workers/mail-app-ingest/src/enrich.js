@@ -10,9 +10,13 @@ import { ensureSpamLabel } from '../../../shared/spamLabel.js';
 
 export const AI_FETCH_TIMEOUT_MS = 60_000;
 export const AI_MODEL = 'gpt-6-luna';
-export const PROMPT_VERSION = 'email-enrichment-v7';
+export const PROMPT_VERSION = 'email-enrichment-v8';
 export const SPAM_THRESHOLD = 0.98;
 const REVIEW_THRESHOLD = 0.8;
+// Email Expiry deletes what it is told is short-lived, and Cookie has no Trash
+// to restore from, so an unsure type is stored as none.
+const EXPIRY_THRESHOLD = 0.9;
+const EXPIRY_TYPES = ['code', 'promotion', 'other'];
 const CLASSIFICATION_INPUT_CAP = 12_000;
 // The classification JSON is short, but a reasoning model spends output tokens
 // on reasoning before it writes any. At 600 a run could use the whole
@@ -128,6 +132,17 @@ const ENRICHMENT_SCHEMA = {
     // Whether the email is a receipt, confirmation or other transactional
     // record: these also appear in Cookie-Web's Paper Trail list.
     paper_trail: { type: 'boolean' },
+    // Mail that is only useful briefly, which Email Expiry deletes on the
+    // owner's schedule (emailExpirySweep.js).
+    expiry: {
+      type: 'object',
+      properties: {
+        type: { type: 'string', enum: ['none', ...EXPIRY_TYPES] },
+        confidence: { type: 'number', minimum: 0, maximum: 1 },
+      },
+      required: ['type', 'confidence'],
+      additionalProperties: false,
+    },
     // The line Cookie-Web's mail list shows under the subject.
     preview: { type: 'string' },
   },
@@ -139,6 +154,7 @@ const ENRICHMENT_SCHEMA = {
     'spam_reason',
     'priority',
     'paper_trail',
+    'expiry',
     'preview',
   ],
   additionalProperties: false,
@@ -185,6 +201,20 @@ export function normalizePreview(value) {
 }
 
 /**
+ * The expiry type to store, or null when the model gave none, was not sure, or
+ * gave something outside the schema.
+ *
+ * @param {any} expiry
+ * @returns {string | null}
+ */
+function confidentExpiryType(expiry) {
+  const { type, confidence } = expiry ?? {};
+  return EXPIRY_TYPES.includes(type) && confidence >= EXPIRY_THRESHOLD && confidence <= 1
+    ? type
+    : null;
+}
+
+/**
  * @typedef {{id: string, prompt: string, action: string, label_id: string | null}} AiRule
  */
 
@@ -221,6 +251,8 @@ export async function classifyEmail(
           'Set priority to high only when the owner should read or act on it soon: a person writing to them directly, a question or request awaiting their reply, a deadline, an appointment, money owed or due, or an account problem. ' +
           'Newsletters, promotions, unsolicited commercial cold pitches, receipts, automated notifications and social updates are low. Personalisation in a sales pitch alone does not make it high priority. Everything else is normal. ' +
           'Set paper_trail to true only when the email is a record worth keeping of something the owner bought, paid for, booked or signed up for: a receipt, an invoice, an order, purchase, booking or payment confirmation, a refund, a shipping or delivery update, or an account statement. Promotions, newsletters, one-time codes, security alerts and mail written by a person are false. ' +
+          'Set expiry.type to say whether the email stops being useful soon after it arrives. Use code for a one-time verification, login or confirmation code. Use promotion for a sale, discount, offer or other marketing. Use other for anything else useless within days, such as a sign-in or password reset link, or a reminder of an event about to happen. ' +
+          'Use none for everything else, and always for mail written by a person, newsletters with articles to read, security alerts, bills, tickets, bookings, receipts, deliveries, account or policy changes, and anything the owner may need later, even when it also contains an offer or a code such as a booking reference, gift card or licence key. The email may be deleted because of this answer, so set expiry.confidence to how sure you are that nobody would miss it. ' +
           'Write preview for the mail list, where it appears under the subject: one or two short plain-text sentences, 30 words at most, in the language of the email, saying what the email tells or asks the owner that its subject line does not, such as the request, the amount, the date, the decision or the result. Do not repeat the subject, greet, name the sender or describe the email ("This email..."); state the content itself. Return an empty string when the body adds nothing to the subject. Return only the schema.',
       },
       {
@@ -388,6 +420,9 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
         : 'inbox';
     // Spam is never filed as a record, whatever it claims to be.
     const paperTrail = classification.paper_trail && verdict !== 'spam';
+    // Nor does a record, or spam, which has its own retention, ever expire.
+    const expiryType =
+      paperTrail || verdict === 'spam' ? null : confidentExpiryType(classification.expiry);
     selectedLabels = selected.length;
     matchedRules = matched.length;
 
@@ -476,11 +511,11 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
       await tx`
         INSERT INTO message_ai (
           message_id, status, spam_verdict, spam_score, spam_reason, preview,
-          priority, provider, model, prompt_version, processed_at, updated_at
+          priority, provider, model, prompt_version, processed_at, updated_at, expiry_type
         ) VALUES (
           ${messageUuid}, 'completed', ${verdict}, ${score}, ${classification.spam_reason},
           ${classification.preview}, ${priority}, 'openai', ${model},
-          ${PROMPT_VERSION}, now(), now()
+          ${PROMPT_VERSION}, now(), now(), ${expiryType}
         )
         ON CONFLICT (message_id) DO UPDATE SET
           status = 'completed', spam_verdict = EXCLUDED.spam_verdict,
@@ -488,6 +523,7 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
           preview = EXCLUDED.preview, priority = EXCLUDED.priority,
           provider = EXCLUDED.provider, model = EXCLUDED.model,
           prompt_version = EXCLUDED.prompt_version, error_code = NULL,
+          expiry_type = EXCLUDED.expiry_type,
           processed_at = now(), updated_at = now()
         -- A user who reported (or cleared) spam from the reader while this
         -- classification was in flight has the final say: cookie-web-messages

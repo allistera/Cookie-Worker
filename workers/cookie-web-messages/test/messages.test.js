@@ -1155,6 +1155,7 @@ describe('patchMessage', () => {
 
   test('rejects a non-boolean flag', async () => {
     const sql = createMockSql();
+    expect((await patchMessage(sql, USER_ID, { id: MESSAGE_ID, is_kept: 'yes' })).status).toBe(400);
     const response = await patchMessage(sql, USER_ID, { id: MESSAGE_ID, is_starred: 'yes' });
     expect(response.status).toBe(400);
     expect(sql).not.toHaveBeenCalled();

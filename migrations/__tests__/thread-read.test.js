@@ -41,6 +41,9 @@ describe.skipIf(!database)('reading a conversation on PostgreSQL', () => {
         headers jsonb, screening_status text NOT NULL DEFAULT 'allowed',
         sent_at timestamptz NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
         is_sent boolean NOT NULL DEFAULT false, is_deleted boolean NOT NULL DEFAULT false);
+      CREATE TABLE message_ai (message_id uuid PRIMARY KEY, expiry_type text);
+      -- Covered by email-expiry.test.js.
+      CREATE FUNCTION message_expires_at(uuid) RETURNS timestamptz LANGUAGE sql AS 'SELECT NULL::timestamptz';
       CREATE TABLE attachments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), message_id uuid,
         filename text, content_type text, size_bytes bigint, blob_url text);
     `);
@@ -51,8 +54,9 @@ describe.skipIf(!database)('reading a conversation on PostgreSQL', () => {
   });
   afterAll(async () => {
     if (created)
-      await sql.unsafe(`DROP TABLE IF EXISTS attachments, messages, threads, users;
-        DROP FUNCTION IF EXISTS stamp_message_released_at()`);
+      await sql.unsafe(`DROP TABLE IF EXISTS message_ai, attachments, messages, threads, users;
+        DROP FUNCTION IF EXISTS stamp_message_released_at();
+        DROP FUNCTION IF EXISTS message_expires_at(uuid)`);
     await sql?.end();
   });
   beforeEach(async () => {

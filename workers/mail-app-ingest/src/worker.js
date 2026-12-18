@@ -17,6 +17,7 @@ import {
 } from './searchDriftSweep.js';
 import { purgeExpiredSpam } from './spamRetentionSweep.js';
 import { purgeExpiredDrafts } from './draftRetentionSweep.js';
+import { purgeExpiredMail } from './emailExpirySweep.js';
 import { purgeExpiredNotificationEvents } from './notificationEventsSweep.js';
 import { runInboundHealthChecks } from './inboundHealth.js';
 import { runDbHealthChecks } from './dbHealth.js';
@@ -387,6 +388,7 @@ const worker = {
           sweepSearchDrift(env, { createSql }),
           purgeExpiredSpam(env, { createSql }),
           purgeExpiredDrafts(env, { createSql }),
+          purgeExpiredMail(env, { createSql }),
           purgeExpiredNotificationEvents(env, { createSql }),
         ]);
         ctx.waitUntil(sweeps);

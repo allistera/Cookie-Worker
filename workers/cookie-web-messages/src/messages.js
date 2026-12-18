@@ -48,6 +48,8 @@ export function fetchOwnedMessageBody(sql, id, userId) {
                 THEN t.ai_summary ELSE NULL END AS thread_summary,
            latest.id AS thread_latest_message_id,
            t.is_muted AS thread_muted,
+           -- Email Expiry: the notice shows the date the sweep will use.
+           ai.expiry_type, message_expires_at(m.id) AS expires_at,
            to_char(t.read_through_at AT TIME ZONE 'UTC', ${ARRIVAL_FORMAT}) AS thread_read_through,
            COALESCE((
              SELECT json_agg(
@@ -97,6 +99,7 @@ export function fetchOwnedMessageBody(sql, id, userId) {
            ), '[]'::json) AS attachments
     FROM messages m
     JOIN threads t ON t.id = m.thread_id AND t.user_id = m.user_id
+    LEFT JOIN message_ai ai ON ai.message_id = m.id
     LEFT JOIN LATERAL (
       SELECT newest.id
       FROM messages newest
@@ -110,6 +113,30 @@ export function fetchOwnedMessageBody(sql, id, userId) {
 }
 
 const MAX_THREAD_MESSAGES = 50;
+
+/**
+ * GET /messages/expiry?id=<uuid> — whether and when Email Expiry will delete
+ * the message. The reader asks each time it shows a message it already holds:
+ * the date moves or goes with a reply, a note, a star or a change of
+ * settings, and is unknown until the message has been classified.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string | null} id
+ */
+export async function getMessageExpiry(sql, userId, id) {
+  if (!id || !validId(id)) {
+    return Response.json({ error: 'A valid message id is required' }, { status: 400 });
+  }
+  const [row] = await sql`
+    SELECT ai.expiry_type, message_expires_at(m.id) AS expires_at
+    FROM messages m
+    LEFT JOIN message_ai ai ON ai.message_id = m.id
+    WHERE m.id = ${id} AND m.user_id = ${userId} AND NOT m.is_deleted
+  `;
+  if (!row) return Response.json({ error: 'Message not found' }, { status: 404 });
+  return Response.json({ expiry_type: row.expiry_type, expires_at: row.expires_at });
+}
 
 /**
  * A message's attachments, ordered by filename. The private Blob URL never
@@ -1139,7 +1166,8 @@ async function applySpamVerdict(tx, messageId, isSpam) {
 
 /**
  * PATCH /messages — updates is_unread/is_starred/is_archived/is_deleted/
- * is_spam and/or scheduled_for on a message owned by the authenticated user.
+ * is_spam/is_kept and/or scheduled_for on a message owned by the authenticated
+ * user. is_kept exempts the message from Email Expiry.
  * is_spam is the user's own verdict (see applySpamVerdict); it lives in
  * message_ai rather than on the messages row, so a request that carries it
  * runs as a transaction: the ownership-checked UPDATE first, then the verdict.
@@ -1210,8 +1238,8 @@ export async function patchMessage(sql, userId, body, deps = {}) {
     if (changedIds.length && hasSearchChange) deps.onMessagesChanged?.(changedIds);
     return Response.json({ updated: changedIds.length, ids: changedIds });
   }
-  const { is_unread, is_starred, is_archived, is_deleted, is_spam } = body ?? {};
-  const flags = [is_unread, is_starred, is_archived, is_deleted, is_spam];
+  const { is_unread, is_starred, is_archived, is_deleted, is_spam, is_kept } = body ?? {};
+  const flags = [is_unread, is_starred, is_archived, is_deleted, is_spam, is_kept];
   const id = validId(body?.id) ? String(body.id) : null;
   const flagsValid = flags.every((f) => f === undefined || f === true || f === false);
   const hasScheduledChange = Object.hasOwn(body ?? {}, 'scheduled_for');
@@ -1234,7 +1262,15 @@ export async function patchMessage(sql, userId, body, deps = {}) {
         is_unread   = COALESCE(${is_unread ?? null}::boolean, m.is_unread),
         is_starred  = COALESCE(${is_starred ?? null}::boolean, m.is_starred),
         is_archived = COALESCE(${is_archived ?? null}::boolean, m.is_archived),
-        is_deleted  = COALESCE(${is_deleted ?? null}::boolean, m.is_deleted),
+        -- Keep also brings back a message Email Expiry deleted while its
+        -- notice was still on screen: Cookie has no Trash to find it in. A
+        -- message the owner deleted stays deleted. expired_at is cleared by
+        -- a trigger whenever a message comes back (migration 0132).
+        is_deleted  = COALESCE(${is_deleted ?? null}::boolean, m.is_deleted)
+                      AND NOT (${is_kept ?? null}::boolean IS TRUE
+                               AND ${is_deleted ?? null}::boolean IS NULL
+                               AND m.expired_at IS NOT NULL),
+        is_kept     = COALESCE(${is_kept ?? null}::boolean, m.is_kept),
         -- Every column this statement writes (and, via is_spam, the verdict
         -- written after it) is part of the message's search document, so
         -- clear the stamp in the same statement: the row is marked as
