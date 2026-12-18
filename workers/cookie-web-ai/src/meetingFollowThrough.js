@@ -108,15 +108,18 @@ function isCalendarDate(value) {
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' };
 /** @param {unknown} html */
 function plain(html) {
-  return String(html ?? '')
-    .replace(/<br\s*\/?>/gi, ' ')
-    .replace(/<[^>]*>/g, '')
-    .replace(
-      /&(amp|lt|gt|quot|#39|nbsp);/g,
-      (_match, name) => ENTITIES[/** @type {keyof typeof ENTITIES} */ (name)],
-    )
-    .replace(/\s+/g, ' ')
-    .trim();
+  return (
+    String(html ?? '')
+      .replace(/<br\s*\/?>/gi, ' ')
+      // [^<>] keeps this linear: a run of "<" with no ">" is not rescanned.
+      .replace(/<[^<>]*>/g, '')
+      .replace(
+        /&(amp|lt|gt|quot|#39|nbsp);/g,
+        (_match, name) => ENTITIES[/** @type {keyof typeof ENTITIES} */ (name)],
+      )
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
 }
 
 /** Spacing, case and curly quotes do not make two suggestions different. @param {string} text */

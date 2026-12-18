@@ -94,6 +94,11 @@ describe('notesText', () => {
     ];
     expect(notesText('', blocks)).toBe('1. One\n  1. Inner\n2. Two\n- Plain');
   });
+  test('reads a long run of unclosed tags without slowing down', () => {
+    const started = Date.now();
+    expect(notesText('', [paragraph(`${'<'.repeat(500_000)} done`)])).toContain('done');
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
 });
 
 describe('listedDecisions', () => {
