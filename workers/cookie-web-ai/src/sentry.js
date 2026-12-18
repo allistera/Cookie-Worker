@@ -19,6 +19,7 @@ const SERVICE = 'cookie-web-ai';
  *   OPENAI_SUMMARY_MODEL?: string,
  *   OPENAI_DOCUMENT_MODEL?: string,
  *   OPENAI_DOCUMENT_CHAT_MODEL?: string,
+ *   OPENAI_FOLLOW_THROUGH_MODEL?: string,
  * }} AiEnv
  */
 
