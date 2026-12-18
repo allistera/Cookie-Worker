@@ -75,19 +75,24 @@ export async function putEmailExpiry(sql, userId, body) {
     if (!row) return Response.json({ error: 'User not found' }, { status: 404 });
     const current = settingsFrom(row.settings);
     const next = Object.fromEntries(
-      TYPES.map((type) => {
-        const stored = row.settings?.[type];
-        const { enabled, days } = expiry[type] ?? current[type];
-        const enabledAt =
-          enabled && current[type].enabled && Number.isFinite(stored.enabledAt)
-            ? stored.enabledAt
-            : row.now;
-        const daysChangedAt =
-          current[type].days === days && Number.isFinite(stored?.daysChangedAt)
-            ? stored.daysChangedAt
-            : row.now;
-        return [type, { enabled, days, enabledAt, daysChangedAt }];
-      }),
+      // A type the request leaves out keeps exactly what is stored for it,
+      // unusable values included: rewriting those could start it deleting.
+      TYPES.filter((type) => changed.includes(type) || row.settings?.[type] !== undefined).map(
+        (type) => {
+          const stored = row.settings?.[type];
+          if (!changed.includes(type)) return [type, stored];
+          const { enabled, days } = expiry[type];
+          const enabledAt =
+            enabled && current[type].enabled && Number.isFinite(stored.enabledAt)
+              ? stored.enabledAt
+              : row.now;
+          const daysChangedAt =
+            current[type].days === days && Number.isFinite(stored?.daysChangedAt)
+              ? stored.daysChangedAt
+              : row.now;
+          return [type, { enabled, days, enabledAt, daysChangedAt }];
+        },
+      ),
     );
     // sql.json, never a pre-stringified string: see spamRetention.js.
     await tx`

@@ -444,10 +444,19 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
     expect((await kept.json()).message).toMatchObject({ is_deleted: false });
     await sweep();
     expect(await isDeleted(message)).toBe(false);
-    // Any other change leaves deleted mail deleted.
-    await sql`UPDATE messages SET is_deleted = true WHERE id = ${message.id}`;
-    await patchMessage(sql, owner, { id: message.id, is_starred: true });
+    // Mail the owner deleted stays deleted, kept or not.
+    const [row] = await sql`SELECT expired_at FROM messages WHERE id = ${message.id}`;
+    expect(row.expired_at).toBeNull();
+    await sql`UPDATE messages SET is_deleted = true, is_kept = false WHERE id = ${message.id}`;
+    await patchMessage(sql, owner, { id: message.id, is_kept: true });
     expect(await isDeleted(message)).toBe(true);
+
+    // And any other change leaves expired mail deleted.
+    const other = await arrive();
+    await sweep();
+    await patchMessage(sql, owner, { id: other.id, is_starred: true });
+    await patchMessage(sql, owner, { id: other.id, is_kept: true, is_deleted: true });
+    expect(await isDeleted(other)).toBe(true);
   });
 
   /** A client that runs `between` before the given statement of its transaction. */

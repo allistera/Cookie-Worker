@@ -81,11 +81,19 @@ describe('putEmailExpiry', () => {
       expiry: { code: { enabled: true, days: 1 } },
     });
     expect(sql.stored.promotion).toEqual(promotion);
+    expect(sql.stored).not.toHaveProperty('other');
     expect((await response.json()).expiry).toEqual({
       ...OFF,
       code: { enabled: true, days: 1 },
       promotion: { enabled: true, days: 14 },
     });
+  });
+
+  test('a type left out keeps even values it cannot use', async () => {
+    const promotion = { enabled: true, days: 'many', enabledAt: 'never' };
+    const sql = stubSql({ promotion });
+    await putEmailExpiry(sql, USER_ID, { expiry: { code: { enabled: true, days: 1 } } });
+    expect(sql.stored.promotion).toEqual(promotion);
   });
 
   test('switching a type off and on again starts afresh', async () => {

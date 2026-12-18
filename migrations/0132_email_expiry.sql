@@ -29,7 +29,10 @@ ALTER TABLE public.message_ai
   ADD COLUMN expiry_type text CHECK (expiry_type IN ('code', 'promotion', 'other'));
 ALTER TABLE public.messages
   ADD COLUMN is_kept boolean NOT NULL DEFAULT false,
-  ADD COLUMN expiry_armed_at timestamptz;
+  ADD COLUMN expiry_armed_at timestamptz,
+  -- Set when Email Expiry deleted the message, so Keep can bring back that
+  -- deletion and no other.
+  ADD COLUMN expired_at timestamptz;
 
 CREATE INDEX message_ai_expiry_idx ON public.message_ai (message_id)
   WHERE expiry_type IS NOT NULL;

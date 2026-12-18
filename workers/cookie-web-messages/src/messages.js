@@ -1263,9 +1263,15 @@ export async function patchMessage(sql, userId, body, deps = {}) {
         is_starred  = COALESCE(${is_starred ?? null}::boolean, m.is_starred),
         is_archived = COALESCE(${is_archived ?? null}::boolean, m.is_archived),
         -- Keep also brings back a message Email Expiry deleted while its
-        -- notice was still on screen: Cookie has no Trash to find it in.
+        -- notice was still on screen: Cookie has no Trash to find it in. A
+        -- message the owner deleted stays deleted.
         is_deleted  = COALESCE(${is_deleted ?? null}::boolean, m.is_deleted)
-                      AND ${is_kept ?? null}::boolean IS NOT TRUE,
+                      AND NOT (${is_kept ?? null}::boolean IS TRUE
+                               AND ${is_deleted ?? null}::boolean IS NULL
+                               AND m.expired_at IS NOT NULL),
+        expired_at  = CASE WHEN ${is_kept ?? null}::boolean IS TRUE
+                                AND ${is_deleted ?? null}::boolean IS NULL
+                           THEN NULL ELSE m.expired_at END,
         is_kept     = COALESCE(${is_kept ?? null}::boolean, m.is_kept),
         -- Every column this statement writes (and, via is_spam, the verdict
         -- written after it) is part of the message's search document, so

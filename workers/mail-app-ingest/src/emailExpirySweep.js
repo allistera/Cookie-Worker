@@ -91,7 +91,7 @@ export async function purgeExpiredMail(env, deps = {}) {
           if (!candidates.length) return 0;
           const rows = await tx`
             UPDATE messages m
-            SET is_deleted = true, search_indexed_at = NULL, expiry_armed_at = NULL
+            SET is_deleted = true, expired_at = now(), search_indexed_at = NULL, expiry_armed_at = NULL
             WHERE m.id = ANY(${candidates.map((row) => String(row.id))}::uuid[])
               AND message_expires_at(m.id) <= now()
             RETURNING m.id
