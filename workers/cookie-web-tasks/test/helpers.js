@@ -40,7 +40,18 @@ export function createMockSql(results = []) {
       controlCalls.push({ text: strings.join('?'), values });
       return Promise.resolve([]);
     }
-    calls.push({ text: strings.join('?'), values });
+    // The dependency columns (taskDependencies.js) are fragments nested in a
+    // larger query, not round trips of their own: like the real driver,
+    // building one neither reaches the database nor uses up a result.
+    const text = strings.join('?');
+    if (
+      text.includes('task_dependencies') &&
+      !/^\s*(SELECT|INSERT|UPDATE|DELETE|WITH)\b/.test(text)
+    ) {
+      return { __fragment: text };
+    }
+    // A fragment is part of the query's text, not one of its parameters.
+    calls.push({ text, values: values.filter((value) => !value?.__fragment) });
     return Promise.resolve(queue.length ? queue.shift() : []);
   });
   sql.json = vi.fn((/** @type {any} */ value) => ({ __json: value }));

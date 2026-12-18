@@ -2,6 +2,16 @@ import { readFile } from 'node:fs/promises';
 import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  addTaskDependency,
+  getTaskDependencies,
+  removeTaskDependency,
+} from '../../workers/cookie-web-tasks/src/taskDependencies.js';
+import {
+  parseTaskFilterQuery,
+  taskQuerySql,
+} from '../../workers/cookie-web-tasks/src/taskFilterQuery.js';
+import { getTaskDetail } from '../../workers/cookie-web-tasks/src/taskPages.js';
 
 const databaseUrl = process.env.TASK_ACTIVITY_TEST_DATABASE_URL;
 if (process.env.CI && !databaseUrl)
@@ -55,6 +65,11 @@ describe.skipIf(!databaseUrl)('0097 task activity on PostgreSQL', () => {
     );
     await sql.begin((tx) => tx.unsafe(positionMigration.replace(/^(BEGIN|COMMIT);[ \t]*$/gm, '')));
     backfill = await sql`SELECT action, occurred_at FROM task_activity ORDER BY occurred_at`;
+    const dependencies = await readFile(
+      new URL('../0133_task_dependencies.sql', import.meta.url),
+      'utf8',
+    );
+    await sql.begin((tx) => tx.unsafe(dependencies.replace(/^(BEGIN|COMMIT);[ \t]*$/gm, '')));
   });
   beforeEach(async () => {
     await sql`TRUNCATE users CASCADE`;
@@ -190,5 +205,212 @@ describe.skipIf(!databaseUrl)('0097 task activity on PostgreSQL', () => {
     await expect(
       sql`INSERT INTO task_completion_goals (user_id, daily) VALUES (${USER}, -1)`,
     ).rejects.toThrow(/check constraint/);
+  });
+
+  describe('0133 task dependencies', () => {
+    const post = (taskId, blockerId, user = USER) =>
+      addTaskDependency(sql, user, { taskId, blockerId });
+    const link = async (taskId, blockerId) =>
+      expect((await post(taskId, blockerId)).status).toBe(201);
+    const row = async (id) => {
+      const url = new URL(`https://x/task-items?view=detail&id=${id}`);
+      return (await (await getTaskDetail(sql, USER, url)).json()).item;
+    };
+    const history = (id) =>
+      sql`SELECT changes FROM task_activity WHERE task_id = ${id} AND action = 'edited' ORDER BY occurred_at, id`.then(
+        (rows) => rows.map((entry) => entry.changes),
+      );
+    const dependencies = async (id) =>
+      (
+        await getTaskDependencies(sql, USER, new URL(`https://x/task-dependencies?task=${id}`))
+      ).json();
+
+    it('blocks a task until what it waits on is done, and again if that is reopened', async () => {
+      const lease = await task({ content: 'Sign the lease' });
+      const keys = await task({ content: 'Collect the keys' });
+      await link(keys, lease);
+      expect((await row(keys)).blockedBy).toEqual([{ id: lease, content: 'Sign the lease' }]);
+      expect((await row(keys)).isBlocking).toBe(false);
+      expect((await row(lease)).isBlocking).toBe(true);
+      expect((await row(lease)).blockedBy).toEqual([]);
+
+      await sql`UPDATE task_items SET completed_at = now() WHERE id = ${lease}`;
+      expect((await row(keys)).blockedBy).toEqual([]);
+      const listed = await dependencies(keys);
+      expect(listed.blockedBy).toEqual([
+        expect.objectContaining({
+          id: lease,
+          content: 'Sign the lease',
+          completedAt: expect.any(String),
+        }),
+      ]);
+      expect((await dependencies(lease)).blocking).toEqual([expect.objectContaining({ id: keys })]);
+
+      await sql`UPDATE task_items SET completed_at = NULL WHERE id = ${lease}`;
+      expect((await row(keys)).blockedBy).toHaveLength(1);
+    });
+
+    it('writes the link, its removal and the unblocking into the waiting task’s history', async () => {
+      const first = await task({ content: 'First' });
+      const second = await task({ content: 'Second' });
+      const waiting = await task({ content: 'Waiting' });
+      await link(waiting, first);
+      await link(waiting, second);
+      await sql`UPDATE task_items SET completed_at = now() WHERE id = ${first}`;
+      // Still waiting on Second, so not yet unblocked.
+      expect(await history(waiting)).toEqual([
+        { blocked_by: { before: null, after: 'First' } },
+        { blocked_by: { before: null, after: 'Second' } },
+      ]);
+      await sql`UPDATE task_items SET completed_at = now() WHERE id = ${second}`;
+      expect((await history(waiting)).at(-1)).toEqual({
+        unblocked_by: { before: null, after: 'Second' },
+      });
+      expect(
+        (await removeTaskDependency(sql, USER, { taskId: waiting, blockerId: first })).status,
+      ).toBe(200);
+      expect((await history(waiting)).at(-1)).toEqual({
+        blocked_by: { before: 'First', after: null },
+      });
+      // Gone already: still a success, and nothing more is written.
+      expect(
+        (await removeTaskDependency(sql, USER, { taskId: waiting, blockerId: first })).status,
+      ).toBe(200);
+      expect(await history(waiting)).toHaveLength(4);
+    });
+
+    it('lets a task go when the repeating task it waits on is completed for the day', async () => {
+      const weekly = await task({
+        content: 'Weekly review',
+        recurrence: 'every week',
+        due_date: '2026-12-18',
+      });
+      const waiting = await task({ content: 'Send the summary' });
+      await link(waiting, weekly);
+      await sql`UPDATE task_items SET due_date = '2026-12-25', last_occurrence_completed_at = now() WHERE id = ${weekly}`;
+      expect((await row(waiting)).blockedBy).toEqual([]);
+      expect((await dependencies(waiting)).blockedBy).toEqual([]);
+      expect((await history(waiting)).at(-1)).toEqual({
+        blocked_by: { before: 'Weekly review', after: null },
+      });
+    });
+
+    it('removes the link with either task, without writing history for a task that is gone', async () => {
+      const blocker = await task({ content: 'Blocker' });
+      const waiting = await task({ content: 'Waiting' });
+      await link(waiting, blocker);
+      await sql`DELETE FROM task_items WHERE id = ${blocker}`;
+      expect((await row(waiting)).blockedBy).toEqual([]);
+      expect((await history(waiting)).at(-1)).toEqual({
+        blocked_by: { before: 'A deleted task', after: null },
+      });
+      const other = await task({ content: 'Other' });
+      await link(waiting, other);
+      await sql`DELETE FROM task_items WHERE id = ${waiting}`;
+      expect(await sql`SELECT 1 FROM task_dependencies`).toHaveLength(0);
+      expect(
+        await sql`SELECT action FROM task_activity WHERE task_id = ${waiting} ORDER BY occurred_at DESC, id DESC LIMIT 1`,
+      ).toEqual([{ action: 'deleted' }]);
+      // Deleting the account takes everything with it.
+      const again = await task({ content: 'Again' });
+      await link(again, other);
+      await sql`DELETE FROM users WHERE id = ${USER}`;
+      expect(await sql`SELECT 1 FROM task_dependencies`).toHaveLength(0);
+    });
+
+    it('refuses links that could never be satisfied', async () => {
+      const a = await task({ content: 'A' });
+      const b = await task({ content: 'B' });
+      const c = await task({ content: 'C' });
+      const child = await task({ content: 'Child of A', parent_id: a });
+      const grandchild = await task({ content: 'Grandchild of A', parent_id: child });
+      const done = await task({ content: 'Done', completed_at: new Date() });
+      const divider = await task({ content: '', kind: 'divider' });
+      const [theirs] =
+        await sql`INSERT INTO task_items ${sql({ user_id: OTHER, content: 'Theirs' })} RETURNING id`;
+      const refused = async (taskId, blockerId, status, words) => {
+        const response = await post(taskId, blockerId);
+        expect(response.status).toBe(status);
+        expect((await response.json()).error).toMatch(words);
+      };
+      await refused(a, a, 400, /itself/);
+      await refused(a, child, 400, /parent or sub-task/);
+      await refused(child, a, 400, /parent or sub-task/);
+      await refused(grandchild, a, 400, /parent or sub-task/);
+      await refused(a, done, 400, /already completed/);
+      await refused(a, divider, 404, /not found/i);
+      await refused(a, theirs.id, 404, /not found/i);
+      await refused(theirs.id, a, 404, /not found/i);
+      await refused('nope', a, 400, /task ids/);
+      // A waits on B waits on C: C cannot wait on A, directly or not.
+      await link(a, b);
+      await link(b, c);
+      await refused(b, a, 409, /waiting on this one/);
+      await refused(c, a, 409, /waiting on this one/);
+      // Asking twice is not an error and makes one link.
+      expect((await post(a, b)).status).toBe(200);
+      expect(await sql`SELECT 1 FROM task_dependencies WHERE task_id = ${a}`).toHaveLength(1);
+      // A done task can still be given something to wait on... but not be waited on.
+      expect((await post(done, a)).status).toBe(201);
+    });
+
+    it('caps how many tasks one task can wait on', async () => {
+      const waiting = await task({ content: 'Waiting' });
+      for (let index = 0; index < 20; index += 1) {
+        await link(waiting, await task({ content: `Blocker ${index}` }));
+      }
+      const response = await post(waiting, await task({ content: 'One too many' }));
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toMatch(/at most 20/);
+    });
+
+    it('offers open tasks to wait on, matching the words as typed', async () => {
+      const waiting = await task({ content: 'Collect the keys' });
+      const lease = await task({ content: 'Sign the lease' });
+      const linked = await task({ content: 'Lease review' });
+      await task({ content: 'Lease archive', completed_at: new Date() });
+      await task({ content: '100% done_now' });
+      await sql`INSERT INTO task_items ${sql({ user_id: OTHER, content: 'Their lease' })}`;
+      await link(waiting, linked);
+      const search = async (text) =>
+        (
+          await (
+            await getTaskDependencies(
+              sql,
+              USER,
+              new URL(
+                `https://x/task-dependencies?${new URLSearchParams({ task: waiting, search: text })}`,
+              ),
+            )
+          ).json()
+        ).tasks.map((found) => found.content);
+      expect(await search('LEASE')).toEqual(['Sign the lease']);
+      expect(await search('%')).toEqual(['100% done_now']);
+      expect(await search('_')).toEqual(['100% done_now']);
+      expect(await search('keys')).toEqual([]);
+      expect((await search('')).sort()).toEqual(
+        ['100% done_now', 'Lease review', 'Sign the lease']
+          .sort()
+          .filter((name) => name !== 'Lease review'),
+      );
+      expect(lease).toBeTruthy();
+    });
+
+    it('finds blocked and blocking tasks with a filter', async () => {
+      const lease = await task({ content: 'Sign the lease' });
+      const keys = await task({ content: 'Collect the keys' });
+      await task({ content: 'Unrelated' });
+      await link(keys, lease);
+      const matching = (term) =>
+        sql`SELECT t.content FROM task_items t WHERE t.user_id = ${USER} AND ${taskQuerySql(sql, /** @type {any} */ (parseTaskFilterQuery(term)).ast, '2026-12-18', [])}`.then(
+          (rows) => rows.map((found) => found.content),
+        );
+      expect(await matching('blocked')).toEqual(['Collect the keys']);
+      expect(await matching('blocking')).toEqual(['Sign the lease']);
+      expect((await matching('!blocked & !blocking')).sort()).toEqual(['Unrelated']);
+      await sql`UPDATE task_items SET completed_at = now() WHERE id = ${lease}`;
+      expect(await matching('blocked')).toEqual([]);
+      expect(await matching('blocking')).toEqual([]);
+    });
   });
 });

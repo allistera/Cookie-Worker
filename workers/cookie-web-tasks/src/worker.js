@@ -19,6 +19,11 @@ import { runObjectCleanup } from './objectCleanup.js';
 import { getInterests, putInterests } from './interests.js';
 import { createProject, deleteProject, getProjects, updateProject } from './projects.js';
 import { getTaskActivity, getTaskProgress, putTaskGoals } from './taskActivity.js';
+import {
+  addTaskDependency,
+  getTaskDependencies,
+  removeTaskDependency,
+} from './taskDependencies.js';
 import { getTaskFilters, putTaskFilters } from './taskFilters.js';
 import {
   createTaskComment,
@@ -93,7 +98,8 @@ async function isMailboxOwner(sql, userId, env) {
  * Routes GET/POST /tasks, POST /tasks/refresh, GET/PUT /tasks/interests,
  * GET/PUT /tasks/enrichment-settings,
  * POST /task-items/reorder, POST /task-items/interpret,
- * GET/POST/PATCH/DELETE /task-labels, GET/PUT /task-filters,
+ * GET/POST/PATCH/DELETE /task-labels, GET/POST/DELETE /task-dependencies,
+ * GET/PUT /task-filters,
  * GET/POST /task-comments, PATCH/DELETE /task-comments/:id,
  * GET /task-comments/:id/attachment, GET/PUT /tasks/daily-note-seed, POST /tasks/image-upload, GET /tasks/document-image,
  * GET/PUT/DELETE /tasks/todoist, POST /tasks/todoist/sync, and
@@ -191,6 +197,23 @@ async function route(url, request, sql, userId, env) {
       if (request.method === 'PATCH') return updateTaskLabel(sql, userId, body);
       return deleteTaskLabel(sql, userId, body);
     });
+  }
+
+  // What a task waits on and what waits on it (taskDependencies.js).
+  if (segments[0] === 'task-dependencies') {
+    if (segments.length > 1) return Response.json({ error: 'Not Found' }, { status: 404 });
+    if (request.method === 'GET') return getTaskDependencies(sql, userId, url);
+    if (request.method !== 'POST' && request.method !== 'DELETE') {
+      return Response.json(
+        { error: 'Method not allowed' },
+        { status: 405, headers: { Allow: 'GET, POST, DELETE' } },
+      );
+    }
+    return withJsonBody(request, (body) =>
+      request.method === 'POST'
+        ? addTaskDependency(sql, userId, body)
+        : removeTaskDependency(sql, userId, body),
+    );
   }
 
   // Saved task filters are one document per user, replaced whole at a

@@ -5,6 +5,7 @@ import {
   loadTaskFilter,
   taskFilterSql,
 } from './taskFilters.js';
+import { blockedByColumn } from './taskDependencies.js';
 import { cleanLabelName } from './taskLabels.js';
 
 function columns(sql, full = false) {
@@ -13,6 +14,7 @@ function columns(sql, full = false) {
     t.recurrence, to_char(t.due_time, 'HH24:MI') AS "dueTime", t.time_zone AS "timeZone",
     t.duration_minutes AS "durationMinutes", t.labels, to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate", t.priority, t.position,
     t.today_position AS "todayPosition", t.completed_at AS "completedAt", t.created_at AS "createdAt",
+    ${blockedByColumn(sql)},
     to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time`;
 }
 
