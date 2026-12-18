@@ -1,3 +1,4 @@
+import { blockedByColumn } from './taskDependencies.js';
 import { getTaskPage, getTaskDetail } from './taskPages.js';
 // Cookie-owned tasks. Distinct from `tasks`, which holds the overnight
 // enricher's gathered email action items and is not a place a person writes
@@ -143,7 +144,8 @@ export async function getTaskItems(sql, userId, url) {
            t.description, t.recurrence, to_char(t.due_time, 'HH24:MI') AS "dueTime",
            t.duration_minutes AS "durationMinutes", t.time_zone AS "timeZone", t.labels, to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate", t.priority,
            t.position, t.today_position AS "todayPosition",
-           t.completed_at AS "completedAt", t.created_at AS "createdAt"
+           t.completed_at AS "completedAt", t.created_at AS "createdAt",
+           ${blockedByColumn(sql)}
     FROM task_items t
     WHERE t.user_id = ${userId}
       -- Today also carries the sub-tasks of every task it lists: the panel
@@ -215,7 +217,8 @@ async function getCalendarTaskItems(sql, userId, url) {
     SELECT t.id, t.project_id AS "projectId", t.parent_id AS "parentId", t.content,
            to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate",
            to_char(t.due_time, 'HH24:MI') AS "dueTime", t.duration_minutes AS "durationMinutes", t.time_zone AS "timeZone",
-           t.priority, t.recurrence, t.completed_at AS "completedAt"
+           t.priority, t.recurrence, t.completed_at AS "completedAt",
+           ${blockedByColumn(sql)}
     FROM task_items t
     WHERE t.user_id = ${userId}
       AND t.kind = 'task'

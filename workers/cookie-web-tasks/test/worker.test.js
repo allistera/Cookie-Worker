@@ -556,6 +556,65 @@ describe('routing — /task-filters', () => {
   });
 });
 
+describe('routing — /task-dependencies', () => {
+  const taskId = '11111111-1111-4111-8111-111111111111';
+  const blockerId = '22222222-2222-4222-8222-222222222222';
+  const send = (method, body) =>
+    worker.fetch(
+      request('/task-dependencies', {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+      env,
+      ctx,
+    );
+
+  test('GET lists what a task waits on and what waits on it', async () => {
+    mockQuery
+      .mockResolvedValueOnce([{ id: taskId }])
+      .mockResolvedValueOnce([{ id: blockerId, content: 'Sign the lease' }])
+      .mockResolvedValueOnce([]);
+
+    const response = await worker.fetch(request(`/task-dependencies?task=${taskId}`), env, ctx);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      blockedBy: [{ id: blockerId, content: 'Sign the lease' }],
+      blocking: [],
+    });
+  });
+
+  test('GET refuses a task id that is not one', async () => {
+    const response = await worker.fetch(request('/task-dependencies?task=nope'), env, ctx);
+    expect(response.status).toBe(400);
+  });
+
+  test('POST refuses a task waiting on itself before reading anything', async () => {
+    const response = await send('POST', { taskId, blockerId: taskId });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toMatch(/itself/);
+  });
+
+  test('DELETE removes a link', async () => {
+    mockQuery.mockResolvedValueOnce([]);
+    const response = await send('DELETE', { taskId, blockerId });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+  });
+
+  test('refuses PUT with the allowed methods', async () => {
+    const response = await send('PUT', {});
+    expect(response.status).toBe(405);
+    expect(response.headers.get('Allow')).toBe('GET, POST, DELETE');
+  });
+
+  test('has no sub-paths', async () => {
+    const response = await worker.fetch(request('/task-dependencies/abc'), env, ctx);
+    expect(response.status).toBe(404);
+  });
+});
+
 describe('routing — unknown paths', () => {
   test('a completely unknown top-level path returns 404', async () => {
     const response = await worker.fetch(request('/unknown'), env, ctx);

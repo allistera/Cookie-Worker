@@ -10,6 +10,8 @@
 //                               YYYY-MM-DD, today, tomorrow or yesterday
 //   recurring                   repeats
 //   subtask                     is a sub-task
+//   blocked                     waits on a task that is not done
+//   blocking                    a task that is not done waits on it
 //   #Work                       in the project named Work
 //   ##Work                      in Work or any project beneath it
 //   %errand                     has the label (@errand reads the same)
@@ -26,6 +28,8 @@
 // projectsForTerm) is mirrored in Cookie-Web's src/lib/taskFilterQuery.js,
 // which matches loaded tasks with it; keep the two alike. The second half
 // turns a parsed query into SQL for taskPages.js.
+
+import { isBlockedSql, isBlockingSql } from './taskDependencies.js';
 
 export const MAX_QUERY_LENGTH = 500;
 const MAX_TERMS = 40;
@@ -47,6 +51,8 @@ const DATE_WORDS = ['today', 'tomorrow', 'yesterday'];
  *   | {type: 'nolabel'}
  *   | {type: 'recurring'}
  *   | {type: 'subtask'}
+ *   | {type: 'blocked'}
+ *   | {type: 'blocking'}
  *   | {type: 'search', text: string}
  * )} QueryTermBody what a term asks
  * @typedef {QueryTermBody & Span} QueryTerm
@@ -116,6 +122,8 @@ function readTerm(raw) {
 
   if (lower === 'recurring') return { type: 'recurring' };
   if (lower === 'subtask') return { type: 'subtask' };
+  if (lower === 'blocked') return { type: 'blocked' };
+  if (lower === 'blocking') return { type: 'blocking' };
   if (lower === 'no label' || lower === 'no labels') return { type: 'nolabel' };
 
   if (text.startsWith('#')) {
@@ -361,6 +369,10 @@ function termSql(sql, term, date, projects) {
       return sql`t.recurrence IS NOT NULL`;
     case 'subtask':
       return sql`t.parent_id IS NOT NULL`;
+    case 'blocked':
+      return isBlockedSql(sql);
+    case 'blocking':
+      return isBlockingSql(sql);
     case 'search':
       return sql`strpos(lower(t.content), lower(${term.text})) > 0`;
     default:
