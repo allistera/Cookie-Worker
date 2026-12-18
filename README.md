@@ -52,6 +52,24 @@ composer stops asking for a minute. An upstream failure is 502. Deploy
 `cookie-web-ai` before the frontend that calls it; no migration or new secret is
 needed.
 
+`cookie-web-ai` also provides authenticated `POST /reply-coverage` for
+Cookie-Web's Reply Coverage, which holds a reply that leaves a question open.
+The body is `{ "replyToMessageId": "…", "text": "…" }`: the message being
+answered, which must belong to the caller and not be held by screening, and what
+the writer wrote (the last 4,000 characters are used). It returns
+`{ "unanswered": ["Can you send the signed copy by Friday?"] }`: up to five
+questions or requests from the first 6,000 characters of that message, quoted in
+its own words and in its order, that the reply does not address. A verdict is
+kept only when the model's confidence is at least 0.8 and the quote really is in
+the message, so text cannot be invented into the list. An email with nothing
+that looks like a question or request answers with an empty list without a
+model call or a quota claim. Nothing is stored. The call uses the compose model
+with `reasoning.effort` set to `none` and a four-second timeout, because the
+writer is waiting on Send. The route has its own quota (scope `reply-coverage`,
+20 a minute per user); over it the answer is 429, and an upstream failure is 502.
+Cookie-Web sends the reply unchecked after either. No migration or new secret is
+needed.
+
 `POST /compose` sets `reasoning.effort` to `none` on a reasoning model, as
 `cookie-web-calendar`'s natural-language event drafts do: reasoning tokens share
 the call's output allowance (700 tokens for a draft, 500 for an event) and could

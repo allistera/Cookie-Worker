@@ -16,6 +16,7 @@ import {
   handleDocumentChat,
   MAX_CHAT_BODY_BYTES,
 } from './documentChat.js';
+import { COVERAGE_RATE_LIMIT, handleReplyCoverage } from './replyCoverage.js';
 import { handleRuleDraft } from './ruleDraft.js';
 import { handleComposeSuggest, SUGGEST_RATE_LIMIT } from './suggest.js';
 import { handleSummarize } from './summarize.js';
@@ -32,6 +33,7 @@ import { configureOpenAi } from '../../../shared/openai.js';
 // Writing suggestions are the opposite case: small, and asked for on every
 // typing pause, so they have a higher quota of their own that typing cannot
 // take from the 'ai' scope.
+// Reply coverage runs once per Send of a reply and likewise has its own scope.
 const ROUTES = {
   'document-chat': {
     handler: handleDocumentChat,
@@ -64,6 +66,14 @@ const ROUTES = {
     notConfigured: 'Writing suggestions are not configured',
     unavailable: 'Writing suggestions are temporarily unavailable',
     tooMany: 'Too many writing suggestions, slow down',
+  },
+  'reply-coverage': {
+    handler: handleReplyCoverage,
+    scope: 'reply-coverage',
+    rateLimit: COVERAGE_RATE_LIMIT,
+    notConfigured: 'Reply coverage is not configured',
+    unavailable: 'Reply coverage is temporarily unavailable',
+    tooMany: 'Too many reply checks, slow down',
   },
   summarize: {
     handler: handleSummarize,
