@@ -91,8 +91,9 @@ answer is 429, and an upstream failure is 502. The model is the compose default,
 or `OPENAI_FOLLOW_THROUGH_MODEL` when set. No new secret is needed.
 
 `POST /task-items` on `cookie-web-tasks` accepts `sourceDocumentId`, a document
-the caller owns (404 otherwise), and `GET /task-items?view=detail` returns it as
-`sourceDocument: { id, title }` or `null`. Deleting the document keeps the task
+the caller owns (404 otherwise), and names it on the new task as
+`sourceDocument: { id, title }`. `GET /task-items?view=detail` returns the same
+field, or `null`. Deleting the document keeps the task
 and clears the link.
 
 `POST /compose` sets `reasoning.effort` to `none` on a reasoning model, as

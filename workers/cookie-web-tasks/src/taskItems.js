@@ -337,11 +337,12 @@ async function createTaskItemUnlocked(sql, userId, body, env) {
   // The notes this task was suggested from (Meeting Follow-through). Only a
   // document the caller owns can be named.
   const sourceDocumentId = body?.sourceDocumentId ?? null;
+  let sourceDocument = null;
   if (sourceDocumentId !== null) {
-    const [document] = validId(sourceDocumentId)
-      ? await sql`SELECT id FROM documents WHERE id = ${sourceDocumentId} AND user_id = ${userId}`
+    [sourceDocument] = validId(sourceDocumentId)
+      ? await sql`SELECT id, title FROM documents WHERE id = ${sourceDocumentId} AND user_id = ${userId}`
       : [];
-    if (!document) return Response.json({ error: 'Document not found' }, { status: 404 });
+    if (!sourceDocument) return Response.json({ error: 'Document not found' }, { status: 404 });
   }
 
   await registerTaskLabels(sql, userId, metadata.labels);
@@ -357,6 +358,9 @@ async function createTaskItemUnlocked(sql, userId, body, env) {
   // Best-effort: a sub-task lands on its parent's search document (the sync
   // walks up to the root), a top-level task gets its own.
   await syncTaskItemToMeili(sql, env, item.id);
+  // Named as the detail read names it, so the panel can link to the notes
+  // without reading the task again.
+  if (sourceDocument) item.sourceDocument = { id: sourceDocument.id, title: sourceDocument.title };
   return Response.json({ item }, { status: 201 });
 }
 

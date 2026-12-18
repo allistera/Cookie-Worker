@@ -1603,12 +1603,19 @@ describe('a task made from a document', () => {
   const DOCUMENT_ID = '99999999-9999-4999-8999-999999999999';
 
   it('remembers the document it was suggested from', async () => {
-    const sql = createMockSql([[{ id: DOCUMENT_ID }], [{ id: ITEM_ID, content: 'Send it' }]]);
+    const sql = createMockSql([
+      [{ id: DOCUMENT_ID, title: 'Kick-off' }],
+      [{ id: ITEM_ID, content: 'Send it' }],
+    ]);
     const response = await createTaskItem(sql, USER_ID, {
       content: 'Send it',
       sourceDocumentId: DOCUMENT_ID,
     });
     expect(response.status).toBe(201);
+    expect((await response.json()).item.sourceDocument).toEqual({
+      id: DOCUMENT_ID,
+      title: 'Kick-off',
+    });
     expect(sql.calls[0].text).toContain('FROM documents');
     expect(sql.calls[0].values).toEqual([DOCUMENT_ID, USER_ID]);
     expect(sql.calls[1].text).toContain('source_document_id');
