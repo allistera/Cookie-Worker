@@ -93,6 +93,7 @@ describe('auth and configuration', () => {
     ['/document-chat', 'Document AI chat is not configured'],
     ['/rule-draft', 'AI rule generation is not configured'],
     ['/compose-suggest', 'Writing suggestions are not configured'],
+    ['/reply-coverage', 'Reply coverage is not configured'],
   ])('%s answers 503 with its own wording when no OpenAI key is set', async (path, error) => {
     const response = await worker.fetch(
       request(path, { body: '{}' }),
