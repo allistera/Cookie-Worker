@@ -37,6 +37,21 @@ ALTER TABLE public.messages
 CREATE INDEX message_ai_expiry_idx ON public.message_ai (message_id)
   WHERE expiry_type IS NOT NULL;
 
+-- expired_at marks a deletion as Email Expiry's only while it stands. However
+-- the message comes back (Keep, a restore, the MCP server), the mark goes, so
+-- a later deletion by the owner or by spam retention is never taken for one.
+CREATE FUNCTION public.clear_message_expired_at() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  NEW.expired_at := NULL;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.clear_message_expired_at() FROM PUBLIC, anon, authenticated;
+CREATE TRIGGER messages_clear_expired_at BEFORE UPDATE OF is_deleted ON public.messages
+  FOR EACH ROW WHEN (NOT NEW.is_deleted AND NEW.expired_at IS NOT NULL)
+  EXECUTE FUNCTION public.clear_message_expired_at();
+
 CREATE INDEX messages_expiry_armed_idx ON public.messages (expiry_armed_at)
   WHERE expiry_armed_at IS NOT NULL;
 

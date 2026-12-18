@@ -94,7 +94,7 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
         DROP SCHEMA IF EXISTS realtime CASCADE;
         DROP TABLE IF EXISTS attachments, commitments, calendar_invitations, scheduled_sends, drafts, private_notes, message_labels, labels,
           message_ai, messages, threads, users;
-        DROP FUNCTION IF EXISTS notify_inbox_updated_statement()`);
+        DROP FUNCTION IF EXISTS notify_inbox_updated_statement(), clear_message_expired_at()`);
     await sql?.end();
   });
   beforeEach(async () => {
@@ -450,6 +450,14 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
     await sql`UPDATE messages SET is_deleted = true, is_kept = false WHERE id = ${message.id}`;
     await patchMessage(sql, owner, { id: message.id, is_kept: true });
     expect(await isDeleted(message)).toBe(true);
+
+    // Restored some other way and deleted again by the owner, it is theirs.
+    const restored = await arrive();
+    await sweep();
+    await sql`UPDATE messages SET is_deleted = false WHERE id = ${restored.id}`;
+    await sql`UPDATE messages SET is_deleted = true WHERE id = ${restored.id}`;
+    await patchMessage(sql, owner, { id: restored.id, is_kept: true });
+    expect(await isDeleted(restored)).toBe(true);
 
     // And any other change leaves expired mail deleted.
     const other = await arrive();
