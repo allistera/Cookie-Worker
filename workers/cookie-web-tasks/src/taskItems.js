@@ -337,6 +337,7 @@ async function createTaskItemUnlocked(sql, userId, body, env) {
   // The notes this task was suggested from (Meeting Follow-through). Only a
   // document the caller owns can be named.
   const sourceDocumentId = body?.sourceDocumentId ?? null;
+  /** @type {any} */
   let sourceDocument = null;
   if (sourceDocumentId !== null) {
     [sourceDocument] = validId(sourceDocumentId)
