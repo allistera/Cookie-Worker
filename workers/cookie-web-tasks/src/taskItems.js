@@ -334,10 +334,20 @@ async function createTaskItemUnlocked(sql, userId, body, env) {
   }
   const priority = hasPriority ? body.priority : DEFAULT_PRIORITY;
 
+  // The notes this task was suggested from (Meeting Follow-through). Only a
+  // document the caller owns can be named.
+  const sourceDocumentId = body?.sourceDocumentId ?? null;
+  if (sourceDocumentId !== null) {
+    const [document] = validId(sourceDocumentId)
+      ? await sql`SELECT id FROM documents WHERE id = ${sourceDocumentId} AND user_id = ${userId}`
+      : [];
+    if (!document) return Response.json({ error: 'Document not found' }, { status: 404 });
+  }
+
   await registerTaskLabels(sql, userId, metadata.labels);
   const [item] = await sql`
-    INSERT INTO task_items (user_id, project_id, parent_id, content, description, due_date, priority, recurrence, due_time, time_zone, labels, duration_minutes)
-    VALUES (${userId}, ${projectId}, ${parentId}, ${content}, ${description}, ${dueDate}, ${priority}, ${recurrence}, ${metadata.dueTime}::time, ${metadata.timeZone}, ${metadata.labels}::text[], ${durationMinutes})
+    INSERT INTO task_items (user_id, project_id, parent_id, content, description, due_date, priority, recurrence, due_time, time_zone, labels, duration_minutes, source_document_id)
+    VALUES (${userId}, ${projectId}, ${parentId}, ${content}, ${description}, ${dueDate}, ${priority}, ${recurrence}, ${metadata.dueTime}::time, ${metadata.timeZone}, ${metadata.labels}::text[], ${durationMinutes}, ${sourceDocumentId})
     RETURNING id, kind, project_id AS "projectId", parent_id AS "parentId", content, description, recurrence,
               to_char(due_time, 'HH24:MI') AS "dueTime", time_zone AS "timeZone", duration_minutes AS "durationMinutes", labels,
               to_char(due_date, 'YYYY-MM-DD') AS "dueDate", priority, position,

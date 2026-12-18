@@ -70,6 +70,14 @@ describe.skipIf(!databaseUrl)('0097 task activity on PostgreSQL', () => {
       'utf8',
     );
     await sql.begin((tx) => tx.unsafe(dependencies.replace(/^(BEGIN|COMMIT);[ \t]*$/gm, '')));
+    await sql.unsafe(`CREATE TABLE public.documents (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, title text NOT NULL DEFAULT '')`);
+    const sourceDocument = await readFile(
+      new URL('../0134_task_source_document.sql', import.meta.url),
+      'utf8',
+    );
+    await sql.begin((tx) => tx.unsafe(sourceDocument.replace(/^(BEGIN|COMMIT);[ \t]*$/gm, '')));
   });
   beforeEach(async () => {
     await sql`TRUNCATE users CASCADE`;
@@ -205,6 +213,39 @@ describe.skipIf(!databaseUrl)('0097 task activity on PostgreSQL', () => {
     await expect(
       sql`INSERT INTO task_completion_goals (user_id, daily) VALUES (${USER}, -1)`,
     ).rejects.toThrow(/check constraint/);
+  });
+
+  describe('0134 task source document', () => {
+    const detail = async (id) => {
+      const url = new URL(`https://x/task-items?view=detail&id=${id}`);
+      return (await (await getTaskDetail(sql, USER, url)).json()).item;
+    };
+    const note = async (user, title) =>
+      (await sql`INSERT INTO documents (user_id, title) VALUES (${user}, ${title}) RETURNING id`)[0]
+        .id;
+
+    it('names the notes a task came from, and no others', async () => {
+      const notes = await note(USER, 'Kick-off');
+      const fromNotes = await task({ content: 'Send the contract', source_document_id: notes });
+      const plain = await task({ content: 'Water the plants' });
+      expect((await detail(fromNotes)).sourceDocument).toEqual({ id: notes, title: 'Kick-off' });
+      expect((await detail(plain)).sourceDocument).toBeNull();
+    });
+
+    it('never shows the title of another account’s document', async () => {
+      const theirs = await note(OTHER, 'Private');
+      const id = await task({ source_document_id: theirs });
+      expect((await detail(id)).sourceDocument).toBeNull();
+    });
+
+    it('keeps the task, without the link, when the notes are deleted', async () => {
+      const notes = await note(USER, 'Kick-off');
+      const id = await task({ source_document_id: notes });
+      await sql`DELETE FROM documents WHERE id = ${notes}`;
+      const [row] = await sql`SELECT source_document_id FROM task_items WHERE id = ${id}`;
+      expect(row.source_document_id).toBeNull();
+      expect((await detail(id)).sourceDocument).toBeNull();
+    });
   });
 
   describe('0133 task dependencies', () => {

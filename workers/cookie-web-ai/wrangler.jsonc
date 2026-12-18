@@ -55,5 +55,6 @@
     // optional overrides for the defaults in src/openai.js — set here or in
     // the dashboard if needed.
     // OPENAI_DOCUMENT_CHAT_MODEL separately overrides gpt-6.1-sol for /document-chat.
+    // OPENAI_FOLLOW_THROUGH_MODEL overrides the default for /meeting-follow-through.
   },
 }
