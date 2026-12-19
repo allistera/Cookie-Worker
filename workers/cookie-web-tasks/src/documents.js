@@ -14,6 +14,7 @@ import { getDocumentMetadata, getDocumentPage } from './documentPages.js';
 // highest-risk port in the migration.
 
 import { DOCUMENTS_INDEX } from '../../../shared/meili/documents.js';
+import { normalizeDocumentColor, normalizeDocumentProperties } from './documentProperties.js';
 import { normalizeDocumentTags } from './documentTags.js';
 import { resolveDailyNoteEventDate, syncDailyNoteEvents } from './dailyEventSync.js';
 import { removeDocumentFromMeili, syncDocumentToMeili } from './documentMeiliSync.js';
@@ -96,7 +97,8 @@ function fetchWorkspace(sql, userId) {
       ORDER BY f.title ASC, f.created_at ASC
     `,
     sql`
-      SELECT d.id, d.folder_id, d.title, d.emoji, d.starred, d.tags, d.created_at, d.updated_at
+      SELECT d.id, d.folder_id, d.title, d.emoji, d.starred, d.tags, d.color,
+             d.created_at, d.updated_at
       FROM documents d
       WHERE d.user_id = ${userId}
       ORDER BY d.updated_at DESC
@@ -107,8 +109,8 @@ function fetchWorkspace(sql, userId) {
 /** @param {import('postgres').Sql} sql @param {string} userId @param {string} id */
 function fetchDocument(sql, userId, id) {
   return sql`
-    SELECT d.id, d.folder_id, d.title, d.emoji, d.starred, d.tags, d.blocks,
-           d.created_at, d.updated_at
+    SELECT d.id, d.folder_id, d.title, d.emoji, d.starred, d.tags, d.color, d.properties,
+           d.blocks, d.created_at, d.updated_at
     FROM documents d
     WHERE d.id = ${id} AND d.user_id = ${userId}
   `;
@@ -139,7 +141,8 @@ function fetchTemplate(sql, userId, id) {
 /** @param {import('postgres').Sql} sql @param {string} userId @param {string[]} ids */
 function fetchSearchDocuments(sql, userId, ids) {
   return sql`
-    SELECT d.id, d.folder_id, d.title, d.emoji, d.starred, d.tags, d.created_at, d.updated_at
+    SELECT d.id, d.folder_id, d.title, d.emoji, d.starred, d.tags, d.color,
+           d.created_at, d.updated_at
     FROM documents d
     WHERE d.user_id = ${userId} AND d.id = ANY(${ids}::uuid[])
   `;
@@ -431,7 +434,8 @@ export async function createDocument(sql, userId, body, deps, env = {}) {
     const [document] = await sql`
       INSERT INTO documents (user_id, folder_id, title, emoji, blocks, content_text)
       VALUES (${userId}, ${folderId}, ${title}, ${emoji}, ${sql.json(blocks)}, ${searchFields.content_text})
-      RETURNING id, folder_id, title, emoji, starred, tags, blocks, created_at, updated_at
+      RETURNING id, folder_id, title, emoji, starred, tags, color, properties, blocks,
+                created_at, updated_at
     `;
     // Best-effort; already swallows its own errors, so this never risks the
     // response over a search-indexing problem. A miss is caught by the
@@ -544,6 +548,25 @@ export async function updateDocument(sql, userId, body, deps, env = {}) {
       );
     updates.tags = sql.array(tags);
   }
+  if (Object.hasOwn(body, 'properties')) {
+    const properties = normalizeDocumentProperties(body.properties);
+    if (!properties)
+      return Response.json(
+        { error: 'properties must be an array of valid document properties' },
+        { status: 400 },
+      );
+    // sql.json for the same reason as blocks: the list itself, not a string.
+    updates.properties = sql.json(properties);
+  }
+  if (Object.hasOwn(body, 'color')) {
+    const color = normalizeDocumentColor(body.color);
+    if (color === undefined)
+      return Response.json(
+        { error: 'color must be a hex colour such as #1a73e8 or null' },
+        { status: 400 },
+      );
+    updates.color = color;
+  }
   if (Object.keys(updates).length === 0) {
     return Response.json({ error: 'Nothing to update' }, { status: 400 });
   }
@@ -592,7 +615,8 @@ export async function updateDocument(sql, userId, body, deps, env = {}) {
           AND (${expectedUpdatedAt}::timestamptz IS NULL
             OR date_trunc('milliseconds', d.updated_at)
                = date_trunc('milliseconds', ${expectedUpdatedAt}::timestamptz))
-        RETURNING d.id, d.folder_id, d.title, d.emoji, d.starred, d.tags, d.created_at, d.updated_at
+        RETURNING d.id, d.folder_id, d.title, d.emoji, d.starred, d.tags, d.color, d.properties,
+                  d.created_at, d.updated_at
       `;
       const updated = rows[0];
       // A rename or move with no blocks in the body can still take a Daily

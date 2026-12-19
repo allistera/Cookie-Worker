@@ -102,6 +102,14 @@ describe('document pages', () => {
     expect(sql).not.toHaveBeenCalled();
   });
 
+  test('lists the colour on page rows but leaves the properties out', async () => {
+    const sql = pageSql([]);
+    await getDocumentPage(sql, owner, url());
+    const text = sql.mock.calls.at(-1)[0].join('?');
+    expect(text).toMatch(/SELECT[^;]*\bcolor\b[^;]*FROM documents/);
+    expect(text).not.toContain('properties');
+  });
+
   test('returns an empty terminal page without filters', async () => {
     const sql = pageSql([]);
     const response = await getDocumentPage(sql, owner, url());

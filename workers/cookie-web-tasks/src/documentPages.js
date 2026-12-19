@@ -50,7 +50,7 @@ export async function getDocumentPage(sql, userId, url) {
     return Response.json({ error: 'Invalid document cursor' }, { status: 400 });
   }
   const rows = await sql`
-    SELECT id, folder_id, title, emoji, starred, tags, created_at, updated_at,
+    SELECT id, folder_id, title, emoji, starred, tags, color, created_at, updated_at,
       to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
     FROM documents WHERE user_id = ${userId}
       ${folder === 'root' ? sql`AND folder_id IS NULL` : folder ? sql`AND folder_id = ${folder}::uuid` : sql``}
