@@ -8,6 +8,41 @@ const blocksInput = z
   .array(z.record(z.string(), z.unknown()))
   .describe('Editor.js blocks; use includeBlocks on cookie_get_document to see the format');
 
+// A document's properties: the custom fields in the panel under its title.
+// The limits are the API's own (cookie-web-tasks documentProperties.js), so a
+// list it would refuse is refused here with the field that is wrong.
+const propertyKey = {
+  id: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/)
+    .describe('Any id unique within the document; keep the id of a property you are changing'),
+  name: z.string().max(60),
+};
+const propertyInput = z.discriminatedUnion('type', [
+  z.object({ ...propertyKey, type: z.literal('text'), value: z.string().max(2000) }),
+  z.object({ ...propertyKey, type: z.literal('number'), value: z.number().nullable() }),
+  z.object({
+    ...propertyKey,
+    type: z.literal('date'),
+    value: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable()
+      .describe('YYYY-MM-DD'),
+  }),
+  z.object({ ...propertyKey, type: z.literal('checkbox'), value: z.boolean() }),
+  z.object({
+    ...propertyKey,
+    type: z.literal('list'),
+    value: z.array(z.string().min(1).max(100)).max(20),
+  }),
+]);
+const colorInput = z
+  .string()
+  .regex(/^#[0-9a-fA-F]{6}$/)
+  .nullable()
+  .describe('Background colour as #rrggbb; null removes it');
+
 // Rows come straight from the API: nullable columns stay nullable and extra fields pass.
 const rows = z.array(z.record(z.string(), z.unknown()));
 
@@ -98,6 +133,10 @@ export const tools = [
       folderId: z.string().nullable(),
       tags: z.array(z.string()),
       starred: z.boolean(),
+      color: z.string().nullable(),
+      properties: z.array(
+        z.object({ id: z.string(), name: z.string(), type: z.string(), value: z.unknown() }),
+      ),
       updatedAt: z.string(),
       text: z.string(),
       truncated: z.boolean(),
@@ -114,6 +153,8 @@ export const tools = [
         folderId: document.folder_id,
         tags: document.tags,
         starred: document.starred,
+        color: document.color ?? null,
+        properties: document.properties ?? [],
         updatedAt: document.updated_at,
         text,
         truncated,
@@ -185,6 +226,7 @@ export const tools = [
     description:
       'Changes only the fields you pass. `text` (plain text with `#` headings and `- ` bullets) or ' +
       '`blocks` replaces the whole body; use includeBlocks + blocks to edit rich content precisely. ' +
+      '`properties` replaces the whole list of properties, so send the ones to keep as well. ' +
       'Pass expectedUpdatedAt from cookie_get_document to avoid overwriting concurrent edits.',
     inputSchema: z.object({
       id,
@@ -193,6 +235,8 @@ export const tools = [
       blocks: blocksInput.optional(),
       tags: z.array(z.string().min(1).max(100)).max(20).optional(),
       starred: z.boolean().optional(),
+      color: colorInput.optional(),
+      properties: z.array(propertyInput).max(30).optional(),
       folderId: id.nullable().optional().describe('Target folder id; null moves it out of folders'),
       expectedUpdatedAt: z.string().min(1).optional().describe('updatedAt you last read'),
     }),
@@ -204,7 +248,18 @@ export const tools = [
       openWorldHint: false,
     },
     async run(
-      { id: documentId, title, text, blocks, tags, starred, folderId, expectedUpdatedAt },
+      {
+        id: documentId,
+        title,
+        text,
+        blocks,
+        tags,
+        starred,
+        color,
+        properties,
+        folderId,
+        expectedUpdatedAt,
+      },
       api,
     ) {
       const changes = provided({
@@ -212,6 +267,8 @@ export const tools = [
         blocks: contentBlocks({ text, blocks }),
         tags,
         starred,
+        color,
+        properties,
         folderId,
       });
       if (Object.keys(changes).length === 0) {

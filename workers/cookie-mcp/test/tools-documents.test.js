@@ -96,6 +96,8 @@ describe('documents tools', () => {
       folderId: null,
       tags: [],
       starred: false,
+      color: null,
+      properties: [],
       updatedAt: row.updated_at,
       text: 'Hello & bye',
       truncated: false,
@@ -103,6 +105,20 @@ describe('documents tools', () => {
     const rich = await call('cookie_get_document', { id: DOC, includeBlocks: true }, api);
     expect(rich.blocks).toEqual(blocks);
     expect(rich).not.toHaveProperty('blocksLossy');
+  });
+
+  test('cookie_get_document returns the background colour and the properties', async () => {
+    const api = fakeApi();
+    const properties = [
+      { id: 'p1', name: 'Owner', type: 'text', value: 'Sam' },
+      { id: 'p2', name: 'Reviewed', type: 'checkbox', value: true },
+      { id: 'p3', name: 'Due', type: 'date', value: null },
+      { id: 'p4', name: 'People', type: 'list', value: ['Sam', 'Alex'] },
+    ];
+    api.tasks.get.mockResolvedValue({ document: { ...row, color: '#1a73e8', properties, blocks } });
+    const result = await call('cookie_get_document', { id: DOC }, api);
+    expect(result.color).toBe('#1a73e8');
+    expect(result.properties).toEqual(properties);
   });
 
   test('cookie_get_document leaves embedded data out of the raw blocks and says so', async () => {
@@ -218,6 +234,47 @@ describe('documents tools', () => {
     const error = await tool.run(tool.inputSchema.parse({ text: 'hi' }), api).catch((e) => e);
     expect(error).toBeInstanceOf(ToolInputError);
     expect(error.message).toContain(DOC);
+  });
+
+  test('cookie_update_document forwards properties and a cleared colour', async () => {
+    const api = fakeApi();
+    api.tasks.patch.mockResolvedValue({ document: row });
+    const properties = [{ id: 'p1', name: 'Owner', type: 'text', value: 'Sam' }];
+    await call('cookie_update_document', { id: DOC, properties, color: null }, api);
+    expect(api.tasks.patch).toHaveBeenCalledWith('/documents', {
+      id: DOC,
+      properties,
+      color: null,
+    });
+  });
+
+  test('cookie_update_document accepts a colour as its only change', async () => {
+    const api = fakeApi();
+    api.tasks.patch.mockResolvedValue({ document: row });
+    await call('cookie_update_document', { id: DOC, color: '#1a73e8' }, api);
+    expect(api.tasks.patch).toHaveBeenCalledWith('/documents', { id: DOC, color: '#1a73e8' });
+  });
+
+  test('cookie_update_document refuses a colour or a property the API would refuse', () => {
+    const { inputSchema } = byName(tools, 'cookie_update_document');
+    expect(inputSchema.safeParse({ id: DOC, color: 'red' }).success).toBe(false);
+    expect(
+      inputSchema.safeParse({
+        id: DOC,
+        properties: [{ id: 'p1', name: 'Link', type: 'url', value: 'https://example.com' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      inputSchema.safeParse({
+        id: DOC,
+        properties: Array.from({ length: 31 }, (_, index) => ({
+          id: `p${index}`,
+          name: '',
+          type: 'checkbox',
+          value: false,
+        })),
+      }).success,
+    ).toBe(false);
   });
 
   test('cookie_update_document sends only provided keys and maps names', async () => {
