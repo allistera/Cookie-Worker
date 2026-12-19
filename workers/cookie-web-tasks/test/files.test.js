@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createMockSql } from './helpers.js';
 import {
+  FILE_SEARCH_LIMIT,
   MAX_FILE_BYTES,
   contentDisposition,
   deleteFile,
@@ -100,6 +101,52 @@ describe('listFiles', () => {
   it('rejects a malformed folder id', async () => {
     const response = await listFiles(createMockSql(), USER, new URL('https://x/files?folder=nope'));
     expect(response.status).toBe(400);
+  });
+  it('searches the names of files in every folder for the words in q', async () => {
+    const inFolder = { ...PUBLIC_ROW, folder_id: FOLDER_ID };
+    const sql = createMockSql([[PUBLIC_ROW, inFolder]]);
+    const response = await listFiles(sql, USER, new URL('https://x/files?q=%20Notes%20'));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ files: [PUBLIC_ROW, inFolder], truncated: false });
+    expect(sql.calls[0].text).toContain('name ILIKE');
+    expect(sql.calls[0].text).not.toContain('folder_id IS NULL');
+    expect(sql.calls[0].values).toEqual([USER, '%Notes%', FILE_SEARCH_LIMIT + 1]);
+  });
+  it('matches q as typed: % and _ are not wildcards', async () => {
+    const sql = createMockSql([[]]);
+    await listFiles(sql, USER, new URL('https://x/files?q=50%25_off%5C'));
+    expect(sql.calls[0].values[1]).toBe('%50\\%\\_off\\\\%');
+  });
+  it('reads at most the first 100 characters of q', async () => {
+    const sql = createMockSql([[]]);
+    await listFiles(sql, USER, new URL(`https://x/files?q=${'a'.repeat(150)}`));
+    expect(sql.calls[0].values[1]).toBe(`%${'a'.repeat(100)}%`);
+  });
+  it('says so when a search has more matches than it returns', async () => {
+    const rows = Array.from({ length: FILE_SEARCH_LIMIT + 1 }, (_, index) => ({
+      ...PUBLIC_ROW,
+      id: `33333333-3333-4333-8333-${String(index).padStart(12, '0')}`,
+    }));
+    const sql = createMockSql([rows]);
+    const body = await (await listFiles(sql, USER, new URL('https://x/files?q=notes'))).json();
+    expect(body.files).toHaveLength(FILE_SEARCH_LIMIT);
+    expect(body.truncated).toBe(true);
+  });
+  it('lists the root when q is blank', async () => {
+    const sql = createMockSql([[PUBLIC_ROW]]);
+    const response = await listFiles(sql, USER, new URL('https://x/files?q=%20'));
+    expect(await response.json()).toEqual({ files: [PUBLIC_ROW] });
+    expect(sql.calls[0].text).toContain('folder_id IS NULL');
+  });
+  it('refuses q together with a folder, which a search does not look at', async () => {
+    const sql = createMockSql();
+    const response = await listFiles(
+      sql,
+      USER,
+      new URL(`https://x/files?q=notes&folder=${FOLDER_ID}`),
+    );
+    expect(response.status).toBe(400);
+    expect(sql).not.toHaveBeenCalled();
   });
 });
 

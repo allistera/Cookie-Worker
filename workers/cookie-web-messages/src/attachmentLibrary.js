@@ -5,6 +5,7 @@
 // `attachments` (a sent message keeps its files there too), so one read over
 // that table and its messages answers the whole list.
 
+import { containsPattern } from '../../../shared/like-pattern.js';
 import { isTransientDbError } from '../../../shared/transient-db.js';
 
 export const ATTACHMENT_PAGE_SIZE = 100;
@@ -28,6 +29,10 @@ const DIRECTIONS = new Set(['received', 'sent']);
  * body is only looked at for images. The pattern is written without
  * backslashes so it reads the same in JavaScript and in SQL.
  *
+ * `search` is a "contains" pattern (see containsPattern), looked for in the
+ * file's name, its email's subject, and the people the list names for it: who
+ * a received email is from, or who a sent one went to.
+ *
  * The cursor's timestamp is bound as text: postgres.js would otherwise send it
  * as a Date and drop the microseconds the keyset comparison needs.
  *
@@ -36,21 +41,18 @@ const DIRECTIONS = new Set(['received', 'sent']);
  * @param {{
  *   direction: 'received' | 'sent' | null,
  *   includeEmbedded: boolean,
+ *   search: string | null,
  *   cursor: {sentAt: string, id: string} | null,
  * }} options
  */
-function fetchAttachmentPage(sql, userId, { direction, includeEmbedded, cursor }) {
+function fetchAttachmentPage(sql, userId, { direction, includeEmbedded, search, cursor }) {
   return sql`
     SELECT a.id, a.filename, a.content_type, a.size_bytes,
            (a.blob_url IS NOT NULL) AS downloadable,
            flags.embedded,
            m.id AS message_id, m.subject, m.is_sent, m.from_name, m.from_address,
            m.is_unread, m.is_starred, m.is_archived,
-           CASE WHEN m.is_sent
-                THEN CASE WHEN jsonb_typeof(m.recipients) = 'string'
-                          THEN (m.recipients #>> '{}')::jsonb
-                          ELSE m.recipients END -> 'to'
-           END AS sent_to,
+           sent.sent_to,
            to_char(m.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS sent_at,
            to_char(m.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sent_cursor
     FROM attachments a
@@ -64,12 +66,34 @@ function fetchAttachmentPage(sql, userId, { direction, includeEmbedded, cursor }
                   )
                   ELSE false END AS embedded
     ) flags
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN m.is_sent
+                  THEN CASE WHEN jsonb_typeof(m.recipients) = 'string'
+                            THEN (m.recipients #>> '{}')::jsonb
+                            ELSE m.recipients END -> 'to'
+             END AS sent_to
+    ) sent
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN m.is_sent
+                  THEN (
+                    SELECT string_agg(
+                             concat_ws(' ', r.value ->> 'name', r.value ->> 'address'), chr(10))
+                    FROM jsonb_array_elements(
+                           CASE WHEN jsonb_typeof(sent.sent_to) = 'array'
+                                THEN sent.sent_to ELSE '[]'::jsonb END) r
+                  )
+                  ELSE concat_ws(' ', m.from_name, m.from_address) END AS names
+    ) people
     WHERE m.user_id = ${userId}
       AND NOT m.is_deleted
       AND m.screening_status = 'allowed'
       AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
       AND (${direction}::text IS NULL OR m.is_sent = (${direction}::text = 'sent'))
       AND (${includeEmbedded}::boolean OR NOT flags.embedded)
+      AND (
+        ${search}::text IS NULL
+        OR concat_ws(chr(10), a.filename, m.subject, people.names) ILIKE ${search}
+      )
       AND (
         ${cursor?.sentAt ?? null}::text IS NULL
         OR (m.sent_at, a.id)
@@ -108,6 +132,9 @@ function correspondent(row) {
  *
  *   direction=received|sent  one side only; absent lists both
  *   embedded=1               also list pictures that belong to an email's body
+ *   q=<words>                only files whose name, email subject or
+ *                            correspondent contains the words, in any case;
+ *                            the first 100 characters are read
  *   before=<nextCursor>      the next page
  *
  * Responds {attachments, nextCursor}; nextCursor is null on the last page.
@@ -142,6 +169,7 @@ export async function getAttachmentLibrary(sql, userId, url) {
     const rows = await fetchAttachmentPage(sql, userId, {
       direction,
       includeEmbedded: url.searchParams.get('embedded') === '1',
+      search: containsPattern(url.searchParams.get('q')),
       cursor,
     });
     const hasMore = rows.length > ATTACHMENT_PAGE_SIZE;

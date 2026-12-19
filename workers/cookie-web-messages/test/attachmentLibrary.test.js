@@ -75,6 +75,8 @@ describe('getAttachmentLibrary', () => {
       null,
       null,
       null,
+      null,
+      null,
       ATTACHMENT_PAGE_SIZE + 1,
     ]);
   });
@@ -188,10 +190,69 @@ describe('getAttachmentLibrary', () => {
     );
 
     expect(await response.json()).toEqual({ attachments: [], nextCursor: null });
-    expect(sql.calls[0].values.slice(4, 7)).toEqual([
+    expect(sql.calls[0].values.slice(6, 9)).toEqual([
       '2026-11-20T08:00:00.123456Z',
       '2026-11-20T08:00:00.123456Z',
       ATTACHMENT_ID,
+    ]);
+  });
+
+  test('searches file names, subjects and correspondents for the words in q', async () => {
+    const sql = createMockSql([[receivedRow()]]);
+    const response = await getAttachmentLibrary(sql, USER_ID, libraryUrl('?q=%20Invoice%20'));
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).attachments).toHaveLength(1);
+    expect(sql.calls[0].values.slice(4, 6)).toEqual(['%Invoice%', '%Invoice%']);
+    // What the words are looked for in: the file's name, its email's subject,
+    // and who the email is from or, for a sent file, who it went to.
+    const text = sql.calls[0].text.replace(/\s+/g, ' ');
+    expect(text).toContain('a.filename, m.subject, people.names) ILIKE ?');
+    expect(text).toContain("r.value ->> 'name', r.value ->> 'address'");
+    expect(text).toContain("concat_ws(' ', m.from_name, m.from_address)");
+  });
+
+  test('matches q as typed: % and _ are not wildcards', async () => {
+    const sql = createMockSql([[]]);
+    await getAttachmentLibrary(sql, USER_ID, libraryUrl('?q=50%25_off%5C'));
+
+    expect(sql.calls[0].values[4]).toBe('%50\\%\\_off\\\\%');
+  });
+
+  test('reads at most the first 100 characters of q', async () => {
+    const sql = createMockSql([[]]);
+    await getAttachmentLibrary(sql, USER_ID, libraryUrl(`?q=${'a'.repeat(150)}`));
+
+    expect(sql.calls[0].values[4]).toBe(`%${'a'.repeat(100)}%`);
+  });
+
+  test('lists everything when q is blank', async () => {
+    const sql = createMockSql([[]]);
+    await getAttachmentLibrary(sql, USER_ID, libraryUrl('?q=%20%20'));
+
+    expect(sql.calls[0].values.slice(4, 6)).toEqual([null, null]);
+  });
+
+  test('pages through a search by the same cursor', async () => {
+    const sql = createMockSql([[]]);
+    const cursor = `2026-11-20T08:00:00.123456Z|${ATTACHMENT_ID}`;
+    await getAttachmentLibrary(
+      sql,
+      USER_ID,
+      libraryUrl(`?q=lease&direction=received&before=${encodeURIComponent(cursor)}`),
+    );
+
+    expect(sql.calls[0].values).toEqual([
+      USER_ID,
+      'received',
+      'received',
+      false,
+      '%lease%',
+      '%lease%',
+      '2026-11-20T08:00:00.123456Z',
+      '2026-11-20T08:00:00.123456Z',
+      ATTACHMENT_ID,
+      ATTACHMENT_PAGE_SIZE + 1,
     ]);
   });
 

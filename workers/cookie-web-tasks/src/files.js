@@ -5,6 +5,7 @@ import { readFormBody, bodyErrorResponse } from '../../../shared/read-body.js';
 // ever leave through getFileContent, which checks ownership first.
 
 import { cleanText, fetchOwnedFolder } from './documents.js';
+import { containsPattern } from '../../../shared/like-pattern.js';
 import { validId } from '../../../shared/pagination.js';
 import { queueObjectCleanup } from './objectCleanup.js';
 
@@ -72,14 +73,39 @@ export function cleanMimeType(type) {
     : FALLBACK_TYPE;
 }
 
+// The most files one search answers with; `truncated` says when there were
+// more, so the client can ask for a narrower search.
+export const FILE_SEARCH_LIMIT = 100;
+
 /**
- * GET /files?folder=<uuid|root>
+ * GET /files?folder=<uuid|root> — the files of one folder.
+ * GET /files?q=<words> — the files whose name contains the words, in any
+ * case, from every folder, newest first: `{ files, truncated }`. A search
+ * looks at no folder in particular, so `q` with `folder` is refused.
+ *
  * @param {import('postgres').Sql} sql @param {string} userId @param {URL} url
  */
 export async function listFiles(sql, userId, url) {
   const folder = url.searchParams.get('folder');
   if (folder && folder !== 'root' && !validId(folder)) {
     return Response.json({ error: 'Invalid folder' }, { status: 400 });
+  }
+  const search = containsPattern(url.searchParams.get('q'));
+  if (search) {
+    if (folder) {
+      return Response.json({ error: 'q cannot be combined with folder' }, { status: 400 });
+    }
+    const rows = await sql`
+      SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at
+      FROM document_files
+      WHERE user_id = ${userId} AND name ILIKE ${search}
+      ORDER BY created_at DESC, id DESC
+      LIMIT ${FILE_SEARCH_LIMIT + 1}
+    `;
+    return Response.json({
+      files: rows.slice(0, FILE_SEARCH_LIMIT),
+      truncated: rows.length > FILE_SEARCH_LIMIT,
+    });
   }
   const files =
     folder && folder !== 'root'
