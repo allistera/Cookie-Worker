@@ -24,10 +24,14 @@ export async function getDocumentMetadata(sql, userId, url) {
       FROM document_folders WHERE user_id = ${userId} ORDER BY title, created_at, id`;
     const tags = await tx`SELECT tag AS name, count(*)::int AS count FROM documents,
       LATERAL unnest(tags) AS tag WHERE user_id = ${userId} GROUP BY tag ORDER BY tag`;
+    // Every style the user has, not only those of tags in use: a tag typed
+    // onto a document shows its look at once, before any count includes it.
+    const tagStyles = await tx`SELECT tag AS name, icon, color
+      FROM document_tag_styles WHERE user_id = ${userId} ORDER BY tag`;
     const [counts] =
       await tx`SELECT count(*)::int AS total, count(*) FILTER (WHERE starred)::int AS starred
       FROM documents WHERE user_id = ${userId}`;
-    return Response.json({ folders, tags, counts, version });
+    return Response.json({ folders, tags, tagStyles, counts, version });
   });
 }
 
@@ -50,7 +54,7 @@ export async function getDocumentPage(sql, userId, url) {
     return Response.json({ error: 'Invalid document cursor' }, { status: 400 });
   }
   const rows = await sql`
-    SELECT id, folder_id, title, emoji, starred, tags, created_at, updated_at,
+    SELECT id, folder_id, title, emoji, starred, tags, color, created_at, updated_at,
       to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
     FROM documents WHERE user_id = ${userId}
       ${folder === 'root' ? sql`AND folder_id IS NULL` : folder ? sql`AND folder_id = ${folder}::uuid` : sql``}

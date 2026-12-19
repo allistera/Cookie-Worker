@@ -92,6 +92,49 @@ describe('GET /documents', () => {
   });
 });
 
+describe('document colour and properties on reads', () => {
+  it('lists the colour on workspace rows but leaves the properties out', async () => {
+    const sql = createMockSql([[], []]);
+    await getDocuments(sql, USER_ID, url(), deps());
+
+    expect(sql.calls[1].text).toContain('d.color');
+    expect(sql.calls[1].text).not.toContain('properties');
+  });
+
+  it('reads the colour and the properties with a single document', async () => {
+    const properties = [{ id: 'p1', name: 'Owner', type: 'text', value: 'Sam' }];
+    const sql = createMockSql([[{ id: DOC_ID, color: '#1a73e8', properties, blocks: [] }]]);
+    const response = await getDocuments(sql, USER_ID, url(`?id=${DOC_ID}`), deps());
+
+    expect((await response.json()).document).toMatchObject({ color: '#1a73e8', properties });
+    expect(sql.calls[0].text).toContain('d.color');
+    expect(sql.calls[0].text).toContain('d.properties');
+  });
+
+  it('lists the colour on search results but leaves the properties out', async () => {
+    const sql = createMockSql([[{ id: DOC_ID, title: 'Notes' }]]);
+    await getDocuments(
+      sql,
+      USER_ID,
+      url('?q=notes'),
+      deps({ hybridSearch: vi.fn(async () => [{ id: DOC_ID }]) }),
+    );
+
+    expect(sql.calls[0].text).toContain('d.color');
+    expect(sql.calls[0].text).not.toContain('properties');
+  });
+
+  it('returns the colour and the properties of a new document', async () => {
+    const sql = createMockSql([[{ exists: 1 }], [{ id: DOC_ID, color: null, properties: [] }]]);
+    const response = await createDocument(sql, USER_ID, { kind: 'document' }, deps());
+
+    expect(response.status).toBe(201);
+    const insert = sql.calls.find((call) => call.text.includes('INSERT INTO documents'));
+    expect(insert.text).toMatch(/RETURNING[^;]*color/);
+    expect(insert.text).toMatch(/RETURNING[^;]*properties/);
+  });
+});
+
 describe('GET /documents?q=… (search)', () => {
   it('rejects an oversized query', async () => {
     const sql = createMockSql();
@@ -717,6 +760,79 @@ describe('PATCH /documents', () => {
     );
     expect(response.status).toBe(400);
     expect(sql).not.toHaveBeenCalled();
+  });
+
+  it('saves document properties as the jsonb list itself', async () => {
+    const properties = [{ id: 'p1', name: 'Owner', type: 'text', value: 'Sam' }];
+    const sql = createMockSql([[{ id: DOC_ID, properties }]]);
+    const response = await updateDocument(
+      sql,
+      USER_ID,
+      { id: DOC_ID, properties: [{ ...properties[0], name: '  Owner ', extra: 'dropped' }] },
+      deps(),
+    );
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).document.properties).toEqual(properties);
+    expect(sql.calls[0].text).toBe('SET(properties)');
+    expect(sql.json).toHaveBeenCalledWith(properties);
+    expect(sql.mock.calls[0][0]).toEqual({ properties: { __json: properties } });
+  });
+
+  it('rejects invalid document properties', async () => {
+    const sql = createMockSql();
+    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, properties: 'x' }, deps());
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe(
+      'properties must be an array of valid document properties',
+    );
+    expect(sql).not.toHaveBeenCalled();
+  });
+
+  it('stores a background colour in lower case', async () => {
+    const sql = createMockSql([[{ id: DOC_ID, color: '#1a73e8' }]]);
+    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, color: '#1A73E8' }, deps());
+
+    expect(response.status).toBe(200);
+    expect(sql.calls[0].text).toBe('SET(color)');
+    expect(sql.mock.calls[0][0]).toEqual({ color: '#1a73e8' });
+  });
+
+  it('clears a background colour with null', async () => {
+    const sql = createMockSql([[{ id: DOC_ID, color: null }]]);
+    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, color: null }, deps());
+
+    expect(response.status).toBe(200);
+    expect(sql.mock.calls[0][0]).toEqual({ color: null });
+  });
+
+  it('rejects a colour that is not a hex colour', async () => {
+    const sql = createMockSql();
+    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, color: 'red' }, deps());
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe(
+      'color must be a hex colour such as #1a73e8 or null',
+    );
+    expect(sql).not.toHaveBeenCalled();
+  });
+
+  it('saves properties and a colour without reading the body first', async () => {
+    const sql = createMockSql([[{ id: DOC_ID }]]);
+    await updateDocument(sql, USER_ID, { id: DOC_ID, properties: [], color: null }, deps());
+
+    expect(sql.calls.some((call) => call.text.includes('FOR UPDATE'))).toBe(false);
+    expect(sql.calls[0].text).toBe('SET(properties,color)');
+  });
+
+  it('returns the colour and the properties of the document it saved', async () => {
+    const sql = createMockSql([[{ id: DOC_ID, starred: true }]]);
+    await updateDocument(sql, USER_ID, { id: DOC_ID, starred: true }, deps());
+
+    const update = sql.calls.find((call) => call.text.includes('UPDATE documents'));
+    expect(update.text).toMatch(/RETURNING[^;]*d\.color/);
+    expect(update.text).toMatch(/RETURNING[^;]*d\.properties/);
   });
 
   it('rejects non-array blocks', async () => {
