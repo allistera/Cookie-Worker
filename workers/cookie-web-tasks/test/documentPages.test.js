@@ -12,10 +12,11 @@ describe('document navigation metadata', () => {
   test('returns global folders, tags and counts from one consistent snapshot', async () => {
     const folders = [{ id, title: 'Work' }];
     const tags = [{ name: 'work', count: 150 }];
+    const tagStyles = [{ name: 'work', icon: 'ms:star', color: '#1a73e8' }];
     const counts = { total: 200, starred: 12 };
-    const sql = createMockSql([[], [{ revision: '7' }], folders, tags, [counts]]);
+    const sql = createMockSql([[], [{ revision: '7' }], folders, tags, tagStyles, [counts]]);
     const response = await getDocumentMetadata(sql, owner, url());
-    expect(await response.json()).toEqual({ folders, tags, counts, version: '7' });
+    expect(await response.json()).toEqual({ folders, tags, tagStyles, counts, version: '7' });
     expect(sql.begin).toHaveBeenCalledOnce();
     expect(sql.calls[0].text).toContain('REPEATABLE READ READ ONLY');
     for (const call of sql.calls.slice(1)) expect(call.values).toEqual([owner]);
@@ -47,12 +48,23 @@ describe('document navigation metadata', () => {
       [{ revision: '8' }],
       folders,
       tags,
+      [],
       [counts],
     ]);
     const response = await getDocumentMetadata(sql, owner, url('?version=7'));
-    expect(await response.json()).toEqual({ folders, tags, counts, version: '8' });
+    expect(await response.json()).toEqual({ folders, tags, tagStyles: [], counts, version: '8' });
     expect(sql.begin).toHaveBeenCalledOnce();
     expect(sql.calls[1].text).toContain('REPEATABLE READ READ ONLY');
+  });
+
+  test('reads every tag style the caller has, used by a document or not', async () => {
+    const sql = createMockSql([[], [{ revision: '7' }], [], [], [], [{}]]);
+    await getDocumentMetadata(sql, owner, url());
+    const styles = sql.calls.find((call) => call.text.includes('document_tag_styles'));
+    expect(styles.text).toMatch(/SELECT tag AS name, icon, color\s+FROM document_tag_styles/);
+    expect(styles.text).toContain('ORDER BY tag');
+    expect(styles.text).not.toContain('JOIN');
+    expect(styles.values).toEqual([owner]);
   });
 
   // The snapshot's revision is the one that counts: the first read is only a

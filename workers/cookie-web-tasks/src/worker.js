@@ -12,6 +12,7 @@ import { validId } from '../../../shared/pagination.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import { getDailyNoteSeed, putDailyNoteSeed } from './dailyNoteSeed.js';
 import { createDocument, deleteDocument, getDocuments, updateDocument } from './documents.js';
+import { updateTagStyle } from './documentTagStyles.js';
 import { getEnrichmentSettings, putEnrichmentSettings } from './enrichmentSettings.js';
 import { deleteFile, getFile, getFileContent, listFiles, updateFile, uploadFile } from './files.js';
 import { getDocumentImageUrl, postImageUpload } from './imageUpload.js';
@@ -325,6 +326,9 @@ async function route(url, request, sql, userId, env) {
       request,
       (body) => {
         if (request.method === 'POST') return createDocument(sql, userId, body, deps, env);
+        // A tag's icon and colour belong to the tag, not to one document.
+        if (request.method === 'PATCH' && body?.kind === 'tag')
+          return updateTagStyle(sql, userId, body);
         if (request.method === 'PATCH') return updateDocument(sql, userId, body, deps, env);
         return deleteDocument(sql, userId, body, env);
       },

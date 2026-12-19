@@ -443,6 +443,20 @@ describe('routing — /documents', () => {
     expect(response.status).toBe(404);
   });
 
+  test('PATCH /documents with kind tag dispatches to updateTagStyle', async () => {
+    const response = await worker.fetch(
+      request('/documents', {
+        method: 'PATCH',
+        body: JSON.stringify({ kind: 'tag', name: 'two words', color: '#1a73e8' }),
+      }),
+      env,
+      ctx,
+    );
+    // updateDocument would refuse the missing id; this is the tag route's own refusal.
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'name must be a valid document tag' });
+  });
+
   test('DELETE /documents dispatches to deleteDocument', async () => {
     const response = await worker.fetch(
       request('/documents', { method: 'DELETE', body: JSON.stringify({ id: DOC_ID }) }),

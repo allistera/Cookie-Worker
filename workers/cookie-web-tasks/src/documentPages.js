@@ -24,10 +24,14 @@ export async function getDocumentMetadata(sql, userId, url) {
       FROM document_folders WHERE user_id = ${userId} ORDER BY title, created_at, id`;
     const tags = await tx`SELECT tag AS name, count(*)::int AS count FROM documents,
       LATERAL unnest(tags) AS tag WHERE user_id = ${userId} GROUP BY tag ORDER BY tag`;
+    // Every style the user has, not only those of tags in use: a tag typed
+    // onto a document shows its look at once, before any count includes it.
+    const tagStyles = await tx`SELECT tag AS name, icon, color
+      FROM document_tag_styles WHERE user_id = ${userId} ORDER BY tag`;
     const [counts] =
       await tx`SELECT count(*)::int AS total, count(*) FILTER (WHERE starred)::int AS starred
       FROM documents WHERE user_id = ${userId}`;
-    return Response.json({ folders, tags, counts, version });
+    return Response.json({ folders, tags, tagStyles, counts, version });
   });
 }
 
