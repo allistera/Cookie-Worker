@@ -41,14 +41,17 @@ export async function updateTagStyle(sql, userId, body) {
   }
   if (!hasIcon && !hasColor) return Response.json({ error: 'Nothing to update' }, { status: 400 });
 
-  // The stored row is read before it is written, under a lock, because the
-  // two halves of a style are set separately: sending only a colour must
-  // keep the icon, and the table refuses a row holding neither.
+  // The stored row is read before it is written, because the two halves of a
+  // style are set separately: sending only a colour must keep the icon, and
+  // the table refuses a row holding neither. An icon and a colour chosen one
+  // after the other can arrive together, and a row lock would not hold the
+  // second back while the tag has no row yet, so the saves of one user's tag
+  // are serialised on a lock of their own.
   const tag = await sql.begin(async (/** @type {import('postgres').TransactionSql<any>} */ sql) => {
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`document-tag-style:${userId}:${name}`}, 0))`;
     const [stored] = await sql`
       SELECT icon, color FROM document_tag_styles
       WHERE user_id = ${userId} AND tag = ${name}
-      FOR UPDATE
     `;
     const nextIcon = hasIcon ? icon : (stored?.icon ?? null);
     const nextColor = hasColor ? color : (stored?.color ?? null);

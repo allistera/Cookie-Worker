@@ -82,12 +82,20 @@ describe('PATCH /documents kind: tag', () => {
     expect(callWith(sql, 'DELETE FROM document_tag_styles')).toBeDefined();
   });
 
-  it('reads the stored style under a lock, in the same transaction as the write', async () => {
+  // Two halves of a style can be saved at almost the same moment (an icon,
+  // then a colour). A row lock cannot serialise them when the tag has no row
+  // yet, so the transaction takes a lock on the user and tag themselves.
+  it('serialises saves of one tag, even before the tag has a row', async () => {
     const sql = createMockSql([[], [{ name: 'project', icon: null, color: '#1a73e8' }]]);
-    await updateTagStyle(sql, USER_ID, { name: 'project', color: '#1a73e8' });
+    await updateTagStyle(sql, USER_ID, { name: '#Project', color: '#1a73e8' });
 
     expect(sql.begin).toHaveBeenCalledOnce();
-    expect(sql.calls[0].text).toContain('FOR UPDATE');
+    expect(sql.controlCalls).toHaveLength(1);
+    expect(sql.controlCalls[0].text).toContain('pg_advisory_xact_lock');
+    expect(sql.controlCalls[0].values).toEqual([`document-tag-style:${USER_ID}:project`]);
+    // Taken first: the read that the write is computed from comes after it.
+    expect(sql.mock.calls[0][0].join('')).toContain('pg_advisory_xact_lock');
+    expect(sql.calls[0].text).toContain('SELECT icon, color FROM document_tag_styles');
     expect(sql.calls[0].values).toEqual([USER_ID, 'project']);
   });
 
