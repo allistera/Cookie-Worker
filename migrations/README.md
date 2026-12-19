@@ -640,3 +640,15 @@ from then in which to be starred or edited; removing a star sets
 Apply it before deploying `cookie-web-drafts` and `mail-app-ingest` from the
 same change, since both name the new columns; merging to `main` runs it before
 either Worker is deployed.
+
+## Saved attachments (0135)
+
+`0135_document_file_source.sql` adds the nullable
+`document_files.source_attachment_id` and `source_message_id`: the email
+attachment a file in Documents is a copy of, and that attachment's message.
+`source_message_id` is `ON DELETE SET NULL`, so deleting an email for good
+leaves the file; `source_attachment_id` is a plain value that outlives its
+attachment, which is how the file is still known to have come from mail.
+Apply it before deploying `cookie-web-tasks` from the same change, which names
+both columns in every read of `document_files`; merging to `main` runs it
+before the Worker is deployed. Existing files keep `NULL` in both.

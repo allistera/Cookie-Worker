@@ -73,6 +73,68 @@ export function cleanMimeType(type) {
     : FALLBACK_TYPE;
 }
 
+/**
+ * A file saved from an email attachment remembers that attachment and its
+ * message (migration 0135). The message goes when its email is deleted for
+ * good; the attachment's id stays, which is how a file is known to have come
+ * from mail at all.
+ *
+ * Answers each row as the client sees it: without those two ids, and with
+ * `source_email`, which is null for a file that came from no email,
+ * `{deleted: true}` when its email is gone or in Trash, and otherwise the
+ * email in enough detail to name it and open it. Reads the messages only when
+ * a row has one.
+ *
+ * @param {import('postgres').Sql} sql @param {string} userId @param {any[]} rows
+ */
+async function withSourceEmails(sql, userId, rows) {
+  const ids = [...new Set(rows.map((row) => row.source_message_id).filter(Boolean))];
+  const messages = ids.length
+    ? await sql`
+        SELECT m.id, m.subject, m.from_name, m.from_address,
+               m.is_sent, m.is_unread, m.is_starred, m.is_archived,
+               to_char(m.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS sent_at,
+               CASE WHEN m.is_sent
+                    THEN CASE WHEN jsonb_typeof(m.recipients) = 'string'
+                              THEN (m.recipients #>> '{}')::jsonb
+                              ELSE m.recipients END -> 'to'
+               END AS sent_to
+        FROM messages m
+        WHERE m.user_id = ${userId} AND m.id = ANY(${ids}::uuid[]) AND NOT m.is_deleted
+      `
+    : [];
+  /** @type {Map<string, any>} */
+  const byId = new Map();
+  for (const message of messages) byId.set(message.id, message);
+  return rows.map(
+    ({ source_attachment_id: attachmentId, source_message_id: messageId, ...file }) => {
+      if (!attachmentId) return { ...file, source_email: null };
+      const message = byId.get(messageId);
+      if (!message) return { ...file, source_email: { deleted: true } };
+      return {
+        ...file,
+        source_email: {
+          message_id: message.id,
+          subject: message.subject ?? null,
+          from_name: message.from_name ?? null,
+          from_address: message.from_address ?? null,
+          sent_to: (Array.isArray(message.sent_to) ? message.sent_to : [])
+            .map((/** @type {any} */ entry) => ({
+              name: entry?.name ? String(entry.name) : null,
+              address: String(entry?.address ?? '').trim(),
+            }))
+            .filter((/** @type {{address: string}} */ entry) => entry.address),
+          sent_at: message.sent_at ?? null,
+          is_sent: Boolean(message.is_sent),
+          is_unread: Boolean(message.is_unread),
+          is_starred: Boolean(message.is_starred),
+          is_archived: Boolean(message.is_archived),
+        },
+      };
+    },
+  );
+}
+
 // The most files one search answers with; `truncated` says when there were
 // more, so the client can ask for a narrower search.
 export const FILE_SEARCH_LIMIT = 100;
@@ -96,48 +158,84 @@ export async function listFiles(sql, userId, url) {
       return Response.json({ error: 'q cannot be combined with folder' }, { status: 400 });
     }
     const rows = await sql`
-      SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at
+      SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
+             source_attachment_id, source_message_id
       FROM document_files
       WHERE user_id = ${userId} AND name ILIKE ${search}
       ORDER BY created_at DESC, id DESC
       LIMIT ${FILE_SEARCH_LIMIT + 1}
     `;
     return Response.json({
-      files: rows.slice(0, FILE_SEARCH_LIMIT),
+      files: await withSourceEmails(sql, userId, rows.slice(0, FILE_SEARCH_LIMIT)),
       truncated: rows.length > FILE_SEARCH_LIMIT,
     });
   }
   const files =
     folder && folder !== 'root'
       ? await sql`
-          SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at
+          SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
+             source_attachment_id, source_message_id
           FROM document_files
           WHERE user_id = ${userId} AND folder_id = ${folder}
           ORDER BY created_at DESC
         `
       : await sql`
-          SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at
+          SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
+             source_attachment_id, source_message_id
           FROM document_files
           WHERE user_id = ${userId} AND folder_id IS NULL
           ORDER BY created_at DESC
         `;
-  return Response.json({ files });
+  return Response.json({ files: await withSourceEmails(sql, userId, files) });
 }
 
 /** @param {import('postgres').Sql} sql @param {string} userId @param {string} id */
 export async function getFile(sql, userId, id) {
   const [file] = await sql`
-    SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at
+    SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
+             source_attachment_id, source_message_id
     FROM document_files
     WHERE id = ${id} AND user_id = ${userId}
   `;
   if (!file) return Response.json({ error: 'File not found' }, { status: 404 });
-  return Response.json({ file });
+  const [answer] = await withSourceEmails(sql, userId, [file]);
+  return Response.json({ file: answer });
+}
+
+/**
+ * The copy of an email attachment already kept in a folder (null for the
+ * top of Documents), if there is one.
+ * @param {import('postgres').Sql | import('postgres').TransactionSql} sql
+ * @param {string} userId @param {string} attachmentId @param {string | null} folderId
+ */
+function findSavedCopy(sql, userId, attachmentId, folderId) {
+  return sql`
+    SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
+           source_attachment_id, source_message_id
+    FROM document_files
+    WHERE user_id = ${userId} AND source_attachment_id = ${attachmentId}
+      AND folder_id IS NOT DISTINCT FROM ${folderId}::uuid
+    LIMIT 1
+  `;
+}
+
+/**
+ * The answer to a save that would make a second copy: the copy already there.
+ * @param {import('postgres').Sql} sql @param {string} userId @param {any} saved
+ */
+async function alreadySaved(sql, userId, saved) {
+  const [file] = await withSourceEmails(sql, userId, [saved]);
+  return Response.json({ error: 'Already saved there', file }, { status: 409 });
 }
 
 /**
  * POST /files — multipart with `file` and optional `folder`. The object is
  * written first; a failed row insert removes it again so nothing leaks.
+ *
+ * `source_attachment` is the id of the email attachment the file is a copy of
+ * (Save to Documents). It must be an attachment of the caller's own mail, and
+ * the same attachment is kept once per folder: a second save into the folder
+ * answers 409 with the file already there, before a byte is stored.
  *
  * @param {Request} request
  * @param {import('postgres').Sql} sql
@@ -161,7 +259,7 @@ export async function uploadFile(request, sql, userId, env, deps) {
   try {
     form = await readFormBody(request, {
       maxBytes: MAX_FILE_BYTES + MULTIPART_OVERHEAD_BYTES,
-      fields: ['file', 'folder'],
+      fields: ['file', 'folder', 'source_attachment'],
     });
   } catch (error) {
     return (
@@ -184,6 +282,26 @@ export async function uploadFile(request, sql, userId, env, deps) {
     if (!owned) return Response.json({ error: 'Folder not found' }, { status: 404 });
   }
 
+  const sourceField = form.get('source_attachment');
+  const sourceAttachmentId = typeof sourceField === 'string' && sourceField ? sourceField : null;
+  let sourceMessageId = null;
+  if (sourceAttachmentId !== null) {
+    if (!validId(sourceAttachmentId)) {
+      return Response.json({ error: 'Invalid source attachment' }, { status: 400 });
+    }
+    const [attachment] = await sql`
+      SELECT a.message_id
+      FROM attachments a
+      JOIN messages m ON m.id = a.message_id
+      WHERE a.id = ${sourceAttachmentId} AND m.user_id = ${userId}
+    `;
+    if (!attachment) return Response.json({ error: 'Attachment not found' }, { status: 404 });
+    sourceMessageId = attachment.message_id;
+    // Refuse a second copy before any bytes are stored.
+    const [saved] = await findSavedCopy(sql, userId, sourceAttachmentId, folderId);
+    if (saved) return alreadySaved(sql, userId, saved);
+  }
+
   const bytes = await file.arrayBuffer();
   if (bytes.byteLength > MAX_FILE_BYTES) {
     return Response.json({ error: 'File is larger than 25 MB' }, { status: 413 });
@@ -194,16 +312,33 @@ export async function uploadFile(request, sql, userId, env, deps) {
 
   await queueObjectCleanup(sql, 'r2', objectKey, 24);
   await env.FILES.put(objectKey, bytes, { httpMetadata: { contentType: mimeType } });
+  /** @param {import('postgres').Sql | import('postgres').TransactionSql} db */
+  const insertRow = (db) => db`
+    INSERT INTO document_files
+      (user_id, folder_id, name, mime_type, size_bytes, object_key,
+       source_attachment_id, source_message_id)
+    VALUES (${userId}, ${folderId}, ${name}, ${mimeType}, ${bytes.byteLength}, ${objectKey},
+            ${sourceAttachmentId}, ${sourceMessageId})
+    RETURNING id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
+           source_attachment_id, source_message_id
+  `;
+  let row;
+  let landedFirst;
   try {
-    const [row] = await sql`
-      INSERT INTO document_files (user_id, folder_id, name, mime_type, size_bytes, object_key)
-      VALUES (${userId}, ${folderId}, ${name}, ${mimeType}, ${bytes.byteLength}, ${objectKey})
-      RETURNING id, folder_id, name, mime_type, size_bytes, created_at, updated_at
-    `;
-    console.log(
-      JSON.stringify({ event: 'file_uploaded', file_id: row.id, size: bytes.byteLength }),
-    );
-    return Response.json({ file: row }, { status: 201 });
+    if (sourceAttachmentId === null) {
+      [row] = await insertRow(sql);
+    } else {
+      // The look above is not enough on its own: two saves of one attachment
+      // that overlap both find nothing and would both store a row. A lock per
+      // attachment, held until the row is committed, lets one save at a time
+      // look again. A unique index would do it too, but it would also refuse
+      // a move, and the delete of a folder, that brings two copies together.
+      await sql.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock(hashtext(${userId}::text || ':' || ${sourceAttachmentId}::text)::bigint)`;
+        [landedFirst] = await findSavedCopy(tx, userId, sourceAttachmentId, folderId);
+        if (!landedFirst) [row] = await insertRow(tx);
+      });
+    }
   } catch (error) {
     await env.FILES.delete(objectKey).catch(() => undefined);
     console.log(
@@ -214,6 +349,14 @@ export async function uploadFile(request, sql, userId, env, deps) {
     );
     return Response.json({ error: 'Failed to store the file' }, { status: 500 });
   }
+  if (landedFirst) {
+    await env.FILES.delete(objectKey).catch(() => undefined);
+    return alreadySaved(sql, userId, landedFirst);
+  }
+  console.log(JSON.stringify({ event: 'file_uploaded', file_id: row.id, size: bytes.byteLength }));
+  // The row is stored: a failure from here on must not take its bytes away.
+  const [stored] = await withSourceEmails(sql, userId, [row]);
+  return Response.json({ file: stored }, { status: 201 });
 }
 
 /**
@@ -276,10 +419,12 @@ export async function updateFile(sql, userId, id, body) {
     UPDATE document_files
     SET ${sql(updates)}, updated_at = now()
     WHERE id = ${id} AND user_id = ${userId}
-    RETURNING id, folder_id, name, mime_type, size_bytes, created_at, updated_at
+    RETURNING id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
+             source_attachment_id, source_message_id
   `;
   if (!file) return Response.json({ error: 'File not found' }, { status: 404 });
-  return Response.json({ file });
+  const [answer] = await withSourceEmails(sql, userId, [file]);
+  return Response.json({ file: answer });
 }
 
 /**

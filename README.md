@@ -90,6 +90,25 @@ its own quota (scope `meeting-follow-through`, 4 a minute per user); over it the
 answer is 429, and an upstream failure is 502. The model is the compose default,
 or `OPENAI_FOLLOW_THROUGH_MODEL` when set. No new secret is needed.
 
+`cookie-web-tasks`' `POST /files` also takes `source_attachment`, the id of an
+email attachment, for Cookie-Web's Save to Documents: the browser reads the
+attachment's bytes and uploads them as an ordinary file, and the row records the
+attachment and its message (`document_files.source_attachment_id` and
+`source_message_id`, migration `0135`). The attachment must belong to the
+caller's own mail (404 otherwise). The same attachment is kept once per folder:
+a second save into that folder answers 409 with
+`{ "error": "Already saved there", "file": {...} }` before a byte is stored.
+Two saves that overlap are taken one at a time (a lock per attachment), so the
+one that arrives second gets the same 409 and its bytes are removed again.
+Every file the Worker answers with (`GET /files`, `GET` and `PATCH /files/:id`)
+carries `source_email`: `null` for a file that came from no email,
+`{ "deleted": true }` when its email is in Trash or gone, and otherwise
+`{ message_id, subject, from_name, from_address, sent_to, sent_at, is_sent, is_unread, is_starred, is_archived }`,
+which is what the reader needs to open the email. The email keeps its
+attachment; deleting either leaves the other. Merge the migration and wait for
+`Migrate Database` before deploying `cookie-web-tasks`, and deploy it before the
+frontend. No new secret is needed.
+
 `POST /task-items` on `cookie-web-tasks` accepts `sourceDocumentId`, a document
 the caller owns (404 otherwise), and names it on the new task as
 `sourceDocument: { id, title }`. `GET /task-items?view=detail` returns the same

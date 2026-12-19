@@ -27,6 +27,40 @@ const ROW = {
   updated_at: 't0',
 };
 const PUBLIC_ROW = (({ object_key: _key, ...rest }) => rest)(ROW);
+// What a handler answers with for PUBLIC_ROW: a file that came from no email.
+const PUBLIC_FILE = { ...PUBLIC_ROW, source_email: null };
+const ATTACHMENT_ID = '55555555-5555-4555-8555-555555555555';
+const MESSAGE_ID = '66666666-6666-4666-8666-666666666666';
+// A file saved from an email attachment, as its row reads.
+const SAVED_ROW = {
+  ...PUBLIC_ROW,
+  source_attachment_id: ATTACHMENT_ID,
+  source_message_id: MESSAGE_ID,
+};
+const MESSAGE_ROW = {
+  id: MESSAGE_ID,
+  subject: 'Signed lease',
+  from_name: 'Ada',
+  from_address: 'ada@example.com',
+  sent_to: null,
+  sent_at: '2026-12-01T09:00:00.000Z',
+  is_sent: false,
+  is_unread: false,
+  is_starred: true,
+  is_archived: false,
+};
+const SOURCE_EMAIL = {
+  message_id: MESSAGE_ID,
+  subject: 'Signed lease',
+  from_name: 'Ada',
+  from_address: 'ada@example.com',
+  sent_to: [],
+  sent_at: '2026-12-01T09:00:00.000Z',
+  is_sent: false,
+  is_unread: false,
+  is_starred: true,
+  is_archived: false,
+};
 const allow = { allowRequest: async () => true };
 
 function pdfBytes() {
@@ -37,19 +71,21 @@ function pngBytes() {
   return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
 }
 
-/** @param {{name?: string, type?: string, bytes?: Uint8Array, folder?: string, field?: string}} [opts] */
+/** @param {{name?: string, type?: string, bytes?: Uint8Array, folder?: string, field?: string, source?: string}} [opts] */
 function uploadRequest({
   name = 'notes.pdf',
   type = 'application/pdf',
   bytes = pdfBytes(),
   folder,
   field = 'file',
+  source,
 } = {}) {
   const payload = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(payload).set(bytes);
   const form = new FormData();
   form.set(field, new File([payload], name, { type }));
   if (folder) form.set('folder', folder);
+  if (source) form.set('source_attachment', source);
   return new Request('https://cookie-web-tasks.example/files', { method: 'POST', body: form });
 }
 
@@ -90,7 +126,7 @@ describe('listFiles', () => {
     const sql = createMockSql([[PUBLIC_ROW]]);
     const response = await listFiles(sql, USER, new URL('https://x/files'));
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ files: [PUBLIC_ROW] });
+    expect(await response.json()).toEqual({ files: [PUBLIC_FILE] });
     expect(sql.calls[0].text).toContain('folder_id IS NULL');
   });
   it('lists a folder by id', async () => {
@@ -107,7 +143,10 @@ describe('listFiles', () => {
     const sql = createMockSql([[PUBLIC_ROW, inFolder]]);
     const response = await listFiles(sql, USER, new URL('https://x/files?q=%20Notes%20'));
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ files: [PUBLIC_ROW, inFolder], truncated: false });
+    expect(await response.json()).toEqual({
+      files: [PUBLIC_FILE, { ...PUBLIC_FILE, folder_id: FOLDER_ID }],
+      truncated: false,
+    });
     expect(sql.calls[0].text).toContain('name ILIKE');
     expect(sql.calls[0].text).not.toContain('folder_id IS NULL');
     expect(sql.calls[0].values).toEqual([USER, '%Notes%', FILE_SEARCH_LIMIT + 1]);
@@ -135,8 +174,47 @@ describe('listFiles', () => {
   it('lists the root when q is blank', async () => {
     const sql = createMockSql([[PUBLIC_ROW]]);
     const response = await listFiles(sql, USER, new URL('https://x/files?q=%20'));
-    expect(await response.json()).toEqual({ files: [PUBLIC_ROW] });
+    expect(await response.json()).toEqual({ files: [PUBLIC_FILE] });
     expect(sql.calls[0].text).toContain('folder_id IS NULL');
+  });
+  it('says which email a file saved from an attachment came from', async () => {
+    const sql = createMockSql([[SAVED_ROW, PUBLIC_ROW], [MESSAGE_ROW]]);
+    const response = await listFiles(sql, USER, new URL('https://x/files'));
+    expect(await response.json()).toEqual({
+      files: [{ ...PUBLIC_ROW, source_email: SOURCE_EMAIL }, PUBLIC_FILE],
+    });
+    expect(sql.calls[1].text).toContain('FROM messages');
+    expect(sql.calls[1].text).toContain('NOT m.is_deleted');
+    expect(sql.calls[1].values).toEqual([USER, [MESSAGE_ID]]);
+  });
+  it('names the people a sent email went to', async () => {
+    const sent = {
+      ...MESSAGE_ROW,
+      is_sent: true,
+      from_name: null,
+      from_address: 'me@example.com',
+      sent_to: [{ name: 'Bo', address: 'bo@example.com' }, { address: ' ' }, 'nonsense'],
+    };
+    const sql = createMockSql([[SAVED_ROW], [sent]]);
+    const body = await (await listFiles(sql, USER, new URL('https://x/files'))).json();
+    expect(body.files[0].source_email).toMatchObject({
+      is_sent: true,
+      sent_to: [{ name: 'Bo', address: 'bo@example.com' }],
+    });
+  });
+  it('says so when the email a saved file came from is gone', async () => {
+    const orphan = { ...SAVED_ROW, source_message_id: null };
+    const sql = createMockSql([[SAVED_ROW, orphan], []]);
+    const body = await (await listFiles(sql, USER, new URL('https://x/files'))).json();
+    expect(body.files.map((/** @type {any} */ file) => file.source_email)).toEqual([
+      { deleted: true },
+      { deleted: true },
+    ]);
+  });
+  it('does not look for emails when no file came from one', async () => {
+    const sql = createMockSql([[PUBLIC_ROW]]);
+    await listFiles(sql, USER, new URL('https://x/files'));
+    expect(sql.calls).toHaveLength(1);
   });
   it('refuses q together with a folder, which a search does not look at', async () => {
     const sql = createMockSql();
@@ -156,7 +234,7 @@ describe('uploadFile', () => {
     const sql = createMockSql([[], [PUBLIC_ROW]]);
     const response = await uploadFile(uploadRequest(), sql, USER, env, allow);
     expect(response.status).toBe(201);
-    expect(await response.json()).toEqual({ file: PUBLIC_ROW });
+    expect(await response.json()).toEqual({ file: PUBLIC_FILE });
     expect(env.FILES.put).toHaveBeenCalledWith(
       expect.stringMatching(new RegExp(`^${USER}/[0-9a-f-]{36}$`)),
       expect.any(ArrayBuffer),
@@ -206,6 +284,138 @@ describe('uploadFile', () => {
       allow,
     );
     expect(response.status).toBe(404);
+    expect(env.FILES.put).not.toHaveBeenCalled();
+  });
+
+  it('records the email attachment a saved file is a copy of', async () => {
+    const env = { FILES: r2() };
+    const sql = createMockSql([
+      [{ message_id: MESSAGE_ID }],
+      [],
+      [],
+      [],
+      [SAVED_ROW],
+      [MESSAGE_ROW],
+    ]);
+    const response = await uploadFile(
+      uploadRequest({ source: ATTACHMENT_ID }),
+      sql,
+      USER,
+      env,
+      allow,
+    );
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({
+      file: { ...PUBLIC_ROW, source_email: SOURCE_EMAIL },
+    });
+    expect(sql.calls[0].text).toContain('FROM attachments');
+    expect(sql.calls[0].values).toEqual([ATTACHMENT_ID, USER]);
+    expect(sql.calls[4].text).toContain('INSERT INTO document_files');
+    expect(sql.calls[4].values).toEqual(expect.arrayContaining([ATTACHMENT_ID, MESSAGE_ID]));
+  });
+
+  it('looks for a copy again, one save of an attachment at a time, before storing the row', async () => {
+    const sql = createMockSql([
+      [{ message_id: MESSAGE_ID }],
+      [],
+      [],
+      [],
+      [SAVED_ROW],
+      [MESSAGE_ROW],
+    ]);
+    await uploadFile(uploadRequest({ source: ATTACHMENT_ID }), sql, USER, { FILES: r2() }, allow);
+    expect(sql.begin).toHaveBeenCalledTimes(1);
+    expect(sql.controlCalls).toHaveLength(1);
+    expect(sql.controlCalls[0].values).toEqual([USER, ATTACHMENT_ID]);
+    expect(sql.calls[3].text).toContain('folder_id IS NOT DISTINCT FROM');
+    expect(sql.calls[3].values).toEqual([USER, ATTACHMENT_ID, null]);
+  });
+
+  it('makes no second copy when another save of the attachment lands first', async () => {
+    const env = { FILES: r2() };
+    // The first look finds nothing; by the time this save holds the lock,
+    // the other one has stored its row.
+    const sql = createMockSql([[{ message_id: MESSAGE_ID }], [], [], [SAVED_ROW], [MESSAGE_ROW]]);
+    const response = await uploadFile(
+      uploadRequest({ source: ATTACHMENT_ID }),
+      sql,
+      USER,
+      env,
+      allow,
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: 'Already saved there',
+      file: { ...PUBLIC_ROW, source_email: SOURCE_EMAIL },
+    });
+    expect(sql.calls.some((call) => call.text.includes('INSERT INTO document_files'))).toBe(false);
+    const [storedKey] = env.FILES.put.mock.calls[0];
+    expect(env.FILES.delete).toHaveBeenCalledWith(storedKey);
+  });
+
+  it('takes no lock for a file uploaded from the device', async () => {
+    const sql = createMockSql([[], [PUBLIC_ROW]]);
+    await uploadFile(uploadRequest(), sql, USER, { FILES: r2() }, allow);
+    expect(sql.begin).not.toHaveBeenCalled();
+    expect(sql.controlCalls).toHaveLength(0);
+  });
+
+  it('stores no source for a file uploaded from the device', async () => {
+    const sql = createMockSql([[], [PUBLIC_ROW]]);
+    await uploadFile(uploadRequest(), sql, USER, { FILES: r2() }, allow);
+    expect(sql.calls[1].values.slice(-2)).toEqual([null, null]);
+  });
+
+  it("refuses an attachment of an email that is not the caller's", async () => {
+    const env = { FILES: r2() };
+    const response = await uploadFile(
+      uploadRequest({ source: ATTACHMENT_ID }),
+      createMockSql([[]]),
+      USER,
+      env,
+      allow,
+    );
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Attachment not found' });
+    expect(env.FILES.put).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed source attachment id', async () => {
+    const sql = createMockSql();
+    const response = await uploadFile(
+      uploadRequest({ source: 'nope' }),
+      sql,
+      USER,
+      { FILES: r2() },
+      allow,
+    );
+    expect(response.status).toBe(400);
+    expect(sql).not.toHaveBeenCalled();
+  });
+
+  it('makes no second copy of an attachment already saved in that folder', async () => {
+    const env = { FILES: r2() };
+    const existing = { ...SAVED_ROW, folder_id: FOLDER_ID };
+    const sql = createMockSql([
+      [{ id: FOLDER_ID }],
+      [{ message_id: MESSAGE_ID }],
+      [existing],
+      [MESSAGE_ROW],
+    ]);
+    const response = await uploadFile(
+      uploadRequest({ source: ATTACHMENT_ID, folder: FOLDER_ID }),
+      sql,
+      USER,
+      env,
+      allow,
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: 'Already saved there',
+      file: { ...PUBLIC_ROW, folder_id: FOLDER_ID, source_email: SOURCE_EMAIL },
+    });
+    expect(sql.calls[2].text).toContain('folder_id IS NOT DISTINCT FROM');
+    expect(sql.calls[2].values).toEqual([USER, ATTACHMENT_ID, FOLDER_ID]);
     expect(env.FILES.put).not.toHaveBeenCalled();
   });
 
@@ -273,7 +483,7 @@ describe('uploadFile', () => {
 describe('getFile', () => {
   it('returns the row', async () => {
     const response = await getFile(createMockSql([[PUBLIC_ROW]]), USER, FILE_ID);
-    expect(await response.json()).toEqual({ file: PUBLIC_ROW });
+    expect(await response.json()).toEqual({ file: PUBLIC_FILE });
   });
   it('404s for a missing or foreign id', async () => {
     const response = await getFile(createMockSql([[]]), USER, FILE_ID);
@@ -322,6 +532,13 @@ describe('getFileContent', () => {
 });
 
 describe('updateFile', () => {
+  it('keeps the link to its email when a saved file is renamed', async () => {
+    const sql = createMockSql([[{ ...SAVED_ROW, name: 'lease.pdf' }], [MESSAGE_ROW]]);
+    const response = await updateFile(sql, USER, FILE_ID, { name: 'lease.pdf' });
+    expect(await response.json()).toEqual({
+      file: { ...PUBLIC_ROW, name: 'lease.pdf', source_email: SOURCE_EMAIL },
+    });
+  });
   it('renames', async () => {
     const sql = createMockSql([[{ ...PUBLIC_ROW, name: 'renamed.pdf' }]]);
     const response = await updateFile(sql, USER, FILE_ID, { name: '  renamed.pdf ' });
