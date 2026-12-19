@@ -98,6 +98,8 @@ attachment and its message (`document_files.source_attachment_id` and
 caller's own mail (404 otherwise). The same attachment is kept once per folder:
 a second save into that folder answers 409 with
 `{ "error": "Already saved there", "file": {...} }` before a byte is stored.
+Two saves that overlap are taken one at a time (a lock per attachment), so the
+one that arrives second gets the same 409 and its bytes are removed again.
 Every file the Worker answers with (`GET /files`, `GET` and `PATCH /files/:id`)
 carries `source_email`: `null` for a file that came from no email,
 `{ "deleted": true }` when its email is in Trash or gone, and otherwise

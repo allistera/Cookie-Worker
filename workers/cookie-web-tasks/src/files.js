@@ -203,6 +203,32 @@ export async function getFile(sql, userId, id) {
 }
 
 /**
+ * The copy of an email attachment already kept in a folder (null for the
+ * top of Documents), if there is one.
+ * @param {import('postgres').Sql | import('postgres').TransactionSql} sql
+ * @param {string} userId @param {string} attachmentId @param {string | null} folderId
+ */
+function findSavedCopy(sql, userId, attachmentId, folderId) {
+  return sql`
+    SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
+           source_attachment_id, source_message_id
+    FROM document_files
+    WHERE user_id = ${userId} AND source_attachment_id = ${attachmentId}
+      AND folder_id IS NOT DISTINCT FROM ${folderId}::uuid
+    LIMIT 1
+  `;
+}
+
+/**
+ * The answer to a save that would make a second copy: the copy already there.
+ * @param {import('postgres').Sql} sql @param {string} userId @param {any} saved
+ */
+async function alreadySaved(sql, userId, saved) {
+  const [file] = await withSourceEmails(sql, userId, [saved]);
+  return Response.json({ error: 'Already saved there', file }, { status: 409 });
+}
+
+/**
  * POST /files — multipart with `file` and optional `folder`. The object is
  * written first; a failed row insert removes it again so nothing leaks.
  *
@@ -271,18 +297,9 @@ export async function uploadFile(request, sql, userId, env, deps) {
     `;
     if (!attachment) return Response.json({ error: 'Attachment not found' }, { status: 404 });
     sourceMessageId = attachment.message_id;
-    const [saved] = await sql`
-      SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
-             source_attachment_id, source_message_id
-      FROM document_files
-      WHERE user_id = ${userId} AND source_attachment_id = ${sourceAttachmentId}
-        AND folder_id IS NOT DISTINCT FROM ${folderId}::uuid
-      LIMIT 1
-    `;
-    if (saved) {
-      const [existing] = await withSourceEmails(sql, userId, [saved]);
-      return Response.json({ error: 'Already saved there', file: existing }, { status: 409 });
-    }
+    // Refuse a second copy before any bytes are stored.
+    const [saved] = await findSavedCopy(sql, userId, sourceAttachmentId, folderId);
+    if (saved) return alreadySaved(sql, userId, saved);
   }
 
   const bytes = await file.arrayBuffer();
@@ -295,17 +312,33 @@ export async function uploadFile(request, sql, userId, env, deps) {
 
   await queueObjectCleanup(sql, 'r2', objectKey, 24);
   await env.FILES.put(objectKey, bytes, { httpMetadata: { contentType: mimeType } });
+  /** @param {import('postgres').Sql | import('postgres').TransactionSql} db */
+  const insertRow = (db) => db`
+    INSERT INTO document_files
+      (user_id, folder_id, name, mime_type, size_bytes, object_key,
+       source_attachment_id, source_message_id)
+    VALUES (${userId}, ${folderId}, ${name}, ${mimeType}, ${bytes.byteLength}, ${objectKey},
+            ${sourceAttachmentId}, ${sourceMessageId})
+    RETURNING id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
+           source_attachment_id, source_message_id
+  `;
   let row;
+  let landedFirst;
   try {
-    [row] = await sql`
-      INSERT INTO document_files
-        (user_id, folder_id, name, mime_type, size_bytes, object_key,
-         source_attachment_id, source_message_id)
-      VALUES (${userId}, ${folderId}, ${name}, ${mimeType}, ${bytes.byteLength}, ${objectKey},
-              ${sourceAttachmentId}, ${sourceMessageId})
-      RETURNING id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
-             source_attachment_id, source_message_id
-    `;
+    if (sourceAttachmentId === null) {
+      [row] = await insertRow(sql);
+    } else {
+      // The look above is not enough on its own: two saves of one attachment
+      // that overlap both find nothing and would both store a row. A lock per
+      // attachment, held until the row is committed, lets one save at a time
+      // look again. A unique index would do it too, but it would also refuse
+      // a move, and the delete of a folder, that brings two copies together.
+      await sql.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock(hashtext(${userId}::text || ':' || ${sourceAttachmentId}::text)::bigint)`;
+        [landedFirst] = await findSavedCopy(tx, userId, sourceAttachmentId, folderId);
+        if (!landedFirst) [row] = await insertRow(tx);
+      });
+    }
   } catch (error) {
     await env.FILES.delete(objectKey).catch(() => undefined);
     console.log(
@@ -315,6 +348,10 @@ export async function uploadFile(request, sql, userId, env, deps) {
       }),
     );
     return Response.json({ error: 'Failed to store the file' }, { status: 500 });
+  }
+  if (landedFirst) {
+    await env.FILES.delete(objectKey).catch(() => undefined);
+    return alreadySaved(sql, userId, landedFirst);
   }
   console.log(JSON.stringify({ event: 'file_uploaded', file_id: row.id, size: bytes.byteLength }));
   // The row is stored: a failure from here on must not take its bytes away.

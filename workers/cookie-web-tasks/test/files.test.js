@@ -289,7 +289,14 @@ describe('uploadFile', () => {
 
   it('records the email attachment a saved file is a copy of', async () => {
     const env = { FILES: r2() };
-    const sql = createMockSql([[{ message_id: MESSAGE_ID }], [], [], [SAVED_ROW], [MESSAGE_ROW]]);
+    const sql = createMockSql([
+      [{ message_id: MESSAGE_ID }],
+      [],
+      [],
+      [],
+      [SAVED_ROW],
+      [MESSAGE_ROW],
+    ]);
     const response = await uploadFile(
       uploadRequest({ source: ATTACHMENT_ID }),
       sql,
@@ -303,8 +310,54 @@ describe('uploadFile', () => {
     });
     expect(sql.calls[0].text).toContain('FROM attachments');
     expect(sql.calls[0].values).toEqual([ATTACHMENT_ID, USER]);
-    expect(sql.calls[3].text).toContain('INSERT INTO document_files');
-    expect(sql.calls[3].values).toEqual(expect.arrayContaining([ATTACHMENT_ID, MESSAGE_ID]));
+    expect(sql.calls[4].text).toContain('INSERT INTO document_files');
+    expect(sql.calls[4].values).toEqual(expect.arrayContaining([ATTACHMENT_ID, MESSAGE_ID]));
+  });
+
+  it('looks for a copy again, one save of an attachment at a time, before storing the row', async () => {
+    const sql = createMockSql([
+      [{ message_id: MESSAGE_ID }],
+      [],
+      [],
+      [],
+      [SAVED_ROW],
+      [MESSAGE_ROW],
+    ]);
+    await uploadFile(uploadRequest({ source: ATTACHMENT_ID }), sql, USER, { FILES: r2() }, allow);
+    expect(sql.begin).toHaveBeenCalledTimes(1);
+    expect(sql.controlCalls).toHaveLength(1);
+    expect(sql.controlCalls[0].values).toEqual([USER, ATTACHMENT_ID]);
+    expect(sql.calls[3].text).toContain('folder_id IS NOT DISTINCT FROM');
+    expect(sql.calls[3].values).toEqual([USER, ATTACHMENT_ID, null]);
+  });
+
+  it('makes no second copy when another save of the attachment lands first', async () => {
+    const env = { FILES: r2() };
+    // The first look finds nothing; by the time this save holds the lock,
+    // the other one has stored its row.
+    const sql = createMockSql([[{ message_id: MESSAGE_ID }], [], [], [SAVED_ROW], [MESSAGE_ROW]]);
+    const response = await uploadFile(
+      uploadRequest({ source: ATTACHMENT_ID }),
+      sql,
+      USER,
+      env,
+      allow,
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: 'Already saved there',
+      file: { ...PUBLIC_ROW, source_email: SOURCE_EMAIL },
+    });
+    expect(sql.calls.some((call) => call.text.includes('INSERT INTO document_files'))).toBe(false);
+    const [storedKey] = env.FILES.put.mock.calls[0];
+    expect(env.FILES.delete).toHaveBeenCalledWith(storedKey);
+  });
+
+  it('takes no lock for a file uploaded from the device', async () => {
+    const sql = createMockSql([[], [PUBLIC_ROW]]);
+    await uploadFile(uploadRequest(), sql, USER, { FILES: r2() }, allow);
+    expect(sql.begin).not.toHaveBeenCalled();
+    expect(sql.controlCalls).toHaveLength(0);
   });
 
   it('stores no source for a file uploaded from the device', async () => {
