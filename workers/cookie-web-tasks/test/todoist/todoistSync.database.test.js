@@ -189,28 +189,44 @@ describe.skipIf(!hasTestDatabase())('Todoist applySync on PostgreSQL', () => {
     }
   });
 
-  // A sub-task always lives in its parent's project (migration 0065;
-  // updateTaskItem moves the subtree with its root). applySync moves only
-  // the rows Todoist knows, so a sub-task written in Cookie under a mirrored
-  // task stays in the old project when Todoist moves the parent.
-  it.fails(
-    'moves a Cookie-authored sub-task with its mirrored parent [production bug]',
-    async () => {
-      await sync(snapshot());
-      const parent = await mirror('t-report');
-      const [work] = await sql`SELECT id FROM task_projects WHERE todoist_id = 'p-work'`;
-      await sql`INSERT INTO task_items (user_id, project_id, parent_id, content)
-      VALUES (${USER}, ${work.id}, ${parent.id}, 'Cookie child')`;
+  // A sub-task always lives in its parent's project (migration 0065), so a
+  // sub-task written in Cookie under a mirrored task, and its own sub-tasks,
+  // move with the parent when Todoist moves it.
+  it('moves Cookie-authored sub-tasks, at any depth, with their mirrored parent', async () => {
+    await sync(snapshot());
+    const parent = await mirror('t-report');
+    const [work] = await sql`SELECT id FROM task_projects WHERE todoist_id = 'p-work'`;
+    const [child] = await sql`INSERT INTO task_items (user_id, project_id, parent_id, content)
+      VALUES (${USER}, ${work.id}, ${parent.id}, 'Cookie child') RETURNING id`;
+    await sql`INSERT INTO task_items (user_id, project_id, parent_id, content)
+      VALUES (${USER}, ${work.id}, ${child.id}, 'Cookie grandchild')`;
+    // Under a mirrored sub-task too.
+    const outline = await mirror('t-outline');
+    await sql`INSERT INTO task_items (user_id, project_id, parent_id, content)
+      VALUES (${USER}, ${work.id}, ${outline.id}, 'Under outline')`;
+    const bystander = await sql`INSERT INTO task_items (user_id, project_id, content)
+      VALUES (${USER}, ${work.id}, 'Cookie top-level in Work') RETURNING id`;
 
-      const next = snapshot();
-      for (const row of next.tasks) if (row.project_id === 'p-work') row.project_id = 'p-home';
-      await sync(next);
+    const next = snapshot();
+    for (const row of next.tasks) if (row.project_id === 'p-work') row.project_id = 'p-home';
+    await sync(next);
 
-      const [child] = await sql`SELECT p.todoist_id FROM task_items t
-      JOIN task_projects p ON p.id = t.project_id WHERE t.content = 'Cookie child'`;
-      expect(child.todoist_id).toBe('p-home');
-    },
-  );
+    const rows = await sql`SELECT t.content, p.todoist_id AS project FROM task_items t
+      JOIN task_projects p ON p.id = t.project_id
+      WHERE t.todoist_id IS NULL ORDER BY t.content`;
+    expect(rows).toEqual([
+      { content: 'Cookie child', project: 'p-home' },
+      { content: 'Cookie grandchild', project: 'p-home' },
+      { content: 'Cookie top-level in Work', project: 'p-work' },
+      { content: 'Under outline', project: 'p-home' },
+    ]);
+    expect(bystander).toHaveLength(1);
+
+    // Nothing moves on a run where nothing changed.
+    const before = await sql`SELECT id, xmin::text AS version FROM task_items ORDER BY id`;
+    await sync(next);
+    expect(await sql`SELECT id, xmin::text AS version FROM task_items ORDER BY id`).toEqual(before);
+  });
 
   it('completes a vanished mirror Todoist lists as completed and deletes the rest', async () => {
     await sync(snapshot());
