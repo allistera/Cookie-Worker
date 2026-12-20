@@ -1,6 +1,6 @@
 # Cookie Worker runbook
 
-This runbook covers deployment, verification, recovery, and rollback for the email-ingest Worker.
+This runbook covers deployment and rollback for every Worker, and verification and recovery for the email-ingest Worker.
 
 ## Preconditions
 
@@ -24,7 +24,19 @@ Confirm the Cloudflare Worker has its email route, Hyperdrive binding, required 
 
 ## Deploy
 
-Run the `Deploy` workflow in GitHub Actions. Keep the default `all` target for a coordinated deployment of every Worker, or enter one Worker directory name for an individual deployment. The workflow validates every Worker first, then uploads only each selected Worker's secrets immediately before deploying its Wrangler configuration.
+Run the `Deploy` workflow in GitHub Actions (Actions → Deploy → Run workflow, or `gh workflow run deploy.yml -f worker=<name|all>`). It validates the commit first (lint, knip, types, typecheck, `test:db`, a dry run of every Worker), refuses to start while a migration in the commit is unapplied, then runs `node scripts/deploy.mjs`, which reads `workers/manifest.json`. For each Worker it:
+
+1. synchronizes only the secrets that Worker's manifest entry lists (`wrangler secret bulk`; a listed secret with no GitHub value fails that Worker);
+2. deploys with the commit as the version tag (first 12 characters of the SHA) and message (full SHA and run ID);
+3. checks its `/health` (5 tries, 5 s timeout, 3 s apart) when the manifest gives one; cron- and email-only Workers have none. An unhealthy Worker is marked failed. It is not rolled back automatically.
+
+**One Worker.** Enter its directory name as `worker`. The selected Worker is dry-run again before deploying.
+
+**All Workers.** Keep the default `all`. Workers deploy in manifest tier order: the tier-1 `cookie-web-*` API Workers, then tier 2 (`cookie-web-automations`, `cookie-mcp`, which bind tier-1 `Internal` entrypoints), then tier 3 (mail, blog and cron Workers). A failed Worker does not stop the run: the rest still deploy, except Workers that bind an entrypoint of one that failed, which are skipped. The job summary lists every Worker as ok, FAILED or skipped, and the run fails if any is not ok. Re-run `Deploy` for just the failed and skipped Workers once the cause is fixed.
+
+**after_rollback.** Tick it on the first deploy of a Worker after it was rolled back (see [Rollback](#rollback)). Cloudflare will not change secrets while a Worker's newest version is not the live one, so with it the Worker's code is deployed first, with the secrets it already has, then the secrets are synchronized and it is deployed again. It applies to a single Worker only: with `all` it is ignored with a warning, so deploy each rolled-back Worker on its own first. Without it the Worker fails at "secret sync failed".
+
+Adding or renaming a Worker means adding its `workers/manifest.json` entry (and any new GitHub secret to the deploy step's `env` in `deploy.yml`); `test/repository/manifest.test.js` fails until the manifest, the Worker directories and the workflow agree. `workers/workers.json` (Worker name → public base URL) is generated from the manifest with `node scripts/deploy.mjs urls --write` for checking Cookie-Web's `src/lib/apiWorkers.js` against.
 
 For local validation before deployment:
 
@@ -36,6 +48,7 @@ npm run types -- --all --check
 npm run typecheck
 npm test
 npm run dry-run -- --all
+node scripts/deploy.mjs all --dry-run   # the manifest-driven path, with version tags
 ```
 
 ## Verify production
@@ -254,9 +267,19 @@ For storage or delivery failures, inspect Worker logs and Sentry first. If neede
 
 ## Rollback
 
-Use the Cloudflare dashboard or `npx wrangler rollback --config workers/mail-app-ingest/wrangler.jsonc` to restore the last known-good Worker version.
+Any Worker can be rolled back to an earlier version. Every version `Deploy` creates is tagged with the first 12 characters of its commit SHA and carries the full SHA in its message, so the target is the version whose tag is the last good commit. Run these from the repository root with Cloudflare credentials (`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, or `wrangler login`):
 
-The next deploy of a Worker that was rolled back must go one Worker at a time with **after_rollback** ticked in the `Deploy` workflow. Without it the run stops at "Secret edit failed", because Cloudflare will not change secrets while the newest version is not the live one.
+```bash
+# List the 10 most recent versions with their tags and messages.
+npx wrangler versions list --config workers/<worker>/wrangler.jsonc
+# Roll back to the version tagged with the last good commit.
+npx wrangler rollback <version-id> --config workers/<worker>/wrangler.jsonc \
+  --message "Roll back to <sha>: <reason>"
+```
+
+Secret syncs also create versions (they carry the secrets, not new code), and after a `Deploy` with **after_rollback** two versions carry the same tag: roll back to the newest version with the tag you want. Older versions than the last 10 are in the Cloudflare dashboard (Workers → the Worker → Deployments). `wrangler rollback` with no version ID goes back one deployment. When rolling back several Workers, roll back tier 2 (`cookie-web-automations`, `cookie-mcp`) before the tier-1 Workers whose `Internal` entrypoints they call, so nothing calls a method that is no longer there.
+
+The next deploy of a Worker that was rolled back must go one Worker at a time with **after_rollback** ticked in the `Deploy` workflow. Without it that Worker fails at "secret sync failed", because Cloudflare will not change secrets while the newest version is not the live one.
 
 Avoid rolling back database migrations during an incident. The AI schema changes are additive and safe to leave in place while the Worker is reverted.
 
