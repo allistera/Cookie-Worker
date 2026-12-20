@@ -4,8 +4,8 @@
 // rather than in anything a mock SQL client can check.
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { insertUser } from '../../../test/database/fixtures.js';
-import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
+import { insertUser } from '../../../../test/database/fixtures.js';
+import { createMigratedDatabase, hasTestDatabase } from '../../../../test/database/index.js';
 import {
   createTaskItem,
   createTaskTree,
@@ -13,7 +13,7 @@ import {
   getTaskItems,
   reorderTaskItems,
   updateTaskItem,
-} from '../src/taskItems.js';
+} from '../../src/tasks/taskItems.js';
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';

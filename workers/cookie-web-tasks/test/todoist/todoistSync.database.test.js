@@ -5,10 +5,10 @@
 // under the owner's task lock, as syncConnection does.
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { insertUser } from '../../../test/database/fixtures.js';
-import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
-import { updateTaskItem } from '../src/taskItems.js';
-import { applySync, loadMirroredProjects, planSync } from '../src/todoistSync.js';
+import { insertUser } from '../../../../test/database/fixtures.js';
+import { createMigratedDatabase, hasTestDatabase } from '../../../../test/database/index.js';
+import { updateTaskItem } from '../../src/tasks/taskItems.js';
+import { applySync, loadMirroredProjects, planSync } from '../../src/todoist/todoistSync.js';
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
