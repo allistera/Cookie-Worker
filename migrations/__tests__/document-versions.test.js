@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises';
-import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { insertUser } from '../../test/database/fixtures.js';
+import { createDatabaseBefore, hasTestDatabase } from '../../test/database/index.js';
 import { createDocument, updateDocument } from '../../workers/cookie-web-tasks/src/documents.js';
 import { runAsInternalCaller } from '../../shared/internal-identity.js';
 import {
@@ -12,21 +12,6 @@ import {
   renameDocumentVersion,
   restoreDocumentVersion,
 } from '../../workers/cookie-web-tasks/src/documentVersions.js';
-
-const databaseUrl = process.env.DOCUMENT_VERSIONS_TEST_DATABASE_URL;
-if (process.env.CI && !databaseUrl)
-  throw new Error('CI must provide the document versions test database');
-if (databaseUrl) {
-  const url = new URL(databaseUrl);
-  if (
-    !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
-    url.pathname !== '/cookie_document_versions_test'
-  ) {
-    throw new Error(
-      'Document versions tests require the isolated localhost cookie_document_versions_test database',
-    );
-  }
-}
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -41,80 +26,34 @@ const deps = {
   },
 };
 
-/** @param {string} name */
-async function migration(name) {
-  const text = await readFile(new URL(`../${name}`, import.meta.url), 'utf8');
-  return text.replace(/^(BEGIN|COMMIT);[ \t]*$/gm, '');
-}
-
-describe.skipIf(!databaseUrl)('0139 document versions on PostgreSQL', () => {
+describe.skipIf(!hasTestDatabase())('0139 document versions on PostgreSQL', () => {
+  /** @type {any} */
+  let db;
   /** @type {any} */
   let sql;
   /** @type {any} */
   let oldRow;
 
   beforeAll(async () => {
-    sql = postgres(databaseUrl, { max: 2, onnotice: () => {} });
-    // A disposable database: start from an empty schema on every run.
-    await sql.unsafe(`
-      DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;
-      DO $$ BEGIN
-        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon; END IF;
-        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated; END IF;
-        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role BYPASSRLS; END IF;
-      END $$;
-      CREATE TABLE users (id uuid PRIMARY KEY, email text);
-      CREATE TABLE document_folders (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, parent_id uuid,
-        title text NOT NULL, emoji text NOT NULL DEFAULT '📁', created_at timestamptz NOT NULL DEFAULT now());
-      CREATE TABLE documents (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        folder_id uuid REFERENCES document_folders(id) ON DELETE SET NULL,
-        title text NOT NULL DEFAULT '', emoji text NOT NULL DEFAULT '🔹', color text,
-        starred boolean NOT NULL DEFAULT false, tags text[] NOT NULL DEFAULT '{}',
-        properties jsonb NOT NULL DEFAULT '[]', blocks jsonb NOT NULL DEFAULT '[]',
-        content_text text, search_indexed_at timestamptz,
-        created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
-      CREATE TABLE document_templates (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, blocks jsonb NOT NULL DEFAULT '[]');
-      CREATE TABLE document_files (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, object_key text NOT NULL UNIQUE);
-      CREATE TABLE task_comments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, object_key text UNIQUE);
-      CREATE TABLE attachments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, blob_url text NOT NULL);
-      CREATE TABLE outbound_attachments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, blob_url text NOT NULL);
-      CREATE TABLE messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE);
-      CREATE TABLE scheduled_sends (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        label text NOT NULL, status text NOT NULL, attempts integer NOT NULL DEFAULT 0,
-        claimed_at timestamptz, last_error text,
-        CONSTRAINT scheduled_sends_status_check CHECK (status IN ('pending', 'sending', 'sent', 'failed')));
-    `);
-    await sql`INSERT INTO users (id) VALUES (${USER})`;
     // A document from before 0139, to check the backfill leaves it alone.
+    db = await createDatabaseBefore('document versions', '0139_document_versions.sql');
+    sql = postgres(db.url, { max: 2, onnotice: () => {} });
+    await insertUser(sql, { id: USER });
     await sql`INSERT INTO documents (id, user_id, title) VALUES
       ('99999999-9999-4999-8999-999999999999', ${USER}, 'Old')`;
-    for (const name of [
-      '0103_durable_object_cleanup.sql',
-      '0137_document_links.sql',
-      '0139_document_versions.sql',
-    ]) {
-      const body = await migration(name);
-      await sql.begin((/** @type {any} */ tx) => tx.unsafe(body));
-    }
+    db.migrateRest();
     [oldRow] = await sql`SELECT content_updated_at, content_source FROM documents`;
-  });
+  }, 180_000);
 
   beforeEach(async () => {
     await sql`TRUNCATE users, document_images, document_image_references, object_cleanup_jobs CASCADE`;
-    await sql`INSERT INTO users (id) VALUES (${USER}), (${OTHER})`;
+    await insertUser(sql, { id: USER });
+    await insertUser(sql, { id: OTHER });
   });
 
   afterAll(async () => {
     await sql?.end();
+    await db?.drop();
   });
 
   /** @param {Record<string, any>} [fields] */

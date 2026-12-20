@@ -28,6 +28,8 @@ The script creates `schema_migrations` if needed, applies pending files in order
 
 The `Migrate Database` GitHub Actions workflow runs the same script after `Lint and Test` passes on a `main` push, against the commit CI tested; it can also be started by hand. `./migrations/pending.sh` prints the files production has not recorded yet, read-only; the workflow uses it to skip runs with nothing to apply, and `Deploy` refuses to deploy while it prints anything.
 
+Every `Lint and Test` run first applies all of these files, 0001 to the newest, in order, with `migrate.sh`, to an empty database holding only stand-ins for what Supabase provides, and the database tests run against copies of the result. A migration that does not apply on top of the ones before it fails CI. Run the same locally with `npm run test:db` (main README, Database tests).
+
 Each file runs with `lock_timeout = '5s'` and `statement_timeout = '5min'`,
 set after the runner's advisory lock. A migration that needs longer can raise
 either with `SET LOCAL` at the top of its body. For an index on a large hot
@@ -530,9 +532,10 @@ The task panel shows progress and a pageable timeline below comments, with
 filters for the current task, completed-task history, and all activity. The Tasks
 page also has a History button, available even when no active tasks remain.
 
-The `Lint and Test` workflow runs the shipped migration against a separate disposable
-Postgres service using `TASK_ACTIVITY_TEST_DATABASE_URL`. It covers backfill,
-transitions, recurrence, cascades, rollback, row security, and goal constraints.
+`migrations/__tests__/task-activity-migration.test.js` runs the shipped migration
+on a database migrated up to it (`npm run test:db`, see the main README's
+Database tests). It covers backfill, transitions, recurrence, cascades, rollback,
+row security, and goal constraints.
 
 ## Estimated task duration
 

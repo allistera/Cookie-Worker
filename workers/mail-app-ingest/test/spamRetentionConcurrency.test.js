@@ -1,99 +1,47 @@
-import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { putSenders } from '../../cookie-web-emails/src/senders.js';
+import { insertThread, insertUser } from '../../../test/database/fixtures.js';
+import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { purgeExpiredSpam } from '../src/spamRetentionSweep.js';
-
-const databaseUrl = process.env.SCREENING_RETENTION_TEST_DATABASE_URL;
-if (process.env.CI && !databaseUrl)
-  throw new Error(
-    'CI must provide the disposable retention database; concurrency coverage may not be skipped',
-  );
-if (databaseUrl) {
-  const url = new URL(databaseUrl);
-  if (
-    !['postgres:', 'postgresql:'].includes(url.protocol) ||
-    !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
-    url.pathname !== '/cookie_screening_retention_test' ||
-    url.search ||
-    url.hash
-  )
-    throw new Error(
-      'Retention tests require the isolated loopback cookie_screening_retention_test database',
-    );
-}
 
 const OWNER = '11111111-1111-4111-8111-111111111111';
 const THREAD = '22222222-2222-4222-8222-222222222222';
 const BLOCKED = '33333333-3333-4333-8333-333333333333';
 const ALLOWED = '44444444-4444-4444-8444-444444444444';
 
-function connect(applicationName) {
-  if (!databaseUrl) throw new Error('Disposable retention database is not configured');
-  return postgres(databaseUrl, {
-    max: 1,
-    connection: {
-      application_name: applicationName,
-      search_path: 'screening_retention_fixture',
-      statement_timeout: 10000,
-    },
-  });
-}
-
-describe.skipIf(!databaseUrl)('sender blocking versus retention on PostgreSQL', () => {
+describe.skipIf(!hasTestDatabase())('sender blocking versus retention on PostgreSQL', () => {
+  /** @type {Awaited<ReturnType<typeof createMigratedDatabase>>} */
+  let db;
   /** @type {import('postgres').Sql} */
   let observer;
+
+  /** @param {string} applicationName */
+  function connect(applicationName) {
+    return postgres(db.url, {
+      max: 1,
+      connection: { application_name: applicationName, statement_timeout: 10000 },
+    });
+  }
+
   beforeAll(async () => {
+    db = await createMigratedDatabase('spam retention');
     observer = connect('screening-retention-observer');
-    // Deliberately minimal post-0089 fixture: actual sender/retention handlers
-    // execute their own SQL. Migration/trigger/privacy behavior is tested by
-    // Cookie-Web's separate actual-0080/0082/0083 PostgreSQL CI fixture.
-    await observer.unsafe(`
-      CREATE SCHEMA screening_retention_fixture;
-      CREATE TABLE users (id uuid PRIMARY KEY, prefs jsonb NOT NULL DEFAULT '{}');
-      CREATE TABLE threads (id uuid PRIMARY KEY, user_id uuid REFERENCES users(id),
-        ai_summary text, ai_summary_message_id uuid, ai_summary_updated_at timestamptz);
-      CREATE TABLE messages (id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id),
-        thread_id uuid NOT NULL REFERENCES threads(id), from_address text NOT NULL, from_name text,
-        is_sent boolean NOT NULL DEFAULT false, is_deleted boolean NOT NULL DEFAULT false,
-        is_archived boolean NOT NULL DEFAULT false, auto_reply_suppressed boolean NOT NULL DEFAULT false,
-        screening_status text NOT NULL DEFAULT 'allowed', created_at timestamptz NOT NULL DEFAULT now(),
-        sent_at timestamptz NOT NULL DEFAULT now(), search_indexed_at timestamptz);
-      CREATE TABLE message_ai (message_id uuid PRIMARY KEY REFERENCES messages(id), spam_verdict text, processed_at timestamptz);
-      CREATE TABLE sender_decisions (user_id uuid REFERENCES users(id), address text, decision text,
-        updated_at timestamptz DEFAULT now(), PRIMARY KEY(user_id, address));
-      -- Same body as migration 0089, resolved through this schema.
-      CREATE FUNCTION effective_sender_decision(p_user_id uuid, p_from_address text)
-      RETURNS TABLE (address text, decision text) LANGUAGE sql STABLE AS $$
-        SELECT d.address, d.decision
-        FROM (SELECT lower(btrim(p_from_address)) AS sender) s
-        CROSS JOIN LATERAL (SELECT regexp_replace(s.sender, '^.*@', '') AS domain) dm
-        JOIN sender_decisions d ON d.user_id = p_user_id
-        WHERE d.address = s.sender
-           OR (left(d.address, 1) = '@' AND position('@' IN s.sender) > 0 AND (
-                 dm.domain = substr(d.address, 2)
-                 OR right(dm.domain, length(d.address)) = '.' || substr(d.address, 2)))
-        ORDER BY (d.address = s.sender) DESC, length(d.address) DESC
-        LIMIT 1
-      $$;
-      CREATE TABLE browser_notification_events (user_id uuid, message_id uuid);
-      CREATE TABLE ntfy_notification_events (user_id uuid, message_id uuid, published_at timestamptz);
-    `);
   });
   beforeEach(async () => {
-    await observer.unsafe(`TRUNCATE message_ai, messages, threads, users, sender_decisions,
-      browser_notification_events, ntfy_notification_events CASCADE`);
-    await observer`INSERT INTO users(id) VALUES (${OWNER})`;
-    await observer`INSERT INTO threads(id, user_id) VALUES (${THREAD}, ${OWNER})`;
-    await observer`INSERT INTO messages(id, user_id, thread_id, from_address) VALUES
-      (${BLOCKED}, ${OWNER}, ${THREAD}, 'sender@example.com'),
-      (${ALLOWED}, ${OWNER}, ${THREAD}, 'other@example.com')`;
+    await observer`TRUNCATE users CASCADE`;
+    await insertUser(observer, { id: OWNER });
+    await insertThread(observer, { id: THREAD, user_id: OWNER });
+    await observer`INSERT INTO messages(id, user_id, thread_id, from_address, sent_at) VALUES
+      (${BLOCKED}, ${OWNER}, ${THREAD}, 'sender@example.com', now()),
+      (${ALLOWED}, ${OWNER}, ${THREAD}, 'other@example.com', now())`;
     await observer`INSERT INTO message_ai(message_id, spam_verdict, processed_at) VALUES
       (${BLOCKED}, 'spam', now() - interval '61 days'),
       (${ALLOWED}, 'spam', now() - interval '60 days')`;
   });
   afterAll(async () => {
     if (observer) await observer.end();
+    await db?.drop();
   });
 
   it('keeps mail recoverable when the actual sweep waits behind Block, but still purges allowed spam', async () => {
@@ -125,7 +73,7 @@ describe.skipIf(!databaseUrl)('sender blocking versus retention on PostgreSQL', 
       await locked.promise;
       let sweepFinished = false;
       sweep = purgeExpiredSpam(
-        { HYPERDRIVE: { connectionString: databaseUrl } },
+        { HYPERDRIVE: { connectionString: db.url } },
         {
           createSql: () => connect('screening-retention-sweep'),
         },
@@ -168,8 +116,8 @@ describe.skipIf(!databaseUrl)('sender blocking versus retention on PostgreSQL', 
     const SHORT_THREAD = '99999999-9999-4999-8999-999999999999';
     const SHORT_BLOCK = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     await observer`DELETE FROM message_ai`;
-    await observer`INSERT INTO users(id, prefs) VALUES (${SHORT_OWNER}, '{"spamRetentionDays": 7}')`;
-    await observer`INSERT INTO threads(id, user_id) VALUES (${SHORT_THREAD}, ${SHORT_OWNER})`;
+    await insertUser(observer, { id: SHORT_OWNER, prefs: observer.json({ spamRetentionDays: 7 }) });
+    await insertThread(observer, { id: SHORT_THREAD, user_id: SHORT_OWNER });
     await observer`INSERT INTO sender_decisions(user_id, address, decision, updated_at) VALUES
       (${OWNER}, 'sender@example.com', 'blocked', now() - interval '90 days'),
       (${OWNER}, '@late.example', 'blocked', now() - interval '2 days'),
@@ -178,14 +126,19 @@ describe.skipIf(!databaseUrl)('sender blocking versus retention on PostgreSQL', 
     // 31 days ago from the same sender; NEW_BLOCK is old mail whose sender was
     // blocked two days ago; HELD is old mail still awaiting a decision.
     await observer`UPDATE messages SET screening_status = 'blocked' WHERE id = ${BLOCKED}`;
-    await observer`INSERT INTO messages(id, user_id, thread_id, from_address, screening_status, is_archived, created_at) VALUES
-      (${OLD_BLOCK}, ${OWNER}, ${THREAD}, 'Sender@Example.com', 'blocked', true, now() - interval '31 days'),
-      (${NEW_BLOCK}, ${OWNER}, ${THREAD}, 'news@mail.late.example', 'blocked', false, now() - interval '200 days'),
-      (${HELD}, ${OWNER}, ${THREAD}, 'unknown@example.org', 'held', false, now() - interval '200 days'),
-      (${SHORT_BLOCK}, ${SHORT_OWNER}, ${SHORT_THREAD}, 'sender@example.com', 'blocked', false, now() - interval '8 days')`;
+    await observer`INSERT INTO messages(id, user_id, thread_id, from_address, is_archived, created_at, sent_at) VALUES
+      (${OLD_BLOCK}, ${OWNER}, ${THREAD}, 'Sender@Example.com', true, now() - interval '31 days', now()),
+      (${NEW_BLOCK}, ${OWNER}, ${THREAD}, 'news@mail.late.example', false, now() - interval '200 days', now()),
+      (${HELD}, ${OWNER}, ${THREAD}, 'unknown@example.org', false, now() - interval '200 days', now()),
+      (${SHORT_BLOCK}, ${SHORT_OWNER}, ${SHORT_THREAD}, 'sender@example.com', false, now() - interval '8 days', now())`;
+    // The screening trigger decides the status on insert; set the one each
+    // message is meant to have, as screening would have.
+    await observer`UPDATE messages SET screening_status = 'blocked'
+      WHERE id IN (${OLD_BLOCK}, ${NEW_BLOCK}, ${SHORT_BLOCK})`;
+    await observer`UPDATE messages SET screening_status = 'held' WHERE id = ${HELD}`;
 
     await purgeExpiredSpam(
-      { HYPERDRIVE: { connectionString: databaseUrl } },
+      { HYPERDRIVE: { connectionString: db.url } },
       { createSql: () => connect('screening-retention-sweep') },
     );
 

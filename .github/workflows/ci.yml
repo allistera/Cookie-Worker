@@ -18,136 +18,6 @@ jobs:
   lint-test:
     name: Lint, typecheck, test, and dry-run deploy
     runs-on: ubuntu-latest
-    services:
-      retention-postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: retention-test-only
-          POSTGRES_DB: cookie_screening_retention_test
-        ports:
-          - 127.0.0.1:5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cookie_screening_retention_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      screening-postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: screening-test-only
-          POSTGRES_DB: cookie_screening_test
-        ports:
-          - 127.0.0.1:5433:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cookie_screening_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      activity-postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: activity-test-only
-          POSTGRES_DB: cookie_task_activity_test
-        ports:
-          - 127.0.0.1:5434:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cookie_task_activity_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      cleanup-postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: cleanup-test-only
-          POSTGRES_DB: cookie_object_cleanup_test
-        ports:
-          - 127.0.0.1:5435:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cookie_object_cleanup_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      commitments-postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: commitments-test-only
-          POSTGRES_DB: cookie_commitments_test
-        ports:
-          - 127.0.0.1:5436:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cookie_commitments_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      private-notes-postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: private-notes-test-only
-          POSTGRES_DB: cookie_private_notes_test
-        ports:
-          - 127.0.0.1:5437:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cookie_private_notes_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      thread-read-postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: thread-read-test-only
-          POSTGRES_DB: cookie_thread_read_test
-        ports:
-          - 127.0.0.1:5438:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cookie_thread_read_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      email-expiry-postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: email-expiry-test-only
-          POSTGRES_DB: cookie_email_expiry_test
-        ports:
-          - 127.0.0.1:5439:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cookie_email_expiry_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      document-versions-postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: document-versions-test-only
-          POSTGRES_DB: cookie_document_versions_test
-        ports:
-          - 127.0.0.1:5440:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cookie_document_versions_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      SCREENING_RETENTION_TEST_DATABASE_URL: postgres://postgres:retention-test-only@127.0.0.1:5432/cookie_screening_retention_test
-      # One disposable server per migration suite: each creates the Supabase
-      # roles and the public tables its migrations expect.
-      SCREENING_TEST_DATABASE_URL: postgres://postgres:screening-test-only@127.0.0.1:5433/cookie_screening_test
-      TASK_ACTIVITY_TEST_DATABASE_URL: postgres://postgres:activity-test-only@127.0.0.1:5434/cookie_task_activity_test
-      OBJECT_CLEANUP_TEST_DATABASE_URL: postgres://postgres:cleanup-test-only@127.0.0.1:5435/cookie_object_cleanup_test
-      COMMITMENTS_TEST_DATABASE_URL: postgres://postgres:commitments-test-only@127.0.0.1:5436/cookie_commitments_test
-      PRIVATE_NOTES_TEST_DATABASE_URL: postgres://postgres:private-notes-test-only@127.0.0.1:5437/cookie_private_notes_test
-      THREAD_READ_TEST_DATABASE_URL: postgres://postgres:thread-read-test-only@127.0.0.1:5438/cookie_thread_read_test
-      EMAIL_EXPIRY_TEST_DATABASE_URL: postgres://postgres:email-expiry-test-only@127.0.0.1:5439/cookie_email_expiry_test
-      DOCUMENT_VERSIONS_TEST_DATABASE_URL: postgres://postgres:document-versions-test-only@127.0.0.1:5440/cookie_document_versions_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -165,7 +35,13 @@ jobs:
       - run: npm run knip
       - run: npm run types -- --all --check
       - run: npm run typecheck
-      - run: npm run test:coverage
+      # One disposable pgvector/pgvector:pg17 container. Before any test runs,
+      # the Vitest global setup applies every migration, 0001 to the newest,
+      # in order, with migrations/migrate.sh, to a template database; each
+      # database suite tests a copy of it. A migration that does not apply
+      # fails this step.
+      - name: Test, with every migration applied to a fresh database
+        run: npm run test:db -- --coverage
       - name: Publish test coverage summary
         if: ${{ always() && hashFiles('coverage/coverage-summary.json') != '' }}
         run: node scripts/coverage-summary.mjs

@@ -1,22 +1,10 @@
-import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { insertUser } from '../../../test/database/fixtures.js';
+import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { acceptDelivery, createDelivery, findDelivery } from '../src/deliveryLedger.js';
 import { resumeDelivery } from '../src/outbound.js';
 
-const databaseUrl = process.env.SCREENING_RETENTION_TEST_DATABASE_URL;
-if (process.env.CI && !databaseUrl) throw new Error('CI requires the disposable delivery database');
-if (databaseUrl) {
-  const url = new URL(databaseUrl);
-  if (
-    !['postgres:', 'postgresql:'].includes(url.protocol) ||
-    !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
-    url.pathname !== '/cookie_screening_retention_test' ||
-    url.search ||
-    url.hash
-  )
-    throw new Error('Delivery tests require the isolated loopback test database');
-}
 const OWNER = '11111111-1111-4111-8111-111111111111';
 const UPLOAD = '22222222-2222-4222-8222-222222222222';
 const payload = {
@@ -34,13 +22,6 @@ const copy = {
   readReceiptToken: null,
   attachments: [],
 };
-function connect() {
-  if (!databaseUrl) throw new Error('Test database is not configured');
-  return postgres(databaseUrl, {
-    max: 1,
-    connection: { search_path: 'outbound_delivery_fixture', statement_timeout: 10000 },
-  });
-}
 /** @param {any} [sendProvider] */
 function services(
   sendProvider = vi.fn(async () => ({ status: 'sent', providerId: 'provider-1' })),
@@ -62,45 +43,23 @@ function interruptedCopy(sql) {
   });
 }
 
-describe.skipIf(!databaseUrl)('durable outbound delivery on PostgreSQL', () => {
+describe.skipIf(!hasTestDatabase())('durable outbound delivery on PostgreSQL', () => {
+  /** @type {Awaited<ReturnType<typeof createMigratedDatabase>>} */
+  let db;
   /** @type {import('postgres').Sql} */
   let sql;
+  const connect = () => postgres(db.url, { max: 1, connection: { statement_timeout: 10000 } });
   beforeAll(async () => {
+    db = await createMigratedDatabase('delivery ledger');
     sql = connect();
-    // Minimal post-0104 fixture; the production functions execute their own SQL.
-    await sql.unsafe(`
-      CREATE SCHEMA outbound_delivery_fixture;
-      CREATE TABLE users(id uuid PRIMARY KEY);
-      CREATE TABLE threads(id uuid PRIMARY KEY,user_id uuid,subject text,last_message_at timestamptz,message_count int DEFAULT 1);
-      CREATE TABLE messages(id uuid PRIMARY KEY,thread_id uuid,user_id uuid,from_name text,from_address text,
-        recipients jsonb,subject text,snippet text,body_text text,body_html text,sent_at timestamptz,
-        message_id text,is_unread boolean,is_sent boolean,follow_up_at timestamptz);
-      CREATE UNIQUE INDEX message_provider_id ON messages(user_id,message_id) WHERE message_id IS NOT NULL;
-      CREATE TABLE attachments(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),message_id uuid,filename text,content_type text,size_bytes bigint,blob_url text);
-      CREATE TABLE outbound_attachments(id uuid PRIMARY KEY,user_id uuid,blob_url text);
-      CREATE TABLE scheduled_sends(id uuid PRIMARY KEY,user_id uuid,status text,sent_message_id uuid,sent_at timestamptz,claimed_at timestamptz,last_error text);
-      CREATE TABLE outbound_deliveries(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),user_id uuid REFERENCES users(id) ON DELETE CASCADE,
-        source_key text NOT NULL,request_id text,provider_payload jsonb NOT NULL,copy_payload jsonb NOT NULL,status text DEFAULT 'pending',
-        attempts int DEFAULT 0,first_attempt_at timestamptz,retry_until timestamptz,claimed_at timestamptz,claim_token uuid,
-        provider_id text,accepted_at timestamptz,sent_message_id uuid REFERENCES messages(id) ON DELETE SET NULL,
-        last_error text,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now(),UNIQUE(user_id,source_key));
-      CREATE UNIQUE INDEX delivery_request ON outbound_deliveries(user_id,request_id) WHERE request_id IS NOT NULL;
-      CREATE TABLE outbound_delivery_uploads(delivery_id uuid REFERENCES outbound_deliveries(id) ON DELETE CASCADE,
-        outbound_attachment_id uuid REFERENCES outbound_attachments(id) ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED,
-        PRIMARY KEY(delivery_id,outbound_attachment_id));
-    `);
   });
   beforeEach(async () => {
-    await sql.unsafe(
-      'TRUNCATE users, threads, messages, attachments, outbound_attachments, scheduled_sends, outbound_deliveries, outbound_delivery_uploads CASCADE',
-    );
-    await sql`INSERT INTO users(id) VALUES (${OWNER})`;
+    await sql`TRUNCATE users CASCADE`;
+    await insertUser(sql, { id: OWNER });
   });
   afterAll(async () => {
-    if (sql) {
-      await sql.unsafe('DROP SCHEMA outbound_delivery_fixture CASCADE');
-      await sql.end();
-    }
+    await sql?.end();
+    await db?.drop();
   });
 
   it('serializes concurrent intents and dispatches one provider request', async () => {

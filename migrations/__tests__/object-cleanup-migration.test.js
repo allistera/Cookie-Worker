@@ -1,99 +1,69 @@
-import { readFile } from 'node:fs/promises';
-import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { insertMessage, insertThread, insertUser } from '../../test/database/fixtures.js';
+import { createDatabaseBefore, hasTestDatabase } from '../../test/database/index.js';
 
-const databaseUrl = process.env.OBJECT_CLEANUP_TEST_DATABASE_URL;
-if (process.env.CI && !databaseUrl)
-  throw new Error('CI must provide the object cleanup test database');
-if (databaseUrl) {
-  const url = new URL(databaseUrl);
-  if (
-    !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
-    url.pathname !== '/cookie_object_cleanup_test'
-  ) {
-    throw new Error(
-      'Object cleanup tests require the isolated localhost cookie_object_cleanup_test database',
-    );
-  }
-}
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
 const PATH = `documents/${USER}/existing-image-XYZ.png`;
 const IMAGE_URL = `https://store.private.blob.vercel-storage.com/${PATH}`;
 const blocks = [{ type: 'image', data: { file: { url: IMAGE_URL }, caption: '' } }];
 
-describe.skipIf(!databaseUrl)(
+describe.skipIf(!hasTestDatabase())(
   '0103/0104 object lifecycle and delivery migration on PostgreSQL',
   () => {
+    let db;
     let sql;
     let backfill;
     let legacyDeliveries;
 
     beforeAll(async () => {
-      sql = postgres(databaseUrl, { max: 2 });
-      await sql.unsafe(`
-      CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
-      CREATE TABLE users (id uuid PRIMARY KEY);
-      CREATE TABLE documents (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, blocks jsonb NOT NULL DEFAULT '[]');
-      CREATE TABLE document_templates (LIKE documents INCLUDING DEFAULTS INCLUDING CONSTRAINTS);
-      ALTER TABLE document_templates ADD PRIMARY KEY (id),
-        ADD FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
-      CREATE TABLE document_files (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, object_key text NOT NULL UNIQUE);
-      CREATE TABLE task_comments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, object_key text UNIQUE);
-      CREATE TABLE attachments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, blob_url text NOT NULL);
-      CREATE TABLE outbound_attachments (LIKE attachments INCLUDING DEFAULTS INCLUDING CONSTRAINTS);
-      ALTER TABLE outbound_attachments ADD PRIMARY KEY (id),
-        ADD FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
-      CREATE TABLE messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE);
-      CREATE TABLE scheduled_sends (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        label text NOT NULL, status text NOT NULL, attempts integer NOT NULL DEFAULT 0,
-        claimed_at timestamptz, last_error text,
-        CONSTRAINT scheduled_sends_status_check CHECK (status IN ('pending', 'sending', 'sent', 'failed')));
-    `);
-      await sql`INSERT INTO users VALUES (${USER})`;
+      // Rows from before 0103, then 0103 and 0104, then what they left, then
+      // every later migration.
+      db = await createDatabaseBefore('object cleanup', '0103_durable_object_cleanup.sql');
+      sql = postgres(db.url, { max: 2, onnotice: () => {} });
+      await insertUser(sql, { id: USER });
       await sql`INSERT INTO documents (user_id, blocks) VALUES (${USER}, ${sql.json(blocks)})`;
-      await sql`INSERT INTO document_templates (user_id, blocks) VALUES (${USER}, ${sql.json(blocks)})`;
-      const migration = await readFile(
-        new URL('../0103_durable_object_cleanup.sql', import.meta.url),
-        'utf8',
-      );
-      await sql.begin((tx) => tx.unsafe(migration.replace(/^(BEGIN|COMMIT);[ \t]*$/gm, '')));
-      await sql`INSERT INTO scheduled_sends (user_id, label, status, attempts) VALUES
-      (${USER}, 'fresh-pending', 'pending', 0),
-      (${USER}, 'attempted-pending', 'pending', 1),
-      (${USER}, 'leased', 'sending', 0),
-      (${USER}, 'unattempted-failed', 'failed', 0),
-      (${USER}, 'exhausted-failed', 'failed', 5),
-      (${USER}, 'confirmed-sent', 'sent', 1)`;
-      const deliveryMigration = await readFile(
-        new URL('../0104_outbound_delivery_reconciliation.sql', import.meta.url),
-        'utf8',
-      );
-      await sql.begin((tx) =>
-        tx.unsafe(deliveryMigration.replace(/^(BEGIN|COMMIT);[ \t]*$/gm, '')),
-      );
-      legacyDeliveries = await sql`SELECT label, status FROM scheduled_sends ORDER BY label`;
+      await sql`INSERT INTO document_templates (user_id, title, blocks) VALUES (${USER}, 'Template', ${sql.json(blocks)})`;
+      await sql`INSERT INTO scheduled_sends (user_id, to_addresses, body_text, scheduled_for, subject, status, attempts)
+      SELECT ${USER}, 'to@example.com', '', now(), label, status, attempts FROM (VALUES
+      ('fresh-pending', 'pending', 0),
+      ('attempted-pending', 'pending', 1),
+      ('leased', 'sending', 0),
+      ('unattempted-failed', 'failed', 0),
+      ('exhausted-failed', 'failed', 5),
+      ('confirmed-sent', 'sent', 1)) AS legacy(label, status, attempts)`;
+      db.migrateRest({ before: '0105_private_inbox_broadcasts.sql' });
+      legacyDeliveries =
+        await sql`SELECT subject AS label, status FROM scheduled_sends ORDER BY subject`;
       backfill = {
         images: await sql`SELECT pathname, unreferenced_at FROM document_images`,
         refs: await sql`SELECT source_kind, pathname FROM document_image_references ORDER BY source_kind`,
       };
-    });
+      db.migrateRest();
+    }, 180_000);
 
     beforeEach(async () => {
       await sql`TRUNCATE users, object_cleanup_jobs, document_images, document_image_references, object_cleanup_cursors CASCADE`;
-      await sql`INSERT INTO users VALUES (${USER}), (${OTHER})`;
+      await insertUser(sql, { id: USER });
+      await insertUser(sql, { id: OTHER });
     });
 
     afterAll(async () => {
       await sql?.end();
+      await db?.drop();
     });
+
+    async function message() {
+      const thread = await insertThread(sql, { user_id: USER });
+      return insertMessage(sql, { user_id: USER, thread_id: thread });
+    }
+
+    async function task() {
+      const [row] =
+        await sql`INSERT INTO task_items (user_id, content) VALUES (${USER}, 'Task') RETURNING id`;
+      return row.id;
+    }
 
     async function document() {
       const [row] =
@@ -123,7 +93,7 @@ describe.skipIf(!databaseUrl)(
     it('retains an image until its last document and template reference is gone', async () => {
       const first = await document();
       const second = await document();
-      await sql`INSERT INTO document_templates (user_id, blocks) VALUES (${USER}, ${sql.json(blocks)})`;
+      await sql`INSERT INTO document_templates (user_id, title, blocks) VALUES (${USER}, 'Template', ${sql.json(blocks)})`;
       await sql`DELETE FROM documents WHERE id = ${first}`;
       await sql`UPDATE documents SET blocks = '[]'::jsonb WHERE id = ${second}`;
       expect(
@@ -153,9 +123,9 @@ describe.skipIf(!databaseUrl)(
     });
 
     it('queues every deleted storage pointer even when its owner cascades away', async () => {
-      await sql`INSERT INTO document_files (user_id, object_key) VALUES (${USER}, 'file-key')`;
-      await sql`INSERT INTO task_comments (user_id, object_key) VALUES (${USER}, 'comment-key')`;
-      await sql`INSERT INTO attachments (user_id, blob_url) VALUES (${USER}, 'https://store/mail')`;
+      await sql`INSERT INTO document_files (user_id, name, size_bytes, object_key) VALUES (${USER}, 'file', 1, 'file-key')`;
+      await sql`INSERT INTO task_comments (user_id, task_id, object_key, file_name, mime_type, size_bytes) VALUES (${USER}, ${await task()}, 'comment-key', 'a.txt', 'text/plain', 1)`;
+      await sql`INSERT INTO attachments (message_id, blob_url) VALUES (${await message()}, 'https://store/mail')`;
       await sql`INSERT INTO outbound_attachments (user_id, blob_url) VALUES (${USER}, 'https://store/upload')`;
       await document();
       await sql`DELETE FROM users WHERE id = ${USER}`;
@@ -173,12 +143,12 @@ describe.skipIf(!databaseUrl)(
     });
 
     it('queues a dropped attachment and keeps queue writes atomic with metadata', async () => {
-      await sql`INSERT INTO task_comments (user_id, object_key) VALUES (${USER}, 'drop-key')`;
-      await sql`UPDATE task_comments SET object_key = NULL`;
+      await sql`INSERT INTO task_comments (user_id, task_id, body, object_key, file_name, mime_type, size_bytes) VALUES (${USER}, ${await task()}, 'Note', 'drop-key', 'a.txt', 'text/plain', 1)`;
+      await sql`UPDATE task_comments SET object_key = NULL, file_name = NULL, mime_type = NULL, size_bytes = NULL`;
       expect(await sql`SELECT object_key FROM object_cleanup_jobs`).toEqual([
         { object_key: 'drop-key' },
       ]);
-      await sql`INSERT INTO document_files (user_id, object_key) VALUES (${USER}, 'rollback-key')`;
+      await sql`INSERT INTO document_files (user_id, name, size_bytes, object_key) VALUES (${USER}, 'file', 1, 'rollback-key')`;
       await expect(
         sql.begin(async (tx) => {
           await tx`DELETE FROM document_files`;

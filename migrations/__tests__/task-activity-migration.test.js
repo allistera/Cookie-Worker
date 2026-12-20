@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises';
-import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { insertUser } from '../../test/database/fixtures.js';
+import { createDatabaseBefore, hasTestDatabase } from '../../test/database/index.js';
 import {
   addTaskDependency,
   getTaskDependencies,
@@ -13,78 +13,32 @@ import {
 } from '../../workers/cookie-web-tasks/src/taskFilterQuery.js';
 import { getTaskDetail } from '../../workers/cookie-web-tasks/src/taskPages.js';
 
-const databaseUrl = process.env.TASK_ACTIVITY_TEST_DATABASE_URL;
-if (process.env.CI && !databaseUrl)
-  throw new Error('CI must provide the task activity test database');
-if (databaseUrl) {
-  const url = new URL(databaseUrl);
-  if (
-    !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
-    url.pathname !== '/cookie_task_activity_test'
-  )
-    throw new Error(
-      'Task activity tests require the isolated localhost cookie_task_activity_test database',
-    );
-}
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
 
-describe.skipIf(!databaseUrl)('0097 task activity on PostgreSQL', () => {
+describe.skipIf(!hasTestDatabase())('0097 task activity on PostgreSQL', () => {
+  let db;
   let sql;
   let backfill;
   beforeAll(async () => {
-    sql = postgres(databaseUrl, { max: 1 });
-    await sql.unsafe(`
-      CREATE ROLE anon; CREATE ROLE authenticated;
-      CREATE TABLE public.users (id uuid PRIMARY KEY);
-      CREATE TABLE public.task_projects (id uuid PRIMARY KEY, user_id uuid REFERENCES users(id) ON DELETE CASCADE);
-      CREATE TABLE public.task_items (
-        id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        project_id uuid REFERENCES task_projects(id) ON DELETE CASCADE,
-        parent_id uuid REFERENCES task_items(id) ON DELETE CASCADE,
-        kind text NOT NULL DEFAULT 'task', content text NOT NULL, description text,
-        due_date date, due_time time, time_zone text, labels text[] DEFAULT '{}',
-        priority smallint DEFAULT 4, recurrence text, position double precision, today_position double precision,
-        completed_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(),
-        updated_at timestamptz NOT NULL DEFAULT now(), search_indexed_at timestamptz
-      );
-    `);
-    await sql`INSERT INTO users VALUES (${USER})`;
+    // A task created and completed before 0097, which backfills its history.
+    db = await createDatabaseBefore('task activity', '0097_task_activity.sql');
+    sql = postgres(db.url, { max: 1, onnotice: () => {} });
+    await insertUser(sql, { id: USER });
     await sql`INSERT INTO task_items (user_id, content, created_at, completed_at)
       VALUES (${USER}, 'Earlier task', '2026-01-01T10:00:00Z', '2026-01-02T10:00:00Z')`;
-    const migration = await readFile(new URL('../0097_task_activity.sql', import.meta.url), 'utf8');
-    await sql.begin((tx) => tx.unsafe(migration.replace(/^(BEGIN|COMMIT);[ \t]*$/gm, '')));
-    const durationMigration = await readFile(
-      new URL('../0098_task_duration.sql', import.meta.url),
-      'utf8',
-    );
-    await sql.begin((tx) => tx.unsafe(durationMigration.replace(/^(BEGIN|COMMIT);[ \t]*$/gm, '')));
-    const positionMigration = await readFile(
-      new URL('../0117_task_activity_ignore_position.sql', import.meta.url),
-      'utf8',
-    );
-    await sql.begin((tx) => tx.unsafe(positionMigration.replace(/^(BEGIN|COMMIT);[ \t]*$/gm, '')));
+    db.migrateRest({ before: '0098_task_duration.sql' });
     backfill = await sql`SELECT action, occurred_at FROM task_activity ORDER BY occurred_at`;
-    const dependencies = await readFile(
-      new URL('../0133_task_dependencies.sql', import.meta.url),
-      'utf8',
-    );
-    await sql.begin((tx) => tx.unsafe(dependencies.replace(/^(BEGIN|COMMIT);[ \t]*$/gm, '')));
-    await sql.unsafe(`CREATE TABLE public.documents (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, title text NOT NULL DEFAULT '')`);
-    const sourceDocument = await readFile(
-      new URL('../0134_task_source_document.sql', import.meta.url),
-      'utf8',
-    );
-    await sql.begin((tx) => tx.unsafe(sourceDocument.replace(/^(BEGIN|COMMIT);[ \t]*$/gm, '')));
-  });
+    db.migrateRest();
+  }, 180_000);
   beforeEach(async () => {
     await sql`TRUNCATE users CASCADE`;
-    await sql`INSERT INTO users VALUES (${USER}), (${OTHER})`;
+    await insertUser(sql, { id: USER });
+    await insertUser(sql, { id: OTHER });
   });
   afterAll(async () => {
     await sql?.end();
+    await db?.drop();
   });
 
   async function task(extra = {}) {

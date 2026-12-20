@@ -1,65 +1,36 @@
-import { readFile } from 'node:fs/promises';
-import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { scanCommitments } from '../../shared/commitments.js';
+import { insertMessage, insertThread, insertUser } from '../../test/database/fixtures.js';
+import { createMigratedDatabase, hasTestDatabase } from '../../test/database/index.js';
 import { handleCommitments } from '../../workers/cookie-web-messages/src/commitments.js';
 
-const database = process.env.COMMITMENTS_TEST_DATABASE_URL;
-if (process.env.CI && !database) throw new Error('CI must provide the commitments test database');
-if (database) {
-  const url = new URL(database);
-  if (
-    !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
-    url.pathname !== '/cookie_commitments_test'
-  )
-    throw new Error('Use an isolated local cookie_commitments_test database');
-}
 const owner = crypto.randomUUID();
 const other = crypto.randomUUID();
 const thread = crypto.randomUUID();
 const refund = "I'll get that refund processed tomorrow.";
 
-describe.skipIf(!database)('commitments on PostgreSQL', () => {
+describe.skipIf(!hasTestDatabase())('commitments on PostgreSQL', () => {
+  let db;
   let sql;
-  let created = false;
   beforeAll(async () => {
-    sql = postgres(database, { max: 1 });
-    await sql.unsafe(`
-      DO $$ BEGIN
-        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF;
-        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated; END IF;
-      END $$;
-      CREATE TABLE users (id uuid PRIMARY KEY, prefs jsonb);
-      CREATE TABLE messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid REFERENCES users(id),
-        thread_id uuid, is_deleted boolean DEFAULT false, screening_status text DEFAULT 'allowed',
-        sent_at timestamptz, created_at timestamptz DEFAULT now(), is_sent boolean DEFAULT false,
-        body_text text, snippet text, subject text, from_name text, from_address text, recipients jsonb,
-        is_archived boolean DEFAULT true, is_starred boolean DEFAULT false, is_unread boolean DEFAULT false);
-      CREATE TABLE message_ai (message_id uuid PRIMARY KEY, spam_verdict text);
-      CREATE TABLE api_rate_limits (user_id uuid, scope text, window_start timestamptz, request_count int, updated_at timestamptz, PRIMARY KEY(user_id,scope));
-    `);
-    created = true;
-    await sql`INSERT INTO users (id) VALUES (${owner}),(${other})`;
-    const migration = await readFile(new URL('../0128_commitments.sql', import.meta.url), 'utf8');
-    await sql.unsafe(migration);
+    db = await createMigratedDatabase('commitments');
+    sql = postgres(db.url, { max: 1 });
+    await insertUser(sql, { id: owner });
+    await insertUser(sql, { id: other });
+    await insertThread(sql, { id: thread, user_id: owner });
   });
   afterAll(async () => {
-    if (created)
-      await sql.unsafe(
-        'DROP TABLE IF EXISTS commitments,commitment_scans,api_rate_limits,message_ai,messages,users',
-      );
     await sql?.end();
+    await db?.drop();
   });
   afterEach(async () => {
     vi.unstubAllGlobals();
     await sql`TRUNCATE messages, message_ai, api_rate_limits CASCADE`;
   });
 
-  async function add(text, values = {}) {
-    const [row] =
-      await sql`INSERT INTO messages ${sql({ user_id: owner, thread_id: thread, body_text: text, sent_at: new Date(), ...values })} RETURNING id`;
-    return row.id;
+  function add(text, values = {}) {
+    return insertMessage(sql, { user_id: owner, thread_id: thread, body_text: text, ...values });
   }
   async function call(method = 'GET', body = undefined, user = owner) {
     return handleCommitments(
@@ -90,7 +61,7 @@ describe.skipIf(!database)('commitments on PostgreSQL', () => {
     await add(refund, { is_deleted: true });
     await add(refund, { user_id: other });
     const spam = await add(refund);
-    await sql`INSERT INTO message_ai VALUES (${spam},'spam')`;
+    await sql`INSERT INTO message_ai (message_id, spam_verdict) VALUES (${spam}, 'spam')`;
     const mock = mockModel([{ source: 0, quote: refund }]);
     expect(await (await call('POST')).json()).toEqual({ checked: 1, more: false });
     expect(await scan()).toEqual({ checked: 0, more: false });

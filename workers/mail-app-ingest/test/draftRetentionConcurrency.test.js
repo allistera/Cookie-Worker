@@ -1,85 +1,55 @@
-import { readFile } from 'node:fs/promises';
-import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDraftStar } from '../../cookie-web-drafts/src/drafts.js';
+import { insertUser } from '../../../test/database/fixtures.js';
+import { createDatabaseBefore, hasTestDatabase } from '../../../test/database/index.js';
 import { purgeExpiredDrafts } from '../src/draftRetentionSweep.js';
 
-const databaseUrl = process.env.SCREENING_RETENTION_TEST_DATABASE_URL;
-if (process.env.CI && !databaseUrl)
-  throw new Error(
-    'CI must provide the disposable retention database; draft retention coverage may not be skipped',
-  );
-if (databaseUrl) {
-  const url = new URL(databaseUrl);
-  if (
-    !['postgres:', 'postgresql:'].includes(url.protocol) ||
-    !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
-    url.pathname !== '/cookie_screening_retention_test' ||
-    url.search ||
-    url.hash
-  )
-    throw new Error(
-      'Retention tests require the isolated loopback cookie_screening_retention_test database',
-    );
-}
-
-const SCHEMA = 'draft_retention_fixture';
 const OWNER = '11111111-1111-4111-8111-111111111111';
 const EXISTING = '22222222-2222-4222-8222-222222222222';
 const STARRED = '33333333-3333-4333-8333-333333333333';
 const EDITED = '44444444-4444-4444-8444-444444444444';
 const UNSTARRED = '55555555-5555-4555-8555-555555555555';
 
-function connect(applicationName) {
-  if (!databaseUrl) throw new Error('Disposable retention database is not configured');
-  return postgres(databaseUrl, {
-    max: 1,
-    connection: {
-      application_name: applicationName,
-      search_path: SCHEMA,
-      statement_timeout: 10000,
-    },
-  });
-}
-
-function sweep() {
-  return purgeExpiredDrafts(
-    { HYPERDRIVE: { connectionString: databaseUrl } },
-    { createSql: () => connect('draft-retention-sweep') },
-  );
-}
-
-describe.skipIf(!databaseUrl)('draft retention on PostgreSQL', () => {
+describe.skipIf(!hasTestDatabase())('draft retention on PostgreSQL', () => {
+  /** @type {Awaited<ReturnType<typeof createDatabaseBefore>>} */
+  let db;
   /** @type {import('postgres').Sql} */
   let observer;
   const remaining = async () =>
     (await observer`SELECT id FROM drafts ORDER BY id`).map((row) => row.id);
 
-  beforeAll(async () => {
-    observer = connect('draft-retention-observer');
-    // The columns of drafts the sweep and the star handler touch, as they stood
-    // before migration 0119, which is then applied from its own file.
-    await observer.unsafe(`
-      DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE;
-      CREATE SCHEMA ${SCHEMA};
-      CREATE TABLE drafts (id uuid PRIMARY KEY, user_id uuid NOT NULL,
-        updated_at timestamptz NOT NULL DEFAULT now());
-      INSERT INTO drafts (id, user_id, updated_at)
-        VALUES ('${EXISTING}', '${OWNER}', now() - interval '90 days');
-    `);
-    const migration = await readFile(
-      new URL('../../../migrations/0119_draft_retention.sql', import.meta.url),
-      'utf8',
+  /** @param {string} applicationName */
+  function connect(applicationName) {
+    return postgres(db.url, {
+      max: 1,
+      connection: { application_name: applicationName, statement_timeout: 10000 },
+    });
+  }
+
+  function sweep() {
+    return purgeExpiredDrafts(
+      { HYPERDRIVE: { connectionString: db.url } },
+      { createSql: () => connect('draft-retention-sweep') },
     );
-    await observer.unsafe(migration.replaceAll('public.', `${SCHEMA}.`));
-  });
+  }
+
+  beforeAll(async () => {
+    // A draft saved 90 days before migration 0119 ran, then 0119 and the rest.
+    db = await createDatabaseBefore('draft retention', '0119_draft_retention.sql');
+    observer = connect('draft-retention-observer');
+    await insertUser(observer, { id: OWNER });
+    await observer`INSERT INTO drafts (id, user_id, updated_at)
+      VALUES (${EXISTING}, ${OWNER}, now() - interval '90 days')`;
+    db.migrateRest();
+  }, 180_000);
   beforeEach(async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
   });
   afterAll(async () => {
     vi.restoreAllMocks();
     if (observer) await observer.end();
+    await db?.drop();
   });
 
   it('gives a draft that predates the rule 30 days from the migration', async () => {

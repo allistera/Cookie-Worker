@@ -11,6 +11,7 @@
     "types": "node scripts/workers.mjs types",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "test:db": "scripts/test-database.sh",
     "typecheck": "node scripts/typecheck.mjs",
     "lint": "eslint .",
     "knip": "knip && knip --production",
