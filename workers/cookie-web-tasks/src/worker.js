@@ -13,6 +13,12 @@ import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import { getDailyNoteSeed, putDailyNoteSeed } from './dailyNoteSeed.js';
 import { getDocumentMentions, getDocumentOutgoingLinks } from './documentLinksApi.js';
 import { createDocument, deleteDocument, getDocuments, updateDocument } from './documents.js';
+import {
+  getDocumentVersions,
+  nameDocumentVersion,
+  renameDocumentVersion,
+  restoreDocumentVersion,
+} from './documentVersions.js';
 import { updateTagStyle } from './documentTagStyles.js';
 import { getEnrichmentSettings, putEnrichmentSettings } from './enrichmentSettings.js';
 import { deleteFile, getFile, getFileContent, listFiles, updateFile, uploadFile } from './files.js';
@@ -104,7 +110,9 @@ async function isMailboxOwner(sql, userId, env) {
  * GET/PUT /task-filters,
  * GET/POST /task-comments, PATCH/DELETE /task-comments/:id,
  * GET /task-comments/:id/attachment, GET/PUT /tasks/daily-note-seed, POST /tasks/image-upload, GET /tasks/document-image,
- * GET/PUT/DELETE /tasks/todoist, POST /tasks/todoist/sync, and
+ * GET/PUT/DELETE /tasks/todoist, POST /tasks/todoist/sync,
+ * GET /documents/links, GET/POST/PATCH /documents/versions,
+ * POST /documents/versions/restore, and
  * GET/POST/PATCH/DELETE /documents — the resources Cookie-Web's api/tasks.js
  * served, previously reached only via
  * api/tasks.js?resource=(refresh|interests|documents|daily-note-seed|image-upload)
@@ -324,8 +332,31 @@ async function route(url, request, sql, userId, env) {
         ? getDocumentOutgoingLinks(sql, userId, url)
         : getDocumentMentions(sql, userId, url);
     }
-    if (segments.length > 1) return Response.json({ error: 'Not Found' }, { status: 404 });
     const deps = { env, hybridSearch, captureHandledException };
+    // Version history (documentVersions.js): list/read, name and rename, and
+    // restore.
+    if (segments.length === 3 && segments[1] === 'versions' && segments[2] === 'restore') {
+      if (request.method !== 'POST')
+        return Response.json(
+          { error: 'Method not allowed' },
+          { status: 405, headers: { Allow: 'POST' } },
+        );
+      return withJsonBody(request, (body) => restoreDocumentVersion(sql, userId, body, deps, env));
+    }
+    if (segments.length === 2 && segments[1] === 'versions') {
+      if (request.method === 'GET') return getDocumentVersions(sql, userId, url);
+      if (request.method !== 'POST' && request.method !== 'PATCH')
+        return Response.json(
+          { error: 'Method not allowed' },
+          { status: 405, headers: { Allow: 'GET, POST, PATCH' } },
+        );
+      return withJsonBody(request, (body) =>
+        request.method === 'POST'
+          ? nameDocumentVersion(sql, userId, body)
+          : renameDocumentVersion(sql, userId, body),
+      );
+    }
+    if (segments.length > 1) return Response.json({ error: 'Not Found' }, { status: 404 });
     if (request.method === 'GET') return getDocuments(sql, userId, url, deps);
     if (request.method !== 'POST' && request.method !== 'PATCH' && request.method !== 'DELETE') {
       return Response.json(

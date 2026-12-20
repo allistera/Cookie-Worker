@@ -22,6 +22,12 @@ import { flattenBlocksToText } from './documentText.js';
 import { sanitizeDocumentBlocks } from './inlineHtml.js';
 import { parseDocumentSearchQuery } from './queryParse.js';
 import { replaceDocumentLinks } from './documentLinkIndex.js';
+import {
+  captureDocumentVersion,
+  resolveWriteSource,
+  shouldCaptureVersion,
+} from './documentVersions.js';
+import { internalCaller } from '../../../shared/internal-identity.js';
 import { validId } from '../../../shared/pagination.js';
 import { isTransientMeiliError } from '../../../shared/meiliErrors.js';
 import { setSpanAttributes } from '../../../shared/tracing.js';
@@ -432,11 +438,14 @@ export async function createDocument(sql, userId, body, deps, env = {}) {
     const emoji = template?.emoji ?? '🔹';
     const blocks = template?.blocks ?? [];
     const searchFields = computeSearchFields(title, blocks);
+    // The writer of a new document's content, so the first edit by someone
+    // else snapshots it under the right label.
+    const contentSource = internalCaller() ? 'connector' : 'you';
     const [document] = await sql.begin(
       async (/** @type {import('postgres').TransactionSql<any>} */ sql) => {
         const rows = await sql`
-          INSERT INTO documents (user_id, folder_id, title, emoji, blocks, content_text)
-          VALUES (${userId}, ${folderId}, ${title}, ${emoji}, ${sql.json(blocks)}, ${searchFields.content_text})
+          INSERT INTO documents (user_id, folder_id, title, emoji, blocks, content_text, content_source)
+          VALUES (${userId}, ${folderId}, ${title}, ${emoji}, ${sql.json(blocks)}, ${searchFields.content_text}, ${contentSource})
           RETURNING id, folder_id, title, emoji, starred, tags, color, properties, blocks,
                     created_at, updated_at
         `;
@@ -459,17 +468,27 @@ export async function createDocument(sql, userId, body, deps, env = {}) {
   );
 }
 
+// Thrown inside updateDocument's transaction when the UPDATE matched nothing
+// after a version was captured, so sql.begin rolls the snapshot back.
+class StaleWrite extends Error {}
+
 /**
  * PATCH /documents — updates a folder/template (with body.kind set) or a
  * document (default).
+ *
+ * A content write (title, blocks, emoji or color) may first snapshot the
+ * previous state into document_versions (documentVersions.js), inside the
+ * same transaction. `options.source` is set only by restore; otherwise the
+ * writer comes from resolveWriteSource.
  *
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {any} body
  * @param {DocumentsDeps} deps
  * @param {any} env
+ * @param {{source?: 'restore'}} [options]
  */
-export async function updateDocument(sql, userId, body, deps, env = {}) {
+export async function updateDocument(sql, userId, body, deps, env = {}, options = {}) {
   if (!validId(body.id)) return Response.json({ error: 'A valid id is required' }, { status: 400 });
 
   if (body.kind === 'folder') {
@@ -503,6 +522,9 @@ export async function updateDocument(sql, userId, body, deps, env = {}) {
     if (!template) return Response.json({ error: 'Template not found' }, { status: 404 });
     return Response.json({ template });
   }
+
+  const source = options.source ?? resolveWriteSource(body);
+  if (!source) return Response.json({ error: "source must be 'you' or 'ai'" }, { status: 400 });
 
   // Document update: only the provided fields change. Every write bumps
   // updated_at, which is what orders the sidebar and dashboard.
@@ -589,81 +611,114 @@ export async function updateDocument(sql, userId, body, deps, env = {}) {
   const touchesTitle = Object.hasOwn(body, 'title');
   const touchesBlocks = Object.hasOwn(body, 'blocks');
   const touchesFolder = Object.hasOwn(body, 'folderId');
+  // Only these are versioned; tags, star, folder and properties are not.
+  const touchesContent =
+    touchesTitle || touchesBlocks || Object.hasOwn(body, 'emoji') || Object.hasOwn(body, 'color');
 
-  const [document] = await sql.begin(
-    async (/** @type {import('postgres').TransactionSql<any>} */ sql) => {
-      /** @type {any} */
-      let previous = null;
-      if (touchesTitle || touchesBlocks || touchesFolder) {
-        [previous] = await sql`
-          SELECT title, folder_id, blocks FROM documents
-          WHERE id = ${body.id} AND user_id = ${userId}
-          FOR UPDATE
-        `;
-        if (!previous) return [];
-        if (touchesTitle || touchesBlocks) {
-          updates.content_text = computeSearchFields(
-            touchesTitle ? updates.title : previous.title,
-            touchesBlocks ? newBlocks : previous.blocks,
-          ).content_text;
+  /** @type {any} */
+  let document;
+  try {
+    [document] = await sql.begin(
+      async (/** @type {import('postgres').TransactionSql<any>} */ sql) => {
+        /** @type {any} */
+        let previous = null;
+        /** @type {any} */
+        let captured = null;
+        if (touchesContent || touchesFolder) {
+          // The session gap is measured with the database's clock, like the
+          // timestamps it compares.
+          [previous] = await sql`
+            SELECT title, folder_id, blocks, content_source,
+                   (COALESCE(content_updated_at, updated_at) <= now() - interval '10 minutes')
+                     AS session_ended
+            FROM documents
+            WHERE id = ${body.id} AND user_id = ${userId}
+            FOR UPDATE
+          `;
+          if (!previous) return [];
+          if (touchesTitle || touchesBlocks) {
+            updates.content_text = computeSearchFields(
+              touchesTitle ? updates.title : previous.title,
+              touchesBlocks ? newBlocks : previous.blocks,
+            ).content_text;
+          }
+          if (touchesContent) {
+            updates.content_source = source;
+            if (
+              shouldCaptureVersion({
+                source,
+                previousSource: previous.content_source,
+                sessionEnded: previous.session_ended === true,
+              })
+            ) {
+              captured = await captureDocumentVersion(sql, userId, body.id);
+            }
+          }
         }
-      }
 
-      // Compared at millisecond precision on both sides: updated_at is a
-      // microsecond-precision timestamptz, but the only value a client can
-      // echo back is what it received — a JS Date serialized to ISO, which
-      // drops the microseconds. A raw `=` therefore rejected every save of a
-      // row whose stored microseconds were not exactly zero, which is almost
-      // all of them.
-      const expectedUpdatedAt =
-        typeof body.updatedAt === 'string' && body.updatedAt ? body.updatedAt : null;
-      const rows = await sql`
-        UPDATE documents d
-        SET ${sql(updates)}, updated_at = now()
-        WHERE d.id = ${body.id} AND d.user_id = ${userId}
-          AND (${expectedUpdatedAt}::timestamptz IS NULL
-            OR date_trunc('milliseconds', d.updated_at)
-               = date_trunc('milliseconds', ${expectedUpdatedAt}::timestamptz))
-        RETURNING d.id, d.folder_id, d.title, d.emoji, d.starred, d.tags, d.color, d.properties,
-                  d.created_at, d.updated_at
-      `;
-      const updated = rows[0];
-      // A rename or move with no blocks in the body can still take a Daily
-      // note to another day; its unchanged lines then follow it there.
-      const moved =
-        Boolean(previous) &&
-        (previous.title !== updated?.title || previous.folder_id !== updated?.folder_id);
-      if (updated && previous && (newBlocks || moved)) {
-        const eventDate = await resolveDailyNoteEventDate(
-          sql,
-          userId,
-          updated.folder_id,
-          updated.title,
-        );
-        if (eventDate) {
-          // Unchanged lines are only rewritten when the note itself moved to
-          // another day, so the previous date is only looked up on a rename
-          // or move.
-          const previousEventDate = moved
-            ? await resolveDailyNoteEventDate(sql, userId, previous.folder_id, previous.title)
-            : eventDate;
-          await syncDailyNoteEvents(
+        // Compared at millisecond precision on both sides: updated_at is a
+        // microsecond-precision timestamptz, but the only value a client can
+        // echo back is what it received — a JS Date serialized to ISO, which
+        // drops the microseconds. A raw `=` therefore rejected every save of a
+        // row whose stored microseconds were not exactly zero, which is almost
+        // all of them.
+        const expectedUpdatedAt =
+          typeof body.updatedAt === 'string' && body.updatedAt ? body.updatedAt : null;
+        const rows = await sql`
+          UPDATE documents d
+          SET ${sql(updates)}, updated_at = now(),
+              content_updated_at = CASE WHEN ${touchesContent}::boolean THEN now()
+                                        ELSE d.content_updated_at END
+          WHERE d.id = ${body.id} AND d.user_id = ${userId}
+            AND (${expectedUpdatedAt}::timestamptz IS NULL
+              OR date_trunc('milliseconds', d.updated_at)
+                 = date_trunc('milliseconds', ${expectedUpdatedAt}::timestamptz))
+          RETURNING d.id, d.folder_id, d.title, d.emoji, d.starred, d.tags, d.color, d.properties,
+                    d.created_at, d.updated_at
+        `;
+        const updated = rows[0];
+        // A stale updatedAt (409) must leave no version behind.
+        if (!updated && captured) throw new StaleWrite();
+        // A rename or move with no blocks in the body can still take a Daily
+        // note to another day; its unchanged lines then follow it there.
+        const moved =
+          Boolean(previous) &&
+          (previous.title !== updated?.title || previous.folder_id !== updated?.folder_id);
+        if (updated && previous && (newBlocks || moved)) {
+          const eventDate = await resolveDailyNoteEventDate(
             sql,
             userId,
-            updated.id,
-            eventDate,
-            previous.blocks,
-            /** @type {any[]} */ (newBlocks ?? previous.blocks),
-            previousEventDate,
+            updated.folder_id,
+            updated.title,
           );
+          if (eventDate) {
+            // Unchanged lines are only rewritten when the note itself moved to
+            // another day, so the previous date is only looked up on a rename
+            // or move.
+            const previousEventDate = moved
+              ? await resolveDailyNoteEventDate(sql, userId, previous.folder_id, previous.title)
+              : eventDate;
+            await syncDailyNoteEvents(
+              sql,
+              userId,
+              updated.id,
+              eventDate,
+              previous.blocks,
+              /** @type {any[]} */ (newBlocks ?? previous.blocks),
+              previousEventDate,
+            );
+          }
         }
-      }
-      // Same transaction as the blocks write, and only once the UPDATE has
-      // matched: a stale updatedAt (409) must not reindex.
-      if (updated && newBlocks) await replaceDocumentLinks(sql, userId, updated.id, newBlocks);
-      return rows;
-    },
-  );
+        // Same transaction as the blocks write, and only once the UPDATE has
+        // matched: a stale updatedAt (409) must not reindex.
+        if (updated && newBlocks) await replaceDocumentLinks(sql, userId, updated.id, newBlocks);
+        return rows;
+      },
+    );
+  } catch (error) {
+    if (!(error instanceof StaleWrite)) throw error;
+    document = undefined;
+  }
   if (!document) {
     if (typeof body.updatedAt === 'string' && body.updatedAt) {
       const [existing] =

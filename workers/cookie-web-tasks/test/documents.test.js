@@ -10,6 +10,7 @@ import {
   updateDocument,
 } from '../src/documents.js';
 import { DOCUMENTS_INDEX } from '../../../shared/meili/documents.js';
+import { runAsInternalCaller } from '../../../shared/internal-identity.js';
 import { createMockSql } from './helpers.js';
 
 const USER_ID = '55555555-5555-4555-8555-555555555555';
@@ -469,7 +470,7 @@ describe('document link index', () => {
 
   it('reindexes from the sanitised blocks when blocks are saved, inside the transaction', async () => {
     const sql = createMockSql([
-      [{ title: 'Notes', blocks: [] }],
+      [{ content_source: 'you', title: 'Notes', blocks: [] }],
       [{ id: DOC_ID, title: 'Notes', folder_id: null }],
     ]);
     const response = await updateDocument(
@@ -490,7 +491,7 @@ describe('document link index', () => {
 
   it('skips the link writes when a save leaves the links unchanged', async () => {
     const sql = createMockSql([
-      [{ title: 'Notes', blocks: [] }],
+      [{ content_source: 'you', title: 'Notes', blocks: [] }],
       [{ id: DOC_ID, title: 'Notes', folder_id: null }],
       [
         { target_type: 'task', target_id: 't1', target_date: null },
@@ -513,7 +514,7 @@ describe('document link index', () => {
 
   it('does not index a link the sanitiser stripped', async () => {
     const sql = createMockSql([
-      [{ title: 'Notes', blocks: [] }],
+      [{ content_source: 'you', title: 'Notes', blocks: [] }],
       [{ id: DOC_ID, title: 'Notes', folder_id: null }],
     ]);
     const hostile = { type: 'paragraph', data: { text: '<a href="//evil.com/documents/x">x</a>' } };
@@ -525,7 +526,7 @@ describe('document link index', () => {
 
   it('leaves the rows alone when the patch has no blocks', async () => {
     const sql = createMockSql([
-      [{ title: 'Old', blocks: [] }],
+      [{ content_source: 'you', title: 'Old', blocks: [] }],
       [{ id: DOC_ID, title: 'New', folder_id: null }],
     ]);
     await updateDocument(sql, USER_ID, { id: DOC_ID, title: 'New' }, deps());
@@ -537,7 +538,7 @@ describe('document link index', () => {
   it('reindexes on the updatedAt-guarded path, and not when the guard conflicts', async () => {
     const guarded = { id: DOC_ID, blocks: [linkBlock], updatedAt: '2026-08-28T12:58:25.526Z' };
     const ok = createMockSql([
-      [{ title: 'Notes', blocks: [] }],
+      [{ content_source: 'you', title: 'Notes', blocks: [] }],
       [{ id: DOC_ID, title: 'Notes', folder_id: null }],
     ]);
     expect((await updateDocument(ok, USER_ID, guarded, deps())).status).toBe(200);
@@ -545,7 +546,11 @@ describe('document link index', () => {
       ok.calls.some((/** @type {any} */ call) => call.text.includes('INSERT INTO document_links')),
     ).toBe(true);
 
-    const stale = createMockSql([[{ title: 'Notes', blocks: [] }], [], [{ exists: 1 }]]);
+    const stale = createMockSql([
+      [{ content_source: 'you', title: 'Notes', blocks: [] }],
+      [],
+      [{ exists: 1 }],
+    ]);
     expect((await updateDocument(stale, USER_ID, guarded, deps())).status).toBe(409);
     expect(
       stale.calls.some((/** @type {any} */ call) => call.text.includes('document_links')),
@@ -553,10 +558,23 @@ describe('document link index', () => {
   });
 });
 
+// The FOR UPDATE row of a document last written by its owner inside the
+// current session: no version is captured.
+const unchangedSession = {
+  title: 'Notes',
+  folder_id: null,
+  blocks: [],
+  content_source: 'you',
+  session_ended: false,
+};
+/** @param {any} sql the object passed to postgres.js's `sql(updates)` helper */
+const setArgument = (sql) =>
+  sql.mock.calls.find((/** @type {any[]} */ call) => !Array.isArray(call[0]))[0];
+
 describe('PATCH /documents', () => {
   it('saves blocks through sql.json and bumps updated_at', async () => {
     const sql = createMockSql([
-      [{ title: 'Notes', blocks: [] }],
+      [{ content_source: 'you', title: 'Notes', blocks: [] }],
       [{ id: DOC_ID, title: 'Notes', folder_id: null }],
     ]);
     const response = await updateDocument(
@@ -568,13 +586,13 @@ describe('PATCH /documents', () => {
 
     expect(response.status).toBe(200);
     expect(sql.calls[0].text).toContain('FOR UPDATE');
-    expect(sql.calls[1].text).toBe('SET(blocks,content_text)');
+    expect(sql.calls[1].text).toBe('SET(blocks,content_text,content_source)');
     expect(sql.calls[2].text).toContain('updated_at = now()');
   });
 
   it('stores sanitised block HTML, whoever wrote it', async () => {
     const sql = createMockSql([
-      [{ title: 'Notes', blocks: [] }],
+      [{ content_source: 'you', title: 'Notes', blocks: [] }],
       [{ id: DOC_ID, title: 'Notes', folder_id: null }],
     ]);
     const response = await updateDocument(
@@ -602,7 +620,7 @@ describe('PATCH /documents', () => {
 
   it('syncs a Daily note time-range line into a linked calendar event', async () => {
     const sql = createMockSql([
-      [{ title: '14-08-26', folder_id: FOLDER_ID, blocks: [] }],
+      [{ content_source: 'you', title: '14-08-26', folder_id: FOLDER_ID, blocks: [] }],
       [{ id: DOC_ID, title: '14-08-26', folder_id: FOLDER_ID }],
       [{ title: 'Daily' }],
       [{ id: 'cal-personal' }],
@@ -627,7 +645,7 @@ describe('PATCH /documents', () => {
 
   it('syncs a time-range line inside a bulleted/checklist list item', async () => {
     const sql = createMockSql([
-      [{ title: '14-08-26', folder_id: FOLDER_ID, blocks: [] }],
+      [{ content_source: 'you', title: '14-08-26', folder_id: FOLDER_ID, blocks: [] }],
       [{ id: DOC_ID, title: '14-08-26', folder_id: FOLDER_ID }],
       [{ title: 'Daily' }],
       [{ id: 'cal-personal' }],
@@ -665,7 +683,7 @@ describe('PATCH /documents', () => {
   it('writes only the Daily note lines that changed since the previous save', async () => {
     const standup = { id: 'block-1', type: 'paragraph', data: { text: '09:00 - Standup' } };
     const sql = createMockSql([
-      [{ title: '14-08-26', folder_id: FOLDER_ID, blocks: [standup] }],
+      [{ content_source: 'you', title: '14-08-26', folder_id: FOLDER_ID, blocks: [standup] }],
       [{ id: DOC_ID, title: '14-08-26', folder_id: FOLDER_ID }],
       [{ title: 'Daily' }],
     ]);
@@ -689,7 +707,7 @@ describe('PATCH /documents', () => {
   it('rewrites every line when the note moved to another date', async () => {
     const standup = { id: 'block-1', type: 'paragraph', data: { text: '09:00 - Standup' } };
     const sql = createMockSql([
-      [{ title: '13-08-26', folder_id: FOLDER_ID, blocks: [standup] }],
+      [{ content_source: 'you', title: '13-08-26', folder_id: FOLDER_ID, blocks: [standup] }],
       [{ id: DOC_ID, title: '14-08-26', folder_id: FOLDER_ID }],
       [{ title: 'Daily' }],
       [{ title: 'Daily' }],
@@ -712,7 +730,7 @@ describe('PATCH /documents', () => {
   it('moves the events of a Daily note renamed to another date without blocks', async () => {
     const standup = { id: 'block-1', type: 'paragraph', data: { text: '09:00 - Standup' } };
     const sql = createMockSql([
-      [{ title: '13-08-26', folder_id: FOLDER_ID, blocks: [standup] }],
+      [{ content_source: 'you', title: '13-08-26', folder_id: FOLDER_ID, blocks: [standup] }],
       [{ id: DOC_ID, title: '14-08-26', folder_id: FOLDER_ID }],
       [{ title: 'Daily' }],
       [{ title: 'Daily' }],
@@ -728,7 +746,7 @@ describe('PATCH /documents', () => {
 
   it("does not touch calendar_events for a non-Daily document's blocks", async () => {
     const sql = createMockSql([
-      [{ title: 'Notes', blocks: [] }],
+      [{ content_source: 'you', title: 'Notes', blocks: [] }],
       [{ id: DOC_ID, title: 'Notes', folder_id: FOLDER_ID }],
     ]);
     const response = await updateDocument(
@@ -747,19 +765,31 @@ describe('PATCH /documents', () => {
 
   it('fetches the current blocks to compute content_text for a title-only rename', async () => {
     const sql = createMockSql([
-      [{ title: 'Old title', blocks: [{ type: 'paragraph', data: { text: 'Body text' } }] }],
+      [
+        {
+          content_source: 'you',
+          title: 'Old title',
+          blocks: [{ type: 'paragraph', data: { text: 'Body text' } }],
+        },
+      ],
       [{ id: DOC_ID, title: 'New title' }],
     ]);
     const response = await updateDocument(sql, USER_ID, { id: DOC_ID, title: 'New title' }, deps());
 
     expect(response.status).toBe(200);
     expect(sql.calls[0].text).toContain('SELECT title, folder_id, blocks');
-    expect(sql.calls[1].text).toBe('SET(title,content_text)');
+    expect(sql.calls[1].text).toBe('SET(title,content_text,content_source)');
   });
 
   it('reads the current row inside the transaction, locked, before deriving content_text', async () => {
     const sql = createMockSql([
-      [{ title: 'Old title', blocks: [{ type: 'paragraph', data: { text: 'Locked body' } }] }],
+      [
+        {
+          content_source: 'you',
+          title: 'Old title',
+          blocks: [{ type: 'paragraph', data: { text: 'Locked body' } }],
+        },
+      ],
       [{ id: DOC_ID, title: 'New title' }],
     ]);
     /** @type {number[]} */
@@ -828,7 +858,10 @@ describe('PATCH /documents', () => {
   });
 
   it('saves a Material Symbols icon longer than the emoji cap untruncated', async () => {
-    const sql = createMockSql([[{ id: DOC_ID, emoji: 'ms:check_box_outline_blank' }]]);
+    const sql = createMockSql([
+      [unchangedSession],
+      [{ id: DOC_ID, emoji: 'ms:check_box_outline_blank' }],
+    ]);
     const response = await updateDocument(
       sql,
       USER_ID,
@@ -837,8 +870,11 @@ describe('PATCH /documents', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(sql.calls[0].text).toBe('SET(emoji)');
-    expect(sql.mock.calls[0][0]).toEqual({ emoji: 'ms:check_box_outline_blank' });
+    expect(sql.calls[1].text).toBe('SET(emoji,content_source)');
+    expect(setArgument(sql)).toEqual({
+      emoji: 'ms:check_box_outline_blank',
+      content_source: 'you',
+    });
   });
 
   it('rejects a malformed Material Symbols icon', async () => {
@@ -857,7 +893,7 @@ describe('PATCH /documents', () => {
 
   it('moves a document to the root with folderId null', async () => {
     const sql = createMockSql([
-      [{ title: 'Notes', folder_id: FOLDER_ID, blocks: [] }],
+      [{ content_source: 'you', title: 'Notes', folder_id: FOLDER_ID, blocks: [] }],
       [{ id: DOC_ID, folder_id: null }],
     ]);
     const response = await updateDocument(sql, USER_ID, { id: DOC_ID, folderId: null }, deps());
@@ -922,20 +958,20 @@ describe('PATCH /documents', () => {
   });
 
   it('stores a background colour in lower case', async () => {
-    const sql = createMockSql([[{ id: DOC_ID, color: '#1a73e8' }]]);
+    const sql = createMockSql([[unchangedSession], [{ id: DOC_ID, color: '#1a73e8' }]]);
     const response = await updateDocument(sql, USER_ID, { id: DOC_ID, color: '#1A73E8' }, deps());
 
     expect(response.status).toBe(200);
-    expect(sql.calls[0].text).toBe('SET(color)');
-    expect(sql.mock.calls[0][0]).toEqual({ color: '#1a73e8' });
+    expect(sql.calls[1].text).toBe('SET(color,content_source)');
+    expect(setArgument(sql)).toEqual({ color: '#1a73e8', content_source: 'you' });
   });
 
   it('clears a background colour with null', async () => {
-    const sql = createMockSql([[{ id: DOC_ID, color: null }]]);
+    const sql = createMockSql([[unchangedSession], [{ id: DOC_ID, color: null }]]);
     const response = await updateDocument(sql, USER_ID, { id: DOC_ID, color: null }, deps());
 
     expect(response.status).toBe(200);
-    expect(sql.mock.calls[0][0]).toEqual({ color: null });
+    expect(setArgument(sql)).toEqual({ color: null, content_source: 'you' });
   });
 
   it('rejects a colour that is not a hex colour', async () => {
@@ -949,12 +985,21 @@ describe('PATCH /documents', () => {
     expect(sql).not.toHaveBeenCalled();
   });
 
-  it('saves properties and a colour without reading the body first', async () => {
+  it('saves properties without reading the body first', async () => {
     const sql = createMockSql([[{ id: DOC_ID }]]);
-    await updateDocument(sql, USER_ID, { id: DOC_ID, properties: [], color: null }, deps());
+    await updateDocument(sql, USER_ID, { id: DOC_ID, properties: [] }, deps());
 
     expect(sql.calls.some((call) => call.text.includes('FOR UPDATE'))).toBe(false);
-    expect(sql.calls[0].text).toBe('SET(properties,color)');
+    expect(sql.calls[0].text).toBe('SET(properties)');
+  });
+
+  // A colour is versioned, so it locks the row to decide whether to snapshot.
+  it('reads the row under FOR UPDATE for a colour saved with properties', async () => {
+    const sql = createMockSql([[unchangedSession], [{ id: DOC_ID }]]);
+    await updateDocument(sql, USER_ID, { id: DOC_ID, properties: [], color: null }, deps());
+
+    expect(sql.calls[0].text).toContain('FOR UPDATE');
+    expect(sql.calls[1].text).toBe('SET(properties,color,content_source)');
   });
 
   it('returns the colour and the properties of the document it saved', async () => {
@@ -1024,6 +1069,210 @@ describe('PATCH /documents', () => {
     const response = await updateDocument(sql, USER_ID, { id: 'not-a-uuid', title: 'x' }, deps());
     expect(response.status).toBe(400);
     expect(sql).not.toHaveBeenCalled();
+  });
+});
+
+describe('version capture', () => {
+  const VERSION_ID = '77777777-7777-4777-8777-777777777777';
+  /** @param {Record<string, any>} [overrides] */
+  const previousRow = (overrides = {}) => ({
+    title: 'Notes',
+    folder_id: null,
+    blocks: [],
+    content_source: 'you',
+    session_ended: false,
+    ...overrides,
+  });
+  const saved = { id: DOC_ID, title: 'Notes', folder_id: null };
+  /** @param {any} sql */
+  const texts = (sql) => sql.calls.map((/** @type {any} */ call) => call.text);
+  /** @param {any} sql */
+  const updateCall = (sql) =>
+    sql.calls.find((/** @type {any} */ call) => call.text.includes('UPDATE documents'));
+
+  it('an ordinary save inside a session adds no query', async () => {
+    const sql = createMockSql([[previousRow()], [saved]]);
+    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, title: 'Notes' }, deps());
+
+    expect(response.status).toBe(200);
+    expect(texts(sql).some((t) => t.includes('document_versions'))).toBe(false);
+    expect(sql.calls).toHaveLength(3);
+    expect(sql.calls[0].text).toContain('content_source');
+    expect(sql.calls[0].text).toContain("interval '10 minutes'");
+  });
+
+  it('a save after a 10-minute gap snapshots before the UPDATE and prunes', async () => {
+    const sql = createMockSql([
+      [previousRow({ session_ended: true })],
+      [{ id: VERSION_ID }],
+      [],
+      [saved],
+    ]);
+    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, title: 'Notes' }, deps());
+
+    expect(response.status).toBe(200);
+    expect(texts(sql)[1]).toContain('INSERT INTO document_versions');
+    expect(texts(sql)[2]).toContain('DELETE FROM document_versions');
+    expect(texts(sql)[3]).toMatch(/^SET\(/);
+    expect(texts(sql)[4]).toContain('UPDATE documents');
+  });
+
+  it('a stale updatedAt rolls the snapshot back and answers 409', async () => {
+    const sql = createMockSql([
+      [previousRow({ session_ended: true })],
+      [{ id: VERSION_ID }],
+      [],
+      [],
+      [{ exists: 1 }],
+    ]);
+    let rolledBack = false;
+    sql.begin = vi.fn(async (/** @type {any} */ callback) => {
+      try {
+        return await callback(sql);
+      } catch (error) {
+        rolledBack = true;
+        throw error;
+      }
+    });
+    const response = await updateDocument(
+      sql,
+      USER_ID,
+      { id: DOC_ID, title: 'Notes', updatedAt: '2026-08-28T12:58:25.526Z' },
+      deps(),
+    );
+
+    expect(response.status).toBe(409);
+    expect(rolledBack).toBe(true);
+  });
+
+  it('a stale write without a snapshot needs no rollback and still answers 409', async () => {
+    const sql = createMockSql([[previousRow()], [], [{ exists: 1 }]]);
+    let rolledBack = false;
+    sql.begin = vi.fn(async (/** @type {any} */ callback) => {
+      try {
+        return await callback(sql);
+      } catch (error) {
+        rolledBack = true;
+        throw error;
+      }
+    });
+    const response = await updateDocument(
+      sql,
+      USER_ID,
+      { id: DOC_ID, title: 'Notes', updatedAt: '2026-08-28T12:58:25.526Z' },
+      deps(),
+    );
+    expect(response.status).toBe(409);
+    expect(rolledBack).toBe(false);
+  });
+
+  it('a tags, star, folder or properties-only save never snapshots and keeps content_source', async () => {
+    for (const patch of [
+      { tags: ['home'] },
+      { starred: true },
+      { properties: [] },
+      { folderId: null },
+    ]) {
+      // A folder move still locks the row (Daily note dates); the others don't read it.
+      const queue =
+        'folderId' in patch
+          ? createMockSql([[previousRow({ session_ended: true, content_source: 'ai' })], [saved]])
+          : createMockSql([[saved]]);
+      const response = await updateDocument(queue, USER_ID, { id: DOC_ID, ...patch }, deps());
+      expect(response.status).toBe(200);
+      expect(texts(queue).some((t) => t.includes('document_versions'))).toBe(false);
+      const setCall = queue.calls.find((/** @type {any} */ call) => call.text.startsWith('SET('));
+      expect(setCall.text).not.toContain('content_source');
+      expect(updateCall(queue).values).toContain(false);
+    }
+  });
+
+  it('an emoji-only or colour-only save is a content write', async () => {
+    for (const patch of [{ emoji: '🚀' }, { color: '#1a73e8' }]) {
+      const sql = createMockSql([[previousRow()], [saved]]);
+      const response = await updateDocument(sql, USER_ID, { id: DOC_ID, ...patch }, deps());
+      expect(response.status).toBe(200);
+      expect(sql.calls[0].text).toContain('FOR UPDATE');
+      const setCall = sql.calls.find((/** @type {any} */ call) => call.text.startsWith('SET('));
+      expect(setCall.text).toContain('content_source');
+      expect(updateCall(sql).values).toContain(true);
+    }
+  });
+
+  it('records source ai from the body and rejects source connector from the body with 400', async () => {
+    const sql = createMockSql([[previousRow()], [{ id: VERSION_ID }], [], [saved]]);
+    const response = await updateDocument(
+      sql,
+      USER_ID,
+      { id: DOC_ID, blocks: [], source: 'ai' },
+      deps(),
+    );
+    expect(response.status).toBe(200);
+    expect(texts(sql)[1]).toContain('INSERT INTO document_versions');
+    const set = sql.mock.calls.find((/** @type {any[]} */ call) => !Array.isArray(call[0]))[0];
+    expect(set.content_source).toBe('ai');
+
+    const refused = createMockSql();
+    const bad = await updateDocument(
+      refused,
+      USER_ID,
+      { id: DOC_ID, title: 'x', source: 'connector' },
+      deps(),
+    );
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({ error: "source must be 'you' or 'ai'" });
+    expect(refused).not.toHaveBeenCalled();
+  });
+
+  it('a connector write (internal caller) snapshots even inside a session', async () => {
+    const sql = createMockSql([[previousRow()], [{ id: VERSION_ID }], [], [saved]]);
+    const response = await runAsInternalCaller({ userId: USER_ID, email: 'a@b.c' }, () =>
+      updateDocument(sql, USER_ID, { id: DOC_ID, title: 'Notes', source: 'ai' }, deps()),
+    );
+    expect(response.status).toBe(200);
+    expect(texts(sql)[1]).toContain('INSERT INTO document_versions');
+    const set = sql.mock.calls.find((/** @type {any[]} */ call) => !Array.isArray(call[0]))[0];
+    expect(set.content_source).toBe('connector');
+  });
+
+  it('a you save right after an AI write keeps the AI result as its own version', async () => {
+    const sql = createMockSql([
+      [previousRow({ content_source: 'ai' })],
+      [{ id: VERSION_ID }],
+      [],
+      [saved],
+    ]);
+    await updateDocument(sql, USER_ID, { id: DOC_ID, title: 'Notes' }, deps());
+    expect(texts(sql)[1]).toContain('INSERT INTO document_versions');
+  });
+
+  it('restore (options.source) snapshots and records source restore', async () => {
+    const sql = createMockSql([[previousRow()], [{ id: VERSION_ID }], [], [saved]]);
+    const response = await updateDocument(
+      sql,
+      USER_ID,
+      { id: DOC_ID, title: 'Notes', source: 'nonsense' },
+      deps(),
+      {},
+      { source: 'restore' },
+    );
+    expect(response.status).toBe(200);
+    const set = sql.mock.calls.find((/** @type {any[]} */ call) => !Array.isArray(call[0]))[0];
+    expect(set.content_source).toBe('restore');
+  });
+
+  it('a new document records who created it', async () => {
+    const created = { id: DOC_ID, title: '', blocks: [] };
+    const sql = createMockSql([[{ id: USER_ID }], [created]]);
+    await createDocument(sql, USER_ID, { kind: 'document' }, deps());
+    expect(sql.calls[1].text).toContain('content_source');
+    expect(sql.calls[1].values).toContain('you');
+
+    const viaConnector = createMockSql([[{ id: USER_ID }], [created]]);
+    await runAsInternalCaller({ userId: USER_ID, email: 'a@b.c' }, () =>
+      createDocument(viaConnector, USER_ID, { kind: 'document' }, deps()),
+    );
+    expect(viaConnector.calls[1].values).toContain('connector');
   });
 });
 

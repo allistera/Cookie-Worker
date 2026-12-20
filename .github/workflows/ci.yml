@@ -123,6 +123,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      document-versions-postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: document-versions-test-only
+          POSTGRES_DB: cookie_document_versions_test
+        ports:
+          - 127.0.0.1:5440:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cookie_document_versions_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       SCREENING_RETENTION_TEST_DATABASE_URL: postgres://postgres:retention-test-only@127.0.0.1:5432/cookie_screening_retention_test
       # One disposable server per migration suite: each creates the Supabase
@@ -134,6 +147,7 @@ jobs:
       PRIVATE_NOTES_TEST_DATABASE_URL: postgres://postgres:private-notes-test-only@127.0.0.1:5437/cookie_private_notes_test
       THREAD_READ_TEST_DATABASE_URL: postgres://postgres:thread-read-test-only@127.0.0.1:5438/cookie_thread_read_test
       EMAIL_EXPIRY_TEST_DATABASE_URL: postgres://postgres:email-expiry-test-only@127.0.0.1:5439/cookie_email_expiry_test
+      DOCUMENT_VERSIONS_TEST_DATABASE_URL: postgres://postgres:document-versions-test-only@127.0.0.1:5440/cookie_document_versions_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
