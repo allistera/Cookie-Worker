@@ -18,6 +18,7 @@ import {
 import { hasControlChars, isValidEmailAddress } from '../../../shared/email-validation.js';
 import { validId } from '../../../shared/pagination.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
+import { methodNotAllowed } from '../../../shared/router.js';
 import { DeliveryError } from './deliveryLedger.js';
 import { claimOutboundEmailQuota, deliverMail, refundOutboundEmailQuota } from './outbound.js';
 
@@ -262,12 +263,7 @@ function replyResponse(invitation, event, sent) {
  * @param {{deliver?: typeof deliverMail, now?: () => Date}} [overrides]
  */
 export async function handleInvitationReply(sql, userId, request, services, overrides = {}) {
-  if (request.method !== 'POST') {
-    return Response.json(
-      { error: 'Method not allowed' },
-      { status: 405, headers: { Allow: 'POST' } },
-    );
-  }
+  if (request.method !== 'POST') return methodNotAllowed('POST');
   let body;
   try {
     body = await readJsonBody(request);

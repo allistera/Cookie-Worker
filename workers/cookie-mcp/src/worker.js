@@ -1,4 +1,5 @@
 import { wrapApiWorker } from '../../../shared/instrument.js';
+import { notFound } from '../../../shared/router.js';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { createApi } from './api.js';
 import { authenticate, METADATA_PATHS, protectedResourceMetadata } from './auth.js';
@@ -60,7 +61,7 @@ const worker = {
         headers: { 'Cache-Control': 'public, max-age=3600', 'Access-Control-Allow-Origin': '*' },
       });
     }
-    if (url.pathname !== '/mcp') return Response.json({ error: 'Not Found' }, { status: 404 });
+    if (url.pathname !== '/mcp') return notFound();
 
     const caller = await authenticate(request, env, ctx);
     if (caller instanceof Response) return caller;

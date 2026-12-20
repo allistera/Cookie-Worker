@@ -7,6 +7,7 @@ import {
   bodyErrorResponse,
   readJsonBody,
   readFormBody,
+  withJsonBody,
 } from '../read-body.js';
 
 describe('bounded multipart streams', () => {
@@ -218,5 +219,34 @@ describe('body error responses', () => {
 
   it('leaves unrelated errors for the caller', () => {
     expect(bodyErrorResponse(new Error('database unavailable'))).toBeNull();
+  });
+});
+
+describe('withJsonBody', () => {
+  /** @param {BodyInit | null} body */
+  const post = (body) => new Request('https://example.invalid', { method: 'POST', body });
+
+  it('hands the parsed body to the handler', async () => {
+    const response = await withJsonBody(post('{"a":1}'), (body) => Response.json(body));
+    expect(await response.json()).toEqual({ a: 1 });
+  });
+
+  it('answers a refused body itself, without calling the handler', async () => {
+    const handle = vi.fn(() => new Response('called'));
+    const invalid = await withJsonBody(post('{'), handle);
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toEqual({ error: 'Invalid JSON body' });
+    const large = await withJsonBody(post('{"a":"long"}'), handle, { maxBytes: 4 });
+    expect(large.status).toBe(413);
+    expect(handle).not.toHaveBeenCalled();
+  });
+
+  it('lets any other failure through', async () => {
+    const failure = new Error('handler failed');
+    await expect(
+      withJsonBody(post('{}'), () => {
+        throw failure;
+      }),
+    ).rejects.toBe(failure);
   });
 });

@@ -30,6 +30,7 @@
 // turns a parsed query into SQL for taskPages.js.
 
 import { isBlockedSql, isBlockingSql } from './taskDependencies.js';
+import { isCalendarDate } from '../../../shared/text.js';
 
 export const MAX_QUERY_LENGTH = 500;
 const MAX_TERMS = 40;
@@ -70,13 +71,6 @@ class QueryError extends Error {}
 /** @param {string} text */
 function collapse(text) {
   return text.trim().replace(/\s+/gu, ' ');
-}
-
-/** @param {string} value */
-function isCalendarDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const time = Date.parse(`${value}T00:00:00Z`);
-  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
 }
 
 /**

@@ -1,5 +1,5 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
-import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
+import { createRouter } from '../../../shared/router.js';
 import { handleList, handleState } from './emails.js';
 import { getEmailExpiry, putEmailExpiry } from './emailExpiry.js';
 import { getSpamRetention, putSpamRetention } from './spamRetention.js';
@@ -9,82 +9,42 @@ import { getSenders, putSenders } from './senders.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
 
 /**
- * Routes GET /emails, /emails/state and GET/PUT /emails/spam-retention and /emails/expiry — the resources Cookie-Web's
- * api/emails.js served, previously reached as /api/emails and
- * /api/emails?resource=state.
- *
- * @param {URL} url
- * @param {Request} request
- * @param {import('postgres').Sql} sql
- * @param {string} userId
+ * @typedef {{url: URL, request: Request, sql: import('postgres').Sql, userId: string}} EmailsContext
+ * @typedef {import('../../../shared/router.js').RouteContext<EmailsContext>} Context
  */
-async function route(url, request, sql, userId) {
-  const segments = url.pathname.split('/').filter(Boolean);
-  const sub = segments.length === 2 ? segments[1] : null;
-  const isState = sub === 'state';
-  const isSpamRetention = sub === 'spam-retention';
-  const isExpiry = sub === 'expiry';
-  const isComposePreferences = sub === 'compose-preferences';
-  const isOutOfOffice = sub === 'out-of-office';
-  const isSenders = sub === 'senders';
-  if (
-    segments[0] !== 'emails' ||
-    (segments.length > 1 &&
-      !isState &&
-      !isSpamRetention &&
-      !isExpiry &&
-      !isComposePreferences &&
-      !isOutOfOffice &&
-      !isSenders)
-  ) {
-    return Response.json({ error: 'Not Found' }, { status: 404 });
-  }
-  if (isSpamRetention || isExpiry || isComposePreferences || isOutOfOffice || isSenders) {
-    if (request.method === 'GET')
-      return isSenders
-        ? getSenders(sql, userId, url)
-        : isOutOfOffice
-          ? getOutOfOffice(sql, userId)
-          : isComposePreferences
-            ? getComposePreferences(sql, userId)
-            : isExpiry
-              ? getEmailExpiry(sql, userId)
-              : getSpamRetention(sql, userId);
-    if (request.method !== 'PUT') {
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, PUT' } },
-      );
-    }
-    let body;
-    try {
-      body = await readJsonBody(
-        request,
-        isComposePreferences ? { maxBytes: 512 * 1024 } : undefined,
-      );
-    } catch (error) {
-      const errorResponse = bodyErrorResponse(error);
-      if (errorResponse) return errorResponse;
-      throw error;
-    }
-    return isSenders
-      ? putSenders(sql, userId, body)
-      : isOutOfOffice
-        ? putOutOfOffice(sql, userId, body)
-        : isComposePreferences
-          ? putComposePreferences(sql, userId, body)
-          : isExpiry
-            ? putEmailExpiry(sql, userId, body)
-            : putSpamRetention(sql, userId, body);
-  }
-  if (request.method !== 'GET') {
-    return Response.json(
-      { error: 'Method not allowed' },
-      { status: 405, headers: { Allow: 'GET' } },
-    );
-  }
-  return isState ? handleState(sql, userId) : handleList(sql, userId, url);
-}
+
+/**
+ * @param {(sql: import('postgres').Sql, userId: string, body: any) => Promise<Response>} put
+ * @param {{maxBytes?: number}} [options]
+ * @returns {(context: Context) => Promise<Response>}
+ */
+const withBody =
+  (put, options) =>
+  async ({ sql, userId, body }) =>
+    put(sql, userId, await body(options));
+
+/**
+ * GET /emails and /emails/state, and GET/PUT of the mailbox settings under
+ * /emails (spam-retention, expiry, compose-preferences, out-of-office,
+ * senders) — the resources Cookie-Web's api/emails.js served, previously
+ * reached as /api/emails and /api/emails?resource=state.
+ */
+const router = createRouter(
+  /** @type {import('../../../shared/router.js').RouteTable<EmailsContext>} */ ({
+    'GET /emails': ({ sql, userId, url }) => handleList(sql, userId, url),
+    'GET /emails/state': ({ sql, userId }) => handleState(sql, userId),
+    'GET /emails/spam-retention': ({ sql, userId }) => getSpamRetention(sql, userId),
+    'PUT /emails/spam-retention': withBody(putSpamRetention),
+    'GET /emails/expiry': ({ sql, userId }) => getEmailExpiry(sql, userId),
+    'PUT /emails/expiry': withBody(putEmailExpiry),
+    'GET /emails/compose-preferences': ({ sql, userId }) => getComposePreferences(sql, userId),
+    'PUT /emails/compose-preferences': withBody(putComposePreferences, { maxBytes: 512 * 1024 }),
+    'GET /emails/out-of-office': ({ sql, userId }) => getOutOfOffice(sql, userId),
+    'PUT /emails/out-of-office': withBody(putOutOfOffice),
+    'GET /emails/senders': ({ sql, userId, url }) => getSenders(sql, userId, url),
+    'PUT /emails/senders': withBody(putSenders),
+  }),
+);
 
 const { worker, Internal } = createApiWorker({
   service: 'cookie-web-emails',
@@ -97,7 +57,7 @@ const { worker, Internal } = createApiWorker({
   route:
     ({ url, request }) =>
     (sql, userId) =>
-      route(url, request, sql, userId),
+      router.handle({ url, request, sql, userId }),
 });
 
 export { Internal };

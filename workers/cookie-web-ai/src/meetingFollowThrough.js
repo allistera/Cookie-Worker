@@ -2,6 +2,7 @@ import { requestAiJson } from './aiTracing.js';
 import { DEFAULT_MODEL, clean } from './openai.js';
 import { OpenAIOutputError, parseOutputJson } from '../../../shared/openai.js';
 import { validId } from '../../../shared/pagination.js';
+import { isCalendarDate } from '../../../shared/text.js';
 
 // Meeting Follow-through: reads the notes in a document and suggests what
 // should happen next — tasks, the decisions that were made, and follow-up
@@ -32,7 +33,6 @@ const MAX_ADDED_TASKS = 100;
 const MAX_TITLE_CHARS = 200;
 const MAX_DECISION_CHARS = 300;
 const MAX_BODY_CHARS = 4_000;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const SYSTEM_PROMPT =
   'You read the notes someone took in a meeting and list what should happen next. ' +
@@ -95,13 +95,6 @@ const SCHEMA = {
 /** @param {unknown} value */
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-/** A real calendar date in YYYY-MM-DD. @param {unknown} value */
-function isCalendarDate(value) {
-  if (typeof value !== 'string' || !DATE_RE.test(value)) return false;
-  const date = new Date(`${value}T00:00:00Z`);
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 // Editor.js text is inline HTML. The model gets the words only.

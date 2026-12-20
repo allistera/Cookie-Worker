@@ -1,3 +1,5 @@
+import { methodNotAllowed } from './router.js';
+
 // Public liveness only: aggregate readiness probes dependencies separately.
 // Preserve every other handler/trigger on the worker.
 export function withHealthCheck(worker) {
@@ -8,13 +10,7 @@ export function withHealthCheck(worker) {
       const headers = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' };
       if (request.method === 'GET') return Response.json({ status: 'ok' }, { headers });
       if (request.method === 'HEAD') return new Response(null, { status: 200, headers });
-      return Response.json(
-        { error: 'Method not allowed' },
-        {
-          status: 405,
-          headers: { ...headers, Allow: 'GET, HEAD' },
-        },
-      );
+      return methodNotAllowed('GET, HEAD', headers);
     },
   };
 }

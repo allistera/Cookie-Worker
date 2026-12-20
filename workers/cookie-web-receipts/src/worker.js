@@ -1,5 +1,6 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
 import { createSql } from '../../../shared/db.js';
+import { methodNotAllowed, notFound } from '../../../shared/router.js';
 import { clientIp, handlePixel, handleStatus } from './readReceipts.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
 
@@ -20,12 +21,10 @@ const { worker } = createApiWorker({
    */
   beforeAuth: ({ url, request, env, ctx, cors }) => {
     if (url.pathname !== '/read-receipts') {
-      return cors(Response.json({ error: 'Not Found' }, { status: 404 }));
+      return cors(notFound());
     }
     if (request.method !== 'GET') {
-      return cors(
-        Response.json({ error: 'Method not allowed' }, { status: 405, headers: { Allow: 'GET' } }),
-      );
+      return cors(methodNotAllowed('GET'));
     }
 
     const token = url.searchParams.get('token');

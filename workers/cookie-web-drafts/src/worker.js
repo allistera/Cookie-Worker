@@ -1,6 +1,6 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
-import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
+import { createRouter } from '../../../shared/router.js';
 import {
   createDraft,
   deleteDraft,
@@ -21,74 +21,41 @@ const AUTOSAVE_RATE_LIMIT = { limit: 120, windowMs: 60_000 };
 const MAX_DRAFT_BODY_BYTES = 400 * 1024;
 
 /**
- * Routes /drafts, /drafts/:id and /drafts/:id/star.
- *
- * @param {URL} url
- * @param {Request} request
- * @param {import('postgres').Sql} sql
- * @param {string} userId
+ * @typedef {{url: URL, request: Request, sql: import('postgres').Sql, userId: string}} DraftsContext
+ * @typedef {import('../../../shared/router.js').RouteContext<DraftsContext>} Context
  */
-async function route(url, request, sql, userId) {
-  const segments = url.pathname.split('/').filter(Boolean);
-  const isStar = segments.length === 3 && segments[2] === 'star';
-  if (segments[0] !== 'drafts' || (segments.length > 2 && !isStar)) {
-    return Response.json({ error: 'Not Found' }, { status: 404 });
-  }
-  const id = segments[1] ?? null;
 
-  if (isStar) {
-    if (request.method !== 'PUT') {
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'PUT' } },
-      );
-    }
-    let star;
-    try {
-      star = await readJsonBody(request);
-    } catch (error) {
-      const errorResponse = bodyErrorResponse(error);
-      if (errorResponse) return errorResponse;
-      throw error;
-    }
-    return setDraftStar(sql, userId, id, star);
-  }
-
-  if (request.method === 'GET') {
-    return id ? getDraft(sql, userId, id) : listDrafts(sql, userId);
-  }
-  if (request.method === 'DELETE') {
-    if (!id) {
-      return Response.json({ error: 'A draft id is required' }, { status: 400 });
-    }
-    return deleteDraft(sql, userId, id);
-  }
-
-  const isCreate = request.method === 'POST' && !id;
-  const isUpdate = request.method === 'PATCH' && id;
-  if (!isCreate && !isUpdate) {
-    return Response.json(
-      { error: 'Method not allowed' },
-      { status: 405, headers: { Allow: 'GET, POST, PATCH, DELETE' } },
-    );
-  }
-
+/**
+ * An autosave (create or update): rate limited, then its body read.
+ *
+ * @param {Context} context
+ * @param {(body: any) => Promise<Response>} save
+ */
+async function autosave({ sql, userId, body }, save) {
   const allowed = await allowRequest(sql, userId, 'drafts-autosave', AUTOSAVE_RATE_LIMIT);
   if (!allowed) {
     return Response.json({ error: 'Too many draft saves, slow down' }, { status: 429 });
   }
-
-  let body;
-  try {
-    body = await readJsonBody(request, { maxBytes: MAX_DRAFT_BODY_BYTES });
-  } catch (error) {
-    const errorResponse = bodyErrorResponse(error);
-    if (errorResponse) return errorResponse;
-    throw error;
-  }
-
-  return isCreate ? createDraft(sql, userId, body) : updateDraft(sql, userId, id, body);
+  return save(await body({ maxBytes: MAX_DRAFT_BODY_BYTES }));
 }
+
+/** Routes /drafts, /drafts/:id and /drafts/:id/star. */
+const router = createRouter(
+  /** @type {import('../../../shared/router.js').RouteTable<DraftsContext>} */ ({
+    'GET /drafts': ({ sql, userId }) => listDrafts(sql, userId),
+    'POST /drafts': (context) =>
+      autosave(context, (body) => createDraft(context.sql, context.userId, body)),
+    'DELETE /drafts': () => Response.json({ error: 'A draft id is required' }, { status: 400 }),
+    'GET /drafts/:id': ({ sql, userId, params }) => getDraft(sql, userId, params.id),
+    'PATCH /drafts/:id': (context) =>
+      autosave(context, (body) =>
+        updateDraft(context.sql, context.userId, context.params.id, body),
+      ),
+    'DELETE /drafts/:id': ({ sql, userId, params }) => deleteDraft(sql, userId, params.id),
+    'PUT /drafts/:id/star': async ({ sql, userId, params, body }) =>
+      setDraftStar(sql, userId, params.id, await body()),
+  }),
+);
 
 const { worker, Internal } = createApiWorker({
   service: 'cookie-web-drafts',
@@ -101,7 +68,7 @@ const { worker, Internal } = createApiWorker({
   route:
     ({ url, request }) =>
     (sql, userId) =>
-      route(url, request, sql, userId),
+      router.handle({ url, request, sql, userId }),
 });
 
 export { Internal };

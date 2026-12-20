@@ -1,6 +1,6 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
 import { createSql } from '../../../shared/db.js';
-import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
+import { createRouter } from '../../../shared/router.js';
 import { handleNotificationEvent } from './notificationEvents.js';
 import {
   DEFAULT_BASE_URL,
@@ -15,62 +15,53 @@ import {
 import { captureHandledException, createSentryOptions } from './sentry.js';
 
 /**
- * Routes POST /notification-event — the single endpoint Cookie-Web's
- * api/notification-event.js served — and the ntfy settings under /ntfy.
- *
- * @param {URL} url
- * @param {Request} request
- * @param {import('postgres').Sql} sql
- * @param {string} userId
- * @param {{baseUrl: string, tokenKey?: string}} ntfy
+ * @typedef {{
+ *   url: URL,
+ *   request: Request,
+ *   sql: import('postgres').Sql,
+ *   userId: string,
+ *   ntfy: {baseUrl: string, tokenKey?: string},
+ * }} NotificationsContext
  */
-async function route(url, request, sql, userId, ntfy) {
-  if (url.pathname === '/ntfy/test') {
-    if (request.method !== 'POST') {
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'POST' } },
-      );
-    }
-    try {
-      return Response.json(await sendNtfyTest(sql, userId, ntfy));
-    } catch (error) {
-      if (error instanceof Error && error.message === 'ntfy subscription is not enabled') {
-        return Response.json({ error: 'ntfy notifications are not enabled' }, { status: 409 });
-      }
-      if (error instanceof NtfyPublishError) {
-        const rateLimited = error.status === 429;
-        const unavailable = error.status >= 500;
-        const headers =
-          (rateLimited || unavailable) && error.retryAfterSeconds !== null
-            ? { 'Retry-After': String(error.retryAfterSeconds) }
-            : undefined;
-        return Response.json(
-          rateLimited
-            ? { error: 'ntfy_rate_limited', retryAfterSeconds: error.retryAfterSeconds }
-            : { error: unavailable ? 'ntfy_unavailable' : 'ntfy_rejected' },
-          { status: rateLimited || unavailable ? 503 : 502, headers },
-        );
-      }
-      throw error;
-    }
-  }
-  if (url.pathname === '/ntfy') {
-    if (request.method === 'GET') {
-      return Response.json(await getNtfySubscription(sql, userId, ntfy), {
-        headers: { 'Cache-Control': 'no-store' },
-      });
-    }
-    // PUT saves the server, topic and token Settings sent.
-    if (request.method === 'PUT') {
-      let body;
+
+/**
+ * POST /notification-event — the single endpoint Cookie-Web's
+ * api/notification-event.js served — and the ntfy settings under /ntfy.
+ * Paths are compared exactly: a trailing slash is a different, unknown path.
+ */
+const router = createRouter(
+  /** @type {import('../../../shared/router.js').RouteTable<NotificationsContext>} */ ({
+    'POST /ntfy/test': async ({ sql, userId, ntfy }) => {
       try {
-        body = await readJsonBody(request);
+        return Response.json(await sendNtfyTest(sql, userId, ntfy));
       } catch (error) {
-        const errorResponse = bodyErrorResponse(error);
-        if (errorResponse) return errorResponse;
+        if (error instanceof Error && error.message === 'ntfy subscription is not enabled') {
+          return Response.json({ error: 'ntfy notifications are not enabled' }, { status: 409 });
+        }
+        if (error instanceof NtfyPublishError) {
+          const rateLimited = error.status === 429;
+          const unavailable = error.status >= 500;
+          const headers =
+            (rateLimited || unavailable) && error.retryAfterSeconds !== null
+              ? { 'Retry-After': String(error.retryAfterSeconds) }
+              : undefined;
+          return Response.json(
+            rateLimited
+              ? { error: 'ntfy_rate_limited', retryAfterSeconds: error.retryAfterSeconds }
+              : { error: unavailable ? 'ntfy_unavailable' : 'ntfy_rejected' },
+            { status: rateLimited || unavailable ? 503 : 502, headers },
+          );
+        }
         throw error;
       }
+    },
+    'GET /ntfy': async ({ sql, userId, ntfy }) =>
+      Response.json(await getNtfySubscription(sql, userId, ntfy), {
+        headers: { 'Cache-Control': 'no-store' },
+      }),
+    // PUT saves the server, topic and token Settings sent.
+    'PUT /ntfy': async ({ sql, userId, ntfy, body: readBody }) => {
+      const body = await readBody();
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         return Response.json({ error: 'Expected a JSON object' }, { status: 400 });
       }
@@ -86,36 +77,16 @@ async function route(url, request, sql, userId, ntfy) {
         }
         throw error;
       }
-    }
-    if (request.method === 'DELETE') {
+    },
+    'DELETE /ntfy': async ({ sql, userId }) => {
       await disableNtfySubscription(sql, userId);
       return new Response(null, { status: 204 });
-    }
-    return Response.json(
-      { error: 'Method not allowed' },
-      { status: 405, headers: { Allow: 'GET, PUT, DELETE' } },
-    );
-  }
-  if (url.pathname !== '/notification-event') {
-    return Response.json({ error: 'Not Found' }, { status: 404 });
-  }
-  if (request.method !== 'POST') {
-    return Response.json(
-      { error: 'Method not allowed' },
-      { status: 405, headers: { Allow: 'POST' } },
-    );
-  }
-
-  let body;
-  try {
-    body = await readJsonBody(request);
-  } catch (error) {
-    const errorResponse = bodyErrorResponse(error);
-    if (errorResponse) return errorResponse;
-    throw error;
-  }
-  return handleNotificationEvent(sql, userId, body);
-}
+    },
+    'POST /notification-event': async ({ sql, userId, body }) =>
+      handleNotificationEvent(sql, userId, await body()),
+  }),
+  { strict: true },
+);
 
 const { worker } = createApiWorker({
   service: 'cookie-web-notifications',
@@ -126,9 +97,15 @@ const { worker } = createApiWorker({
   route:
     ({ url, request, env }) =>
     (sql, userId) =>
-      route(url, request, sql, userId, {
-        baseUrl: env.NTFY_BASE_URL || DEFAULT_BASE_URL,
-        tokenKey: env.NTFY_TOKEN_ENCRYPTION_KEY,
+      router.handle({
+        url,
+        request,
+        sql,
+        userId,
+        ntfy: {
+          baseUrl: env.NTFY_BASE_URL || DEFAULT_BASE_URL,
+          tokenKey: env.NTFY_TOKEN_ENCRYPTION_KEY,
+        },
       }),
   handlers: {
     /** @param {ScheduledController} _controller @param {import('./sentry.js').NotificationsEnv} env @param {ExecutionContext} ctx */

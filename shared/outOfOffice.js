@@ -1,3 +1,5 @@
+import { isCalendarDate } from './text.js';
+
 /**
  * Serializes responder dispatch with config and post-ingest suppression changes.
  * The two-int advisory namespace cannot overlap ingest's one-bigint namespace.
@@ -15,13 +17,6 @@ export function hasUnsafeControls(value, multiline = false) {
     const code = character.charCodeAt(0);
     return code === 127 || (code < 32 && !(multiline && [9, 10, 13].includes(code)));
   });
-}
-
-/** @param {unknown} value */
-function isCalendarDate(value) {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 /** @param {unknown} value */

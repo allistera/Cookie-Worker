@@ -1,14 +1,11 @@
 import { parseFollowUpAt } from './outbound.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import { validId } from '../../../shared/pagination.js';
+import { methodNotAllowed } from '../../../shared/router.js';
 
 /** @param {import('postgres').Sql} sql @param {string} userId @param {Request} request */
 export async function handleFollowUp(sql, userId, request) {
-  if (request.method !== 'PATCH')
-    return Response.json(
-      { error: 'Method not allowed' },
-      { status: 405, headers: { Allow: 'PATCH' } },
-    );
+  if (request.method !== 'PATCH') return methodNotAllowed('PATCH');
   let body;
   try {
     body = await readJsonBody(request);
