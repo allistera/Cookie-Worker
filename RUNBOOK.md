@@ -283,6 +283,23 @@ The next deploy of a Worker that was rolled back must go one Worker at a time wi
 
 Avoid rolling back database migrations during an incident. The AI schema changes are additive and safe to leave in place while the Worker is reverted.
 
+## postgres.js must stay on v3
+
+The Workers use postgres.js 3 (`"postgres": "^3.4.11"`). Do not move to v4.
+
+**What happened.** On 2026-12-17 the dependency update to postgres.js 4 (`^4.3.0`, with `infer: true` in `createSql`) was deployed. Database requests then hung inside Cloudflare Workers, and every Worker was rolled back in Cloudflare (see [Rollback](#rollback)). #145 returned `main` to v3 and removed `infer`.
+
+**Symptom.** Requests that touched the database never completed: no error and no response until the invocation was cancelled or timed out. `/health` and CI stayed green, because neither makes a real database request through Hyperdrive.
+
+**Guard.** `shared/postgres-pin.test.js` fails when `package.json`, the installed package or the lockfile is not on major 3, and when `createSql` stops passing `prepare: false`, `max: 1`, `idle_timeout` and `connect_timeout` or starts passing `ssl`. Update it only together with a verified upgrade. There is no dependency bot in this repository to ignore, so a manual "update to latest" is the risk.
+
+**Testing a future major safely.**
+
+1. Make the change on a branch and run `npm run test:db`; it passes on v4 as well, so it proves nothing about Workers.
+2. Deploy one low-traffic Worker (single Worker, `Deploy` workflow) and exercise real database requests through its route, with an authenticated caller.
+3. Check outcomes, not `/health`: responses complete with the expected data, no growth in cancelled or timed-out invocations in Workers observability, and no new Sentry errors.
+4. Only then deploy the rest, one tier at a time, checking again. Roll back at the first hang.
+
 ## Task subtree repair
 
 Coordinate `migrations/0065_task_subtree_projects.sql` with the updated tasks Worker. The migration repairs existing descendants into their root's project and adds an index on `parent_id`. The Worker serializes structural changes per owner and moves descendants in the same transaction as the parent. Older handlers can recreate the mismatch, so deploy the Worker promptly with the repair. No production migration is implied by a local test or deployment dry run.

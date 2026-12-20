@@ -16,6 +16,7 @@ import {
   hostMatchesSuffixes,
   requestPublicHttps as requestSafeHttps,
 } from '../../../shared/safe-https.js';
+import { wallClockParts } from '../../../shared/wallClock.js';
 
 const MAX_TITLE = 200;
 const MAX_LOCATION = 200;
@@ -202,9 +203,8 @@ const toTimeKeyLocal = (date) => `${pad2(date.getHours())}:${pad2(date.getMinute
 /**
  * @param {Date} date
  * @param {string | undefined} timeZone
- * @param {Map<string, Intl.DateTimeFormat>} formatters
  */
-function timedOccurrenceKeys(date, timeZone, formatters) {
+function timedOccurrenceKeys(date, timeZone) {
   if (!timeZone) {
     return { date: toDateKeyLocal(date), time: toTimeKeyLocal(date) };
   }
@@ -213,24 +213,10 @@ function timedOccurrenceKeys(date, timeZone, formatters) {
   }
 
   try {
-    let formatter = formatters.get(timeZone);
-    if (!formatter) {
-      formatter = new Intl.DateTimeFormat('en-CA', {
-        timeZone,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hourCycle: 'h23',
-      });
-      formatters.set(timeZone, formatter);
-    }
-    const parts = formatter.formatToParts(date);
-    const value = (/** @type {string} */ type) => parts.find((part) => part.type === type)?.value;
+    const parts = wallClockParts(date, timeZone);
     return {
-      date: `${value('year')}-${value('month')}-${value('day')}`,
-      time: `${value('hour')}:${value('minute')}`,
+      date: `${parts.year}-${parts.month}-${parts.day}`,
+      time: `${parts.hour}:${parts.minute}`,
     };
   } catch {
     // node-ical has already resolved the instant. If a feed supplies a TZID
@@ -317,9 +303,8 @@ function occurrenceSpans(event, windowStart, windowEnd, max, expandOngoing = fal
  * @param {Date} windowStart
  * @param {Date} windowEnd
  * @param {number} max
- * @param {Map<string, Intl.DateTimeFormat>} formatters
  */
-function timedOccurrences(event, windowStart, windowEnd, max, formatters) {
+function timedOccurrences(event, windowStart, windowEnd, max) {
   const { spans: all, truncated } = occurrenceSpans(event, windowStart, windowEnd, max);
   const spans = all.filter(({ start }) => start >= windowStart && start <= windowEnd);
 
@@ -328,7 +313,7 @@ function timedOccurrences(event, windowStart, windowEnd, max, formatters) {
     // An override carries its own TZID (copied onto its start by node-ical);
     // plain RRULE instances carry the master's.
     const timeZone = /** @type {any} */ (start).tz ?? event.start.tz;
-    const keys = timedOccurrenceKeys(new Date(start), timeZone, formatters);
+    const keys = timedOccurrenceKeys(new Date(start), timeZone);
     return {
       date: keys.date,
       time: keys.time,
@@ -388,12 +373,11 @@ function allDayOccurrences(event, windowStart, windowEnd, max = MAX_OCCURRENCES_
  * @param {Date} windowStart
  * @param {Date} windowEnd
  * @param {number} max
- * @param {Map<string, Intl.DateTimeFormat>} formatters
  */
-function eventOccurrences(event, windowStart, windowEnd, max, formatters) {
+function eventOccurrences(event, windowStart, windowEnd, max) {
   return event.datetype === 'date'
     ? allDayOccurrences(event, windowStart, windowEnd, max)
-    : timedOccurrences(event, windowStart, windowEnd, max, formatters);
+    : timedOccurrences(event, windowStart, windowEnd, max);
 }
 
 /**
@@ -405,7 +389,6 @@ function eventOccurrences(event, windowStart, windowEnd, max, formatters) {
  */
 function parseEvents(icsText, windowStart, now, windowEnd) {
   const parsed = ical.parseICS(icsText);
-  const formatters = new Map();
   const today = startOfLocalDay(now);
   const rows = [];
   let pastCount = 0;
@@ -442,12 +425,12 @@ function parseEvents(icsText, windowStart, now, windowEnd) {
     for (const side of sides) {
       if (side.room <= 0) {
         // Only a side that still had occurrences to give is truncated.
-        if (eventOccurrences(value, side.from, side.to, 1, formatters).rows.length > 0) {
+        if (eventOccurrences(value, side.from, side.to, 1).rows.length > 0) {
           truncated = true;
         }
         continue;
       }
-      const occurrences = eventOccurrences(value, side.from, side.to, side.max, formatters);
+      const occurrences = eventOccurrences(value, side.from, side.to, side.max);
       if (occurrences.truncated) truncated = true;
       let added = 0;
       for (const occurrence of occurrences.rows) {
