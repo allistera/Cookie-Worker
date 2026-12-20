@@ -137,6 +137,12 @@ export function fetchEmails(sql, userId, limit, cursor, folder, labelName = '') 
            -- The classifier's one-line preview (mail-app-ingest enrich.js);
            -- NULL for sent mail and mail classified before previews existed.
            ai.preview AS ai_preview,
+           -- Email Expiry: when the sweep will delete the message, for the list
+           -- marker. The batch function gives a row only to mail the classifier
+           -- gave an expiry type that the rules still let expire (starred,
+           -- kept and sent mail get none), and does it for the whole page in
+           -- one call: the per-message function costs ~4 ms a row.
+           expiring.expires_at,
            BOOL_OR(
              NULLIF(BTRIM(t.ai_summary), '') IS NOT NULL
              AND t.ai_summary_message_id = (
@@ -170,8 +176,10 @@ export function fetchEmails(sql, userId, limit, cursor, folder, labelName = '') 
     LEFT JOIN email_categories c ON c.id = m.category_id AND c.user_id = m.user_id
     LEFT JOIN message_labels ml ON ml.message_id = m.id
     LEFT JOIN labels l ON l.id = ml.label_id
+    LEFT JOIN message_expires_at_batch(${userId}, (SELECT array_agg(id) FROM page)) expiring
+      ON expiring.message_id = m.id
     WHERE m.user_id = ${userId}
-    GROUP BY m.id, ai.spam_score, ai.spam_verdict, ai.priority, ai.status, ai.enrichment_attempts, ai.preview, c.id
+    GROUP BY m.id, ai.spam_score, ai.spam_verdict, ai.priority, ai.status, ai.enrichment_attempts, ai.preview, expiring.expires_at, c.id
     ORDER BY ${sortAt} DESC, m.id DESC
     LIMIT ${limit + 1}
   `;

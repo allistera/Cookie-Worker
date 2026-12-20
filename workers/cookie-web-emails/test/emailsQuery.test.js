@@ -53,6 +53,18 @@ describe('fetchEmails', () => {
     expect(capture.query()).toContain('ai.preview AS ai_preview');
     expect(capture.query()).toContain('LIMIT ?');
   });
+  test('gets expires_at for the whole page in one batch call, not per row', () => {
+    const capture = captureQuery();
+    fetchEmails(capture.sql, USER_ID, 50, null, 'inbox');
+    const query = capture.query();
+    expect(query).toContain(
+      'LEFT JOIN message_expires_at_batch(?, (SELECT array_agg(id) FROM page)) expiring',
+    );
+    expect(query).toContain('ON expiring.message_id = m.id');
+    expect(query).toContain('expiring.expires_at,');
+    expect(query).toMatch(/GROUP BY m\.id,[^\n]*expiring\.expires_at/);
+    expect(query).not.toContain('message_expires_at(m.id)');
+  });
   test.each([
     ['screening', 'held'],
     ['blocked', 'blocked'],
@@ -142,7 +154,7 @@ describe('fetchEmails', () => {
     expect(capture.query()).toContain('m.scheduled_for > now()');
     expect(capture.query()).not.toContain("? = 'snoozed'");
     expect(capture.query()).toContain(
-      'GROUP BY m.id, ai.spam_score, ai.spam_verdict, ai.priority, ai.status, ai.enrichment_attempts, ai.preview, c.id',
+      'GROUP BY m.id, ai.spam_score, ai.spam_verdict, ai.priority, ai.status, ai.enrichment_attempts, ai.preview, expiring.expires_at, c.id',
     );
   });
 

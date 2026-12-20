@@ -337,7 +337,8 @@ describe('GET /search?ids=', () => {
       ],
     });
     expect(d.hybridSearch).not.toHaveBeenCalled();
-    expect(sql.calls[0].values).toEqual([USER_ID, [A, B]]);
+    // The expiry batch call and the WHERE each bind the user and ids.
+    expect(sql.calls[0].values).toEqual([USER_ID, [A, B], USER_ID, [A, B]]);
   });
 
   it('drops ids that did not hydrate', async () => {
