@@ -11,6 +11,7 @@ import { hybridSearch } from '../../../shared/meili.js';
 import { validId } from '../../../shared/pagination.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import { getDailyNoteSeed, putDailyNoteSeed } from './dailyNoteSeed.js';
+import { getDocumentMentions, getDocumentOutgoingLinks } from './documentLinksApi.js';
 import { createDocument, deleteDocument, getDocuments, updateDocument } from './documents.js';
 import { updateTagStyle } from './documentTagStyles.js';
 import { getEnrichmentSettings, putEnrichmentSettings } from './enrichmentSettings.js';
@@ -313,6 +314,16 @@ async function route(url, request, sql, userId, env) {
   }
 
   if (segments[0] === 'documents') {
+    if (segments.length === 2 && segments[1] === 'links') {
+      if (request.method !== 'GET')
+        return Response.json(
+          { error: 'Method not allowed' },
+          { status: 405, headers: { Allow: 'GET' } },
+        );
+      return url.searchParams.has('document')
+        ? getDocumentOutgoingLinks(sql, userId, url)
+        : getDocumentMentions(sql, userId, url);
+    }
     if (segments.length > 1) return Response.json({ error: 'Not Found' }, { status: 404 });
     const deps = { env, hybridSearch, captureHandledException };
     if (request.method === 'GET') return getDocuments(sql, userId, url, deps);

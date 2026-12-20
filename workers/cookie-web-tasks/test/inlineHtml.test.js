@@ -37,6 +37,46 @@ describe('sanitizeInlineHtml', () => {
     expect(sanitizeInlineHtml('<code class="inline-code">c</code>')).toBe('<code>c</code>');
   });
 
+  it('keeps Cookie in-app links unchanged', () => {
+    const uuid = '3f2b8c1e-5a4d-4e7b-9c6a-1d2e3f4a5b6c';
+    for (const href of [
+      `/documents/${uuid}`,
+      `/inbox?open=${uuid}`,
+      '/tasks?task=abc123',
+      '/calendar?date=2026-12-18&amp;event=google%3Awork%3Aabc%402026-12-18',
+    ]) {
+      const html = `see <a href="${href}">item</a>`;
+      expect(sanitizeInlineHtml(html), href).toBe(html);
+    }
+  });
+
+  it('keeps an in-app link written with character references, normalised', () => {
+    expect(sanitizeInlineHtml('<a href="&#47;tasks?task=t1">x</a>')).toBe(
+      '<a href="/tasks?task=t1">x</a>',
+    );
+  });
+
+  it('drops hostile look-alikes of in-app links', () => {
+    const uuid = '3f2b8c1e-5a4d-4e7b-9c6a-1d2e3f4a5b6c';
+    for (const href of [
+      `//evil.com/documents/${uuid}`,
+      `/\\evil.com/documents/${uuid}`,
+      `/DOCUMENTS/${uuid}`,
+      `/Inbox?OPEN=${uuid}`,
+      '/documents/x/../../',
+      `/documents/${uuid}/extra`,
+      '/tasks?task=a&amp;next=https://evil.example',
+      '/tasks?task=a%2Fb',
+      '/calendar?event=x',
+      '/calendar?date=2026-13-40&amp;event=x',
+      `/inbox?open=${uuid}#x`,
+      'javascript&colon;alert(1)//tasks?task=a',
+      '&#106;avascript:alert(1)',
+    ]) {
+      expect(sanitizeInlineHtml(`<a href="${href}">x</a>`), href).toBe('<a>x</a>');
+    }
+  });
+
   it('keeps only http, https and mailto links', () => {
     for (const href of [
       'javascript:alert(1)',

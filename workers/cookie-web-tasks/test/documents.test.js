@@ -422,6 +422,111 @@ describe('POST /documents', () => {
   });
 });
 
+const LINKED = `<a href="/tasks?task=t1">a</a> <a href="/documents/${TEMPLATE_ID}">b</a>`;
+const linkBlock = { type: 'paragraph', data: { text: LINKED } };
+
+describe('document link index', () => {
+  it('indexes the links of a document copied from a template, in one transaction', async () => {
+    const sql = createMockSql([
+      [{ id: USER_ID }],
+      [{ id: TEMPLATE_ID, title: 'T', emoji: '📄', blocks: [linkBlock] }],
+      [{ id: DOC_ID, title: 'T', blocks: [linkBlock] }],
+    ]);
+    const begin = sql.begin;
+    /** @type {number[]} */
+    const insideBegin = [];
+    sql.begin = vi.fn(async (/** @type {any} */ callback) => {
+      const before = sql.calls.length;
+      const result = await begin(callback);
+      insideBegin.push(sql.calls.length - before);
+      return result;
+    });
+    const response = await createDocument(
+      sql,
+      USER_ID,
+      { kind: 'document', templateId: TEMPLATE_ID },
+      deps(),
+    );
+
+    expect(response.status).toBe(201);
+    const texts = sql.calls.map((/** @type {any} */ call) => call.text);
+    expect(texts[2]).toContain('INSERT INTO documents');
+    expect(texts[3]).toContain('DELETE FROM document_links');
+    expect(texts[4]).toContain('INSERT INTO document_links');
+    expect(sql.calls[4].values.slice(0, 2)).toEqual([USER_ID, DOC_ID]);
+    expect(insideBegin).toEqual([3]);
+  });
+
+  it('writes no link rows for a blank document', async () => {
+    const sql = createMockSql([[{ id: USER_ID }], [{ id: DOC_ID, title: '', blocks: [] }]]);
+    await createDocument(sql, USER_ID, { kind: 'document' }, deps());
+    expect(sql.calls.some((/** @type {any} */ call) => call.text.includes('document_links'))).toBe(
+      false,
+    );
+  });
+
+  it('reindexes from the sanitised blocks when blocks are saved, inside the transaction', async () => {
+    const sql = createMockSql([
+      [{ title: 'Notes', blocks: [] }],
+      [{ id: DOC_ID, title: 'Notes', folder_id: null }],
+    ]);
+    const response = await updateDocument(
+      sql,
+      USER_ID,
+      { id: DOC_ID, blocks: [linkBlock] },
+      deps(),
+    );
+
+    expect(response.status).toBe(200);
+    const texts = sql.calls.map((/** @type {any} */ call) => call.text);
+    expect(texts[2]).toContain('UPDATE documents');
+    expect(texts[3]).toContain('DELETE FROM document_links');
+    expect(texts[4]).toContain('INSERT INTO document_links');
+    expect(sql.calls[4].values[2].__array).toEqual(['task', 'document']);
+  });
+
+  it('does not index a link the sanitiser stripped', async () => {
+    const sql = createMockSql([
+      [{ title: 'Notes', blocks: [] }],
+      [{ id: DOC_ID, title: 'Notes', folder_id: null }],
+    ]);
+    const hostile = { type: 'paragraph', data: { text: '<a href="//evil.com/documents/x">x</a>' } };
+    await updateDocument(sql, USER_ID, { id: DOC_ID, blocks: [hostile] }, deps());
+    expect(
+      sql.calls.some((/** @type {any} */ call) => call.text.includes('INSERT INTO document_links')),
+    ).toBe(false);
+  });
+
+  it('leaves the rows alone when the patch has no blocks', async () => {
+    const sql = createMockSql([
+      [{ title: 'Old', blocks: [] }],
+      [{ id: DOC_ID, title: 'New', folder_id: null }],
+    ]);
+    await updateDocument(sql, USER_ID, { id: DOC_ID, title: 'New' }, deps());
+    expect(sql.calls.some((/** @type {any} */ call) => call.text.includes('document_links'))).toBe(
+      false,
+    );
+  });
+
+  it('reindexes on the updatedAt-guarded path, and not when the guard conflicts', async () => {
+    const guarded = { id: DOC_ID, blocks: [linkBlock], updatedAt: '2026-08-28T12:58:25.526Z' };
+    const ok = createMockSql([
+      [{ title: 'Notes', blocks: [] }],
+      [{ id: DOC_ID, title: 'Notes', folder_id: null }],
+    ]);
+    expect((await updateDocument(ok, USER_ID, guarded, deps())).status).toBe(200);
+    expect(
+      ok.calls.some((/** @type {any} */ call) => call.text.includes('INSERT INTO document_links')),
+    ).toBe(true);
+
+    const stale = createMockSql([[{ title: 'Notes', blocks: [] }], [], [{ exists: 1 }]]);
+    expect((await updateDocument(stale, USER_ID, guarded, deps())).status).toBe(409);
+    expect(
+      stale.calls.some((/** @type {any} */ call) => call.text.includes('document_links')),
+    ).toBe(false);
+  });
+});
+
 describe('PATCH /documents', () => {
   it('saves blocks through sql.json and bumps updated_at', async () => {
     const sql = createMockSql([
@@ -488,7 +593,7 @@ describe('PATCH /documents', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(sql.calls).toHaveLength(6);
+    expect(sql.calls).toHaveLength(7);
     expect(sql.calls[3].text).toContain('ancestry');
     expect(sql.calls[4].text).toContain('FROM calendars');
     expect(sql.calls[5].text).toContain('ON CONFLICT (source_document_id, source_block_id)');
@@ -525,7 +630,7 @@ describe('PATCH /documents', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(sql.calls).toHaveLength(6);
+    expect(sql.calls).toHaveLength(7);
     expect(sql.calls[5].text).toContain('ON CONFLICT (source_document_id, source_block_id)');
   });
 
@@ -550,7 +655,7 @@ describe('PATCH /documents', () => {
 
     expect(response.status).toBe(200);
     // FOR UPDATE, SET, UPDATE, ancestry — and no calendar write at all.
-    expect(sql.calls).toHaveLength(4);
+    expect(sql.calls).toHaveLength(5);
     expect(sql.calls.some((call) => call.text.includes('calendar_events'))).toBe(false);
   });
 
@@ -573,8 +678,8 @@ describe('PATCH /documents', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(sql.calls.at(-1)?.text).toContain('INSERT INTO calendar_events');
-    expect(sql.calls.at(-1)?.values).toContain('2026-08-14');
+    expect(sql.calls.at(-2)?.text).toContain('INSERT INTO calendar_events');
+    expect(sql.calls.at(-2)?.values).toContain('2026-08-14');
   });
 
   // A title-only rename carries no blocks, but the note still changes day.
@@ -611,7 +716,7 @@ describe('PATCH /documents', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(sql.calls).toHaveLength(3);
+    expect(sql.calls).toHaveLength(4);
   });
 
   it('fetches the current blocks to compute content_text for a title-only rename', async () => {

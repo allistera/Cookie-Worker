@@ -21,6 +21,7 @@ import { removeDocumentFromMeili, syncDocumentToMeili } from './documentMeiliSyn
 import { flattenBlocksToText } from './documentText.js';
 import { sanitizeDocumentBlocks } from './inlineHtml.js';
 import { parseDocumentSearchQuery } from './queryParse.js';
+import { replaceDocumentLinks } from './documentLinkIndex.js';
 import { validId } from '../../../shared/pagination.js';
 import { isTransientMeiliError } from '../../../shared/meiliErrors.js';
 import { setSpanAttributes } from '../../../shared/tracing.js';
@@ -431,12 +432,19 @@ export async function createDocument(sql, userId, body, deps, env = {}) {
     const emoji = template?.emoji ?? '🔹';
     const blocks = template?.blocks ?? [];
     const searchFields = computeSearchFields(title, blocks);
-    const [document] = await sql`
-      INSERT INTO documents (user_id, folder_id, title, emoji, blocks, content_text)
-      VALUES (${userId}, ${folderId}, ${title}, ${emoji}, ${sql.json(blocks)}, ${searchFields.content_text})
-      RETURNING id, folder_id, title, emoji, starred, tags, color, properties, blocks,
-                created_at, updated_at
-    `;
+    const [document] = await sql.begin(
+      async (/** @type {import('postgres').TransactionSql<any>} */ sql) => {
+        const rows = await sql`
+          INSERT INTO documents (user_id, folder_id, title, emoji, blocks, content_text)
+          VALUES (${userId}, ${folderId}, ${title}, ${emoji}, ${sql.json(blocks)}, ${searchFields.content_text})
+          RETURNING id, folder_id, title, emoji, starred, tags, color, properties, blocks,
+                    created_at, updated_at
+        `;
+        // A copied template can carry links; a blank document has none to index.
+        if (blocks.length) await replaceDocumentLinks(sql, userId, rows[0].id, blocks);
+        return rows;
+      },
+    );
     // Best-effort; already swallows its own errors, so this never risks the
     // response over a search-indexing problem. A miss is caught by the
     // drift-repair sweep (search_indexed_at, added in a later task).
@@ -649,6 +657,9 @@ export async function updateDocument(sql, userId, body, deps, env = {}) {
           );
         }
       }
+      // Same transaction as the blocks write, and only once the UPDATE has
+      // matched: a stale updatedAt (409) must not reindex.
+      if (updated && newBlocks) await replaceDocumentLinks(sql, userId, updated.id, newBlocks);
       return rows;
     },
   );
