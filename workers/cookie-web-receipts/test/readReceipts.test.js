@@ -139,21 +139,6 @@ describe('pixel', () => {
     consoleError.mockRestore();
   });
 
-  test('keeps a missing table during a rolling deploy out of the logs', async () => {
-    const sql = createMockSql();
-    sql.mockImplementationOnce(() =>
-      Promise.reject(Object.assign(new Error('relation does not exist'), { code: '42P01' })),
-    );
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const ctx = createCtx();
-
-    handlePixel(() => sql, TOKEN, '203.0.113.4', ctx);
-    await ctx.settled();
-
-    expect(consoleError).not.toHaveBeenCalled();
-    consoleError.mockRestore();
-  });
-
   test('flood guard trips after the per-window limit for one address', () => {
     const now = 1_000_000;
     for (let i = 0; i < 120; i += 1) {
@@ -206,18 +191,6 @@ describe('status', () => {
 
     expect(response.status).toBe(400);
     expect(sql.calls).toHaveLength(0);
-  });
-
-  test('answers with an empty list while the table does not exist yet, keeping Sent usable', async () => {
-    const sql = createMockSql();
-    sql.mockImplementationOnce(() =>
-      Promise.reject(Object.assign(new Error('relation does not exist'), { code: '42P01' })),
-    );
-
-    const response = await handleStatus(sql, USER_ID, url(MESSAGE_ID));
-
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ receipts: [] });
   });
 
   // An empty list reads as "nothing opened"; any other failure must reach

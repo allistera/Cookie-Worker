@@ -4,7 +4,16 @@ This runbook covers deployment, verification, recovery, and rollback for the ema
 
 ## Preconditions
 
-Apply pending migrations (`migrations/`, see the README's "Database migrations") before deploying Worker changes that depend on them. AI enrichment requires migrations `0010` and `0011`.
+Apply pending migrations (`migrations/`, see the README's "Database migrations") before deploying Worker changes that depend on them. AI enrichment requires migrations `0010` and `0011`. The `Deploy` workflow enforces this: its first step fails, before any Worker is deployed, when a `migrations/*.sql` file in the deployed commit is not recorded in production's `schema_migrations`. Wait for `Migrate Database` to finish for that commit (it runs after `Lint and Test` passes on `main`), or run it by hand, then run `Deploy` again.
+
+### Schema changes: expand, then contract
+
+Migrations and Worker deploys are separate steps, and Workers are deployed one at a time, so for a while production runs a mix of old and new code against one schema. Every schema change is therefore split in two:
+
+1. **Expand.** The migration only adds: new tables, new nullable or defaulted columns, new indexes, widened constraints. Code written for the old schema keeps working against it. Merge it and let `Migrate Database` apply it before deploying any Worker that uses the new schema. Code that ships with or after it relies on the new schema directly: no `42P01` / `42703` fallbacks for "migration not applied yet", since `Deploy` refuses to run ahead of the schema.
+2. **Contract.** Dropping or renaming a table or column, tightening a constraint, or removing a value a reader still expects goes in a later migration, merged only after every Worker (and Cookie-Web and Cookie-iOS, which share the schema) that read the old shape has been deployed without it. A rename is an add, a backfill, a deploy of the readers, and then a drop.
+
+A change that cannot be split this way needs a short maintenance window and a note in its pull request saying so.
 
 Confirm the Cloudflare Worker has its email route, Hyperdrive binding, required variables, and the `OPENAI_API_KEY`, `SENTRY_DSN`, and `BLOB_READ_WRITE_TOKEN` secrets.
 

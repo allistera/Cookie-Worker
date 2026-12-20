@@ -60,29 +60,21 @@ function fetchSubscriptionSenders(sql, userId) {
 }
 
 /**
- * When the person unsubscribed from each sender, keyed by sender address. An
- * empty map until migration 0115 has created the table, so this
- * Worker can be deployed before or after it.
+ * When the person unsubscribed from each sender, keyed by sender address.
  *
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @returns {Promise<Map<string, string>>}
  */
 async function fetchUnsubscribedSenders(sql, userId) {
-  try {
-    const rows = await sql`
-      SELECT address,
-             to_char(unsubscribed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-               AS unsubscribed_at
-      FROM sender_unsubscribes
-      WHERE user_id = ${userId}
-    `;
-    return new Map(rows.map((row) => [String(row.address), String(row.unsubscribed_at)]));
-  } catch (error) {
-    // 42P01 undefined_table: the migration has not been applied yet.
-    if (/** @type {{code?: string}} */ (error).code === '42P01') return new Map();
-    throw error;
-  }
+  const rows = await sql`
+    SELECT address,
+           to_char(unsubscribed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+             AS unsubscribed_at
+    FROM sender_unsubscribes
+    WHERE user_id = ${userId}
+  `;
+  return new Map(rows.map((row) => [String(row.address), String(row.unsubscribed_at)]));
 }
 
 /**

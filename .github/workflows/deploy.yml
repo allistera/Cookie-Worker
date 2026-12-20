@@ -180,6 +180,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Code must never reach production ahead of its schema. Every migration
+      # in this commit has to be recorded in production's schema_migrations
+      # (by the Migrate Database workflow) before anything is deployed. A
+      # single read-only query, with the secret Migrate Database uses.
+      - name: Check production has every migration in this commit
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          pending="$(./migrations/pending.sh)"
+          if [ -n "$pending" ]; then
+            while IFS= read -r name; do
+              echo "::error file=migrations/$name,title=Migration not applied::$name is not in production's schema_migrations."
+            done <<<"$pending"
+            echo "These migrations in this commit are not applied in production:"
+            echo "$pending"
+            echo "Nothing was deployed. Wait for the Migrate Database workflow to finish for this commit (it runs after Lint and Test passes on main), or run it by hand, then run Deploy again."
+            exit 1
+          fi
+          echo "Every migration in this commit is applied in production."
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22

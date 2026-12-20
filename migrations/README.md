@@ -12,7 +12,9 @@ Cookie uses append-only SQL migrations against Supabase Postgres. The same schem
   `ROLLBACK;`, ...).
 - Applied filenames are stored in `schema_migrations`.
 - Never change an applied migration; add a new file instead.
-- Runtime code must remain compatible until its required migration is applied.
+- Change the schema expand/contract: additive first, removals in a later
+  migration once no deployed Worker reads what they remove (RUNBOOK.md,
+  "Schema changes: expand, then contract").
 
 ## Apply pending migrations
 
@@ -24,7 +26,7 @@ Set an IPv4-reachable Supabase pooler connection in `DATABASE_URL`, then run:
 
 The script creates `schema_migrations` if needed, applies pending files in order, and safely skips files already recorded.
 
-Pushes to `main` that change `migrations/**` run the same script through the `Migrate Database` GitHub Actions workflow.
+The `Migrate Database` GitHub Actions workflow runs the same script after `Lint and Test` passes on a `main` push, against the commit CI tested; it can also be started by hand. `./migrations/pending.sh` prints the files production has not recorded yet, read-only; the workflow uses it to skip runs with nothing to apply, and `Deploy` refuses to deploy while it prints anything.
 
 Each file runs with `lock_timeout = '5s'` and `statement_timeout = '5min'`,
 set after the runner's advisory lock. A migration that needs longer can raise

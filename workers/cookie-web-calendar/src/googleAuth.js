@@ -341,23 +341,6 @@ export async function loadConnection(sql, userId) {
 }
 
 /**
- * The connection row is only ever read when the calendars table is already
- * available; a missing table (migration 0091 not applied yet) reads as "not
- * connected" so the rest of the Calendar app keeps working through rollout.
- *
- * @param {import('postgres').Sql} sql
- * @param {string} userId
- */
-export async function loadConnectionIfAvailable(sql, userId) {
-  try {
-    return await loadConnection(sql, userId);
-  } catch (error) {
-    if (/** @type {{code?: string}} */ (error)?.code === '42P01') return null;
-    throw error;
-  }
-}
-
-/**
  * Saves `next` only while the stored selection is still `previous`, so an edit
  * made from a read cannot undo a change saved since (another tab's selection,
  * a reconnect). Resolves to whether it was saved.

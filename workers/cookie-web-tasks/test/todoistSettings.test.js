@@ -88,15 +88,6 @@ describe('GET /tasks/todoist', () => {
     expect(JSON.stringify(todoist)).not.toContain('v1:');
   });
 
-  it('reads a missing table as not connected', async () => {
-    const sql = createMockSql();
-    sql.mockImplementationOnce(() =>
-      Promise.reject(Object.assign(new Error('no table'), { code: '42P01' })),
-    );
-    const response = await getTodoistSettings(sql, USER_ID, env);
-    expect((await response.json()).todoist.connected).toBe(false);
-  });
-
   it('says so when the deployment has no encryption key', () => {
     expect(publicSettings({}, null).configured).toBe(false);
   });

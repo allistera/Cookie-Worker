@@ -97,20 +97,6 @@ describe('browser send confirmations', () => {
   });
 
   test.each(['create', 'consume'])(
-    'returns an upgrade response when the confirmation table is missing during %s',
-    async (operation) => {
-      const sql = createMockSql();
-      if (operation === 'create') sql.mockResolvedValueOnce([{ allowed: true }]);
-      sql.mockRejectedValueOnce(Object.assign(new Error('missing table'), { code: '42P01' }));
-      const result =
-        operation === 'create'
-          ? await createSendConfirmation(sql, userId)
-          : await consumeSendConfirmation(sql, userId, token, 'request-1');
-      expect(result).toMatchObject({ status: 503 });
-    },
-  );
-
-  test.each(['create', 'consume'])(
     'propagates unexpected database failures during %s',
     async (operation) => {
       const sql = createMockSql();

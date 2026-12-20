@@ -90,59 +90,16 @@ describe('fetchEvents', () => {
     expect(values).toEqual([USER_ID, '2026-08-01', '2026-09-30', 'cal-1', 'cal-1']);
   });
 
-  it('keeps the calendar filter on both migration-window fallbacks', async () => {
-    for (const code of ['42703', '42P01']) {
-      const calls = [];
-      /** @type {any} */ const sql = (strings, ...vals) => {
-        calls.push({ query: strings.join('?'), values: vals });
-        if (calls.length === 1) return Promise.reject(Object.assign(new Error(code), { code }));
-        return [];
-      };
-
-      await fetchEvents(sql, USER_ID, null, 'work');
-
-      expect(calls).toHaveLength(2);
-      expect(calls[1].query).toContain('IS NULL OR');
-      expect(calls[1].values.filter((value) => value === 'work')).toHaveLength(2);
-    }
-  });
-
-  it('falls back to legacy event reads before the expand migration', async () => {
-    const queries = [];
+  it('propagates a schema error instead of retrying a narrower read', async () => {
+    const error = Object.assign(new Error('missing column'), { code: '42703' });
     let calls = 0;
-    /** @type {any} */ const sql = (strings) => {
-      queries.push(strings.join('?'));
+    /** @type {any} */ const sql = () => {
       calls += 1;
-      if (calls === 1)
-        return Promise.reject(Object.assign(new Error('missing table'), { code: '42P01' }));
-      return [];
+      return Promise.reject(error);
     };
 
-    await fetchEvents(sql, USER_ID);
-
-    expect(queries).toHaveLength(2);
-    expect(queries[1]).not.toContain('JOIN calendars');
-    expect(queries[1]).toContain('ce.calendar');
-  });
-
-  it('falls back to a recurrence-free read before migration 0025 lands', async () => {
-    const queries = [];
-    let calls = 0;
-    /** @type {any} */ const sql = (strings) => {
-      queries.push(strings.join('?'));
-      calls += 1;
-      if (calls === 1)
-        return Promise.reject(Object.assign(new Error('missing column'), { code: '42703' }));
-      return [];
-    };
-
-    await fetchEvents(sql, USER_ID);
-
-    expect(queries).toHaveLength(2);
-    expect(queries[1]).toContain('LEFT JOIN calendars');
-    expect(queries[1]).not.toContain('recurrence_rule');
-    // Also predates 0033: a DB this old can't have is_auto_scheduled either.
-    expect(queries[1]).not.toContain('is_auto_scheduled');
+    await expect(fetchEvents(sql, USER_ID)).rejects.toBe(error);
+    expect(calls).toBe(1);
   });
 });
 
