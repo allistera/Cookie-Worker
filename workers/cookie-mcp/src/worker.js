@@ -1,7 +1,7 @@
 import { wrapApiWorker } from '../../../shared/instrument.js';
 import { notFound } from '../../../shared/router.js';
 import { createMcpHandler } from '@modelcontextprotocol/server';
-import { createApi } from './api.js';
+import { createApi } from '../../../shared/mcpCatalog/api.js';
 import { authenticate, METADATA_PATHS, protectedResourceMetadata } from './auth.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
 import { createServer } from './server.js';

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import { ToolInputError } from '../src/results.js';
-import { tools } from '../src/tools/mail.js';
-import { byName, fakeApi } from './helpers.js';
+import { ToolInputError } from '../results.js';
+import { tools } from './mail.js';
+import { byName, fakeApi } from '../../test/mcpCatalog.js';
 
 const ID = '11111111-1111-4111-8111-111111111111';
 

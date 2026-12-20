@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { ApiError } from '../src/api.js';
-import { htmlToText, toolError, toolResult, ToolInputError, truncateText } from '../src/results.js';
+import { ApiError } from './api.js';
+import { htmlToText, toolError, toolResult, ToolInputError, truncateText } from './results.js';
 
 describe('results', () => {
   test('toolResult returns structured content and a JSON text rendering', () => {

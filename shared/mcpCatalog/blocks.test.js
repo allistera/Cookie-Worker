@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { blocksToText, textToBlocks } from '../src/blocks.js';
+import { blocksToText, textToBlocks } from './blocks.js';
 
 describe('blocks', () => {
   test('heading, paragraph and bullets round trip', () => {

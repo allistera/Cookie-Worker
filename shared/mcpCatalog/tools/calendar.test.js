@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import { ToolInputError } from '../src/results.js';
-import { tools } from '../src/tools/calendar.js';
-import { byName, fakeApi } from './helpers.js';
+import { ToolInputError } from '../results.js';
+import { tools } from './calendar.js';
+import { byName, fakeApi } from '../../test/mcpCatalog.js';
 
 const SERIES = '11111111-1111-4111-8111-111111111111';
 const CAL = '22222222-2222-4222-8222-222222222222';

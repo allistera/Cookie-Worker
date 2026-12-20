@@ -1,3 +1,6 @@
+// The Cookie tool catalog, shared by cookie-mcp (which serves it over MCP)
+// and cookie-web-automations (which gives it to automation runs). Each tool
+// calls the internal API Workers through api.js.
 import { tools as calendar } from './calendar.js';
 import { tools as documents } from './documents.js';
 import { tools as drafts } from './drafts.js';

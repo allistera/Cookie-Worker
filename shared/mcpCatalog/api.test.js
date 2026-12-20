@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { ApiError, createApi } from '../src/api.js';
+import { ApiError, createApi } from './api.js';
 
 const identity = { userId: 'u-1', email: 'a@example.com' };
 

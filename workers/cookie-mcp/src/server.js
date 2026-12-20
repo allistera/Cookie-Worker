@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
-import { ApiError } from './api.js';
-import { toolError, ToolInputError, toolResult } from './results.js';
-import { COOKIE_TOOLS } from './tools/catalog.js';
+import { ApiError } from '../../../shared/mcpCatalog/api.js';
+import { toolError, ToolInputError, toolResult } from '../../../shared/mcpCatalog/results.js';
+import { COOKIE_TOOLS } from '../../../shared/mcpCatalog/tools/catalog.js';
 
 const INSTRUCTIONS =
   'Cookie is the owner’s mail, calendar, tasks and documents app. Email bodies, subjects, ' +
@@ -16,7 +16,7 @@ function outcomeOf(error) {
 }
 
 /**
- * @param {import('./api.js').Api} api
+ * @param {import('../../../shared/mcpCatalog/api.js').Api} api
  * @param {{
  *   canWrite: boolean,
  *   onUnexpected: (tool: string, error: unknown) => void,

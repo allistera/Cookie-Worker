@@ -558,7 +558,8 @@ only when the owner explicitly asks for that in the AI Task.
 A tool changes Cookie's data as the automation's owner through the owning
 Worker's `Internal` entrypoint, not with SQL of its own, so a run goes through
 the same validation, search indexing and Todoist handling as the same change
-made in the app. Automations and `cookie-mcp` share the tool catalog and call
+made in the app. Automations and `cookie-mcp` share the tool catalog
+([`shared/mcpCatalog/`](shared/mcpCatalog/tools/catalog.js)) and call
 the same internal API Workers.
 
 The Worker needs the `OPENAI_API_KEY` secret (the Deploy workflow sets it).
