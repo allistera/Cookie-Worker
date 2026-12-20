@@ -23,7 +23,7 @@ vi.mock('postgres', () => ({
 const put = vi.fn().mockResolvedValue({ url: 'https://blob.example/photo.png' });
 vi.mock('@vercel/blob', () => ({ put: (/** @type {any[]} */ ...args) => put(...args) }));
 const runObjectCleanup = vi.fn(async () => undefined);
-vi.mock('../src/objectCleanup.js', () => ({
+vi.mock('../src/files/objectCleanup.js', () => ({
   runObjectCleanup: (/** @type {any[]} */ ..._args) => runObjectCleanup(),
   queueObjectCleanup: async () => undefined,
   registerDocumentImage: async () => undefined,

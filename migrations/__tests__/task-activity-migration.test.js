@@ -6,12 +6,12 @@ import {
   addTaskDependency,
   getTaskDependencies,
   removeTaskDependency,
-} from '../../workers/cookie-web-tasks/src/taskDependencies.js';
+} from '../../workers/cookie-web-tasks/src/tasks/taskDependencies.js';
 import {
   parseTaskFilterQuery,
   taskQuerySql,
-} from '../../workers/cookie-web-tasks/src/taskFilterQuery.js';
-import { getTaskDetail } from '../../workers/cookie-web-tasks/src/taskPages.js';
+} from '../../workers/cookie-web-tasks/src/tasks/taskFilterQuery.js';
+import { getTaskDetail } from '../../workers/cookie-web-tasks/src/tasks/taskPages.js';
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';

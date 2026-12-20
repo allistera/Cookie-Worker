@@ -148,7 +148,7 @@ export function fetchSearchEmails(sql, userId, ids) {
   `;
 }
 
-// Ported from cookie-web-tasks/src/documents.js's fetchSearchDocuments, narrowed
+// Ported from cookie-web-tasks/src/documents/documents.js's fetchSearchDocuments, narrowed
 // to the fields the federated response contract exposes for a document hit
 // (type "document" — see mergeFederatedResults). user_id is a second gate on
 // top of the escaped filter federatedSearch already applied in Meilisearch —
@@ -333,7 +333,7 @@ function messagesFilterFor(filters) {
   return filters.starred ? [base, 'is_starred = true'].filter(Boolean).join(' AND ') : base;
 }
 
-// Mirrors cookie-web-tasks/src/documents.js's own (unexported) meiliFilter —
+// Mirrors cookie-web-tasks/src/documents/documents.js's own (unexported) meiliFilter —
 // documents only ever filter on tags/starred, and duplicating this handful
 // of lines keeps this Worker independent of another Worker's source tree.
 /** @param {string} value */

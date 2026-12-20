@@ -5,7 +5,7 @@ import { EMBEDDER, readableTime } from './embedder.js';
  * its own document: its title rides along in the parent's `subtasks` array,
  * so a hit is always a task the Tasks view can actually open (the detail
  * panel resolves a task out of the loaded list, and only top-level tasks are
- * listed). See cookie-web-tasks/src/taskItemMeiliSync.js, which walks a
+ * listed). See cookie-web-tasks/src/tasks/taskItemMeiliSync.js, which walks a
  * sub-task up to its root before indexing.
  *
  * Completed tasks stay in the index (their doc just carries completed: true)
