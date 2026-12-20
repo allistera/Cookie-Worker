@@ -193,6 +193,19 @@ describe('createRouter', () => {
     );
   });
 
+  test('refuses a path an earlier param path would always take', () => {
+    expect(() =>
+      createRouter({ 'GET /files/:id': () => ok(1), 'GET /files/recent': () => ok(2) }),
+    ).toThrow('shadowed');
+    expect(() =>
+      createRouter({ 'GET /files/:id': () => ok(1), 'PATCH /files/:other': () => ok(2) }),
+    ).toThrow('shadowed');
+    // Declared the other way round, both are reachable.
+    expect(() =>
+      createRouter({ 'GET /files/recent': () => ok(2), 'GET /files/:id': () => ok(1) }),
+    ).not.toThrow();
+  });
+
   test('refuses a malformed table', () => {
     expect(() => createRouter({ 'GET items': () => ok(1) })).toThrow(TypeError);
     expect(() => createRouter({ 'get /items': () => ok(1) })).toThrow(TypeError);
@@ -217,6 +230,23 @@ describe('the lazily read JSON body', () => {
     const response = await router.handle(context('POST', '/echo', '{"a":1}'));
     expect(await response.json()).toEqual({ value: { a: 1 } });
     expect(seen[0]).toBe(seen[1]);
+  });
+
+  test('refuses a second read with a different size limit', async () => {
+    const router = createRouter({
+      'POST /same': async ({ body }) => {
+        await body({ maxBytes: 100 });
+        return ok(await body({ maxBytes: 100 }));
+      },
+      'POST /differs': async ({ body }) => {
+        await body();
+        return ok(await body({ maxBytes: 100 }));
+      },
+    });
+    expect((await router.handle(context('POST', '/same', '{}'))).status).toBe(200);
+    await expect(router.handle(context('POST', '/differs', '{}'))).rejects.toThrow(
+      'different maxBytes',
+    );
   });
 
   test('is {} for an empty body, as readJsonBody has always made it', async () => {

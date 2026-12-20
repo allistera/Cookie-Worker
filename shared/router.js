@@ -14,8 +14,9 @@
 // - A ':name' segment matches any non-empty segment, unless options.params
 //   gives a test for that name; a segment the test refuses makes the path
 //   unknown (a 404 whatever the method).
-// - The first path in declaration order that matches wins. Declare a static
-//   path before a param path it would otherwise shadow.
+// - The first path in declaration order that matches wins, and a table
+//   where an earlier param path would always take a later path is refused
+//   when the router is built: declare '/files/recent' before '/files/:id'.
 // - There is no implicit HEAD (or any other) method: HEAD on a GET-only path
 //   is a 405, as it always was. OPTIONS never gets here; the skeleton
 //   (apiWorker.js) answers the CORS preflight first.
@@ -63,8 +64,9 @@ class BodyRefused extends Error {
  *   What a handler receives: the caller's context (request, url, sql, userId,
  *   env, and whatever else the Worker passes) plus the matched path params and
  *   `body()`, the JSON body read on first call (later calls return the same
- *   promise). A body readJsonBody refuses — too large, not JSON — is answered
- *   with bodyErrorResponse's 4xx, exactly as withJsonBody did; call body()
+ *   promise, and must ask for the same maxBytes or throw). A body
+ *   readJsonBody refuses — too large, not JSON — is answered with
+ *   bodyErrorResponse's 4xx, exactly as withJsonBody did; call body()
  *   outside any try/catch of your own so that refusal reaches the router.
  */
 
@@ -149,6 +151,24 @@ export function createRouter(table, { strict = false, params: paramTests = {} } 
     if (spec.headers) entry.headers = { ...entry.headers, ...spec.headers };
   }
   const entries = [...paths.values()];
+  // First match wins, so a path an earlier one always matches could never be
+  // reached: refuse the table rather than silently route it elsewhere.
+  entries.forEach((entry, index) => {
+    const shadow = entries
+      .slice(0, index)
+      .find(
+        (earlier) =>
+          earlier.segments.length === entry.segments.length &&
+          earlier.segments.every(
+            (segment, at) => segment.startsWith(':') || segment === entry.segments[at],
+          ),
+      );
+    if (shadow) {
+      throw new TypeError(
+        `Route /${entry.segments.join('/')} is shadowed by /${shadow.segments.join('/')}; declare it first`,
+      );
+    }
+  });
 
   /**
    * @param {PathEntry<C>} entry
@@ -193,9 +213,19 @@ export function createRouter(table, { strict = false, params: paramTests = {} } 
       }
       /** @type {Promise<any> | undefined} */
       let parsed;
+      /** @type {number | undefined} */
+      let parsedMaxBytes;
       /** @param {{maxBytes?: number}} [options] */
       const body = (options) => {
-        parsed ??= readJsonBody(request, options).catch((error) => {
+        if (parsed) {
+          // The body is read once; a second call cannot change its limit.
+          if (options?.maxBytes !== parsedMaxBytes) {
+            throw new TypeError('body() was already read with a different maxBytes');
+          }
+          return parsed;
+        }
+        parsedMaxBytes = options?.maxBytes;
+        parsed = readJsonBody(request, options).catch((error) => {
           const refusal = bodyErrorResponse(error);
           throw refusal ? new BodyRefused(refusal) : error;
         });
