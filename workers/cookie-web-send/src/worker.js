@@ -1,4 +1,4 @@
-import { wrapApiWorker } from '../../../shared/apiWorker.js';
+import { wrapApiWorker } from '../../../shared/instrument.js';
 import { del, get, put } from '@vercel/blob';
 import { Resend } from 'resend';
 import { authFailureResponse, verifyAccessToken } from '../../../shared/auth-jwt.js';

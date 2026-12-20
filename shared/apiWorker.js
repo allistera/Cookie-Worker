@@ -3,19 +3,11 @@
 // to whatever comes back, and turn anything that escapes into a logged,
 // reported, CORS-carrying 500. The Worker supplies only its routing and the
 // few places where it genuinely differs, through the options below.
-//
-// wrapApiWorker is the instrumentation chain on its own, for HTTP Workers whose
-// fetch handler does not follow the skeleton (cookie-web-send, cookie-mcp).
 
-import * as Sentry from '@sentry/cloudflare';
-import { withApplicationMetrics } from './applicationMetrics.js';
 import { preflightResponse, withCors } from './cors.js';
 import { withUserSql } from './db.js';
-import { withHealthCheck } from './health.js';
+import { wrapApiWorker } from './instrument.js';
 import { createInternalEntrypoint } from './internal-entrypoint.js';
-import { withRequestMetrics } from './performance.js';
-import { withResponseMetrics } from './responseMetrics.js';
-import { withSqlMetrics } from './sqlMetrics.js';
 
 /**
  * @typedef {{
@@ -43,32 +35,6 @@ import { withSqlMetrics } from './sqlMetrics.js';
  */
 
 /**
- * Wraps a Worker in the instrumentation every HTTP Worker carries, outermost
- * first: Sentry, application metrics, SQL metrics, response metrics, request
- * metrics, and the public /health route. `service` names the Worker in each.
- *
- * @template W
- * @param {string} service
- * @param {(env: any) => import('@sentry/cloudflare').CloudflareOptions} createSentryOptions
- * @param {W} worker
- * @returns {W}
- */
-export function wrapApiWorker(service, createSentryOptions, worker) {
-  return /** @type {W} */ (
-    Sentry.withSentry(
-      createSentryOptions,
-      withApplicationMetrics(
-        withSqlMetrics(
-          withResponseMetrics(withRequestMetrics(withHealthCheck(worker), service), service),
-          service,
-        ),
-        service,
-      ),
-    )
-  );
-}
-
-/**
  * Only idempotent requests may be retried on a dropped Hyperdrive connection:
  * a retry re-runs the route from the top.
  *
@@ -80,7 +46,7 @@ function isRead(request) {
 
 /**
  * @template {ApiEnv} E
- * @template {Record<string, Function>} H
+ * @template {Record<string, Function> & {fetch?: never}} H
  * @typedef {object} ApiWorkerOptions
  * @property {string} service Worker name for metrics and the health route.
  * @property {(env: E) => import('@sentry/cloudflare').CloudflareOptions} createSentryOptions
@@ -101,12 +67,13 @@ function isRead(request) {
  *   An expected failure answered without logging or reporting it; CORS is added.
  * @property {(url: URL) => string} [errorMessage] Body text of the 500.
  * @property {H} [handlers] Other triggers (scheduled, queue), kept as they are
- *   and wrapped with the same instrumentation.
+ *   and wrapped with the same instrumentation. Never `fetch`: the skeleton is
+ *   the fetch handler.
  */
 
 /**
  * @template {ApiEnv} E
- * @template {Record<string, Function>} [H={}]
+ * @template {Record<string, Function> & {fetch?: never}} [H={}]
  * @param {ApiWorkerOptions<E, H>} options
  */
 export function createApiWorker({
@@ -121,6 +88,9 @@ export function createApiWorker({
   errorMessage = () => 'Request failed',
   handlers = /** @type {H} */ ({}),
 }) {
+  if (Object.hasOwn(handlers, 'fetch')) {
+    throw new TypeError('createApiWorker handlers must not include fetch');
+  }
   const worker = {
     ...handlers,
     /**
@@ -145,12 +115,16 @@ export function createApiWorker({
           const early = await beforeAuth({ url, request, env, ctx, cors });
           if (early) return early;
         }
+        // route() runs here, before withUserSql makes its first attempt: a
+        // Worker may read the untouched request in it (cookie-web-messages
+        // clones a PATCH body there so a retry can replay it).
+        const handle = route({ url, request, env, ctx });
         const response = await withUserSql(
           request,
           env,
           ctx,
           { retryable: retryable(request) },
-          route({ url, request, env, ctx }),
+          handle,
         );
         return cors(response);
       } catch (error) {

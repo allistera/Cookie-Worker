@@ -1,4 +1,4 @@
-import { wrapApiWorker } from '../../../shared/apiWorker.js';
+import { wrapApiWorker } from '../../../shared/instrument.js';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { createApi } from './api.js';
 import { authenticate, METADATA_PATHS, protectedResourceMetadata } from './auth.js';

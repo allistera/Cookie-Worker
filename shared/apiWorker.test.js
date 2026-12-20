@@ -9,13 +9,17 @@ vi.mock('./db.js', () => ({
   withUserSql: (/** @type {any[]} */ ...args) => withUserSql(...args),
 }));
 
-const { createApiWorker, wrapApiWorker } = await import('./apiWorker.js');
+const { createApiWorker } = await import('./apiWorker.js');
+const { wrapApiWorker } = await import('./instrument.js');
 
 const PRODUCTION = 'https://mail.infinitywave.online';
 const env = /** @type {any} */ ({
   HYPERDRIVE: { connectionString: 'postgres://stub' },
   ALLOWED_ORIGIN: PRODUCTION,
   SENTRY_ENVIRONMENT: 'production',
+  // withRequestMetrics logs a random sample of requests; none here, so the
+  // console assertions see only the skeleton's own lines.
+  PERFORMANCE_SAMPLE_RATE: '0',
 });
 const ctx = /** @type {any} */ ({ waitUntil: vi.fn(), passThroughOnException: vi.fn() });
 const sql = /** @type {any} */ ({ tag: 'request-client' });
@@ -284,6 +288,12 @@ describe('wrapping', () => {
     );
     expect(scheduled).toHaveBeenCalledOnce();
     expect(scheduled.mock.calls[0][1]).toEqual(env);
+  });
+
+  test('refuses a fetch handler among the other triggers', () => {
+    expect(() =>
+      build({ handlers: /** @type {any} */ ({ fetch: async () => new Response('other') }) }),
+    ).toThrow(TypeError);
   });
 
   test('Sentry options come from the Worker', async () => {
