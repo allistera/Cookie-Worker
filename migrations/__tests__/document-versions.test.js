@@ -2,7 +2,10 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { insertUser } from '../../test/database/fixtures.js';
 import { createDatabaseBefore, hasTestDatabase } from '../../test/database/index.js';
-import { createDocument, updateDocument } from '../../workers/cookie-web-tasks/src/documents.js';
+import {
+  createDocument,
+  updateDocument,
+} from '../../workers/cookie-web-tasks/src/documents/documents.js';
 import { runAsInternalCaller } from '../../shared/internal-identity.js';
 import {
   captureDocumentVersion,
@@ -11,7 +14,7 @@ import {
   pruneDocumentVersions,
   renameDocumentVersion,
   restoreDocumentVersion,
-} from '../../workers/cookie-web-tasks/src/documentVersions.js';
+} from '../../workers/cookie-web-tasks/src/documents/documentVersions.js';
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';

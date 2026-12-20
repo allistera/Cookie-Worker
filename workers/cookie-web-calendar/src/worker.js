@@ -27,7 +27,7 @@ import {
   handleGoogleCallback,
   updateGoogleCalendarColor,
   updateGoogleSelection,
-} from './googleCalendar.js';
+} from './googleConnection.js';
 
 import { configureOpenAi } from '../../../shared/openai.js';
 import { calendarAvailability } from './calendarAvailability.js';

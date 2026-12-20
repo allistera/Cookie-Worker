@@ -9,9 +9,9 @@ import { handleList } from '../workers/cookie-web-emails/src/emails.js';
 import {
   getDocumentPage,
   getDocumentMetadata,
-} from '../workers/cookie-web-tasks/src/documentPages.js';
-import { reorderTaskItems } from '../workers/cookie-web-tasks/src/taskItems.js';
-import { getTaskPage, getTaskDetail } from '../workers/cookie-web-tasks/src/taskPages.js';
+} from '../workers/cookie-web-tasks/src/documents/documentPages.js';
+import { reorderTaskItems } from '../workers/cookie-web-tasks/src/tasks/taskItems.js';
+import { getTaskPage, getTaskDetail } from '../workers/cookie-web-tasks/src/tasks/taskPages.js';
 const sql = postgres({
   host: '/var/run/postgresql',
   database: 'cookie_performance',

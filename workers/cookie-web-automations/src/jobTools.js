@@ -18,7 +18,7 @@ export class RunError extends Error {}
  *     call: {method: string, path: string, body?: unknown},
  *   ): Promise<{status: number, body: unknown}>,
  * }} InternalService
- * @typedef {{TASKS: InternalService} & Partial<Record<import('../../cookie-mcp/src/api.js').BindingName, InternalService>>} CookieServices
+ * @typedef {{TASKS: InternalService} & Partial<Record<import('../../../shared/mcpCatalog/api.js').BindingName, InternalService>>} CookieServices
  * @typedef {{
  *   sql: import('postgres').Sql,
  *   services: CookieServices,

@@ -6,9 +6,9 @@
 // server's to say.
 
 import * as z from 'zod';
-import { createApi } from '../../cookie-mcp/src/api.js';
-import { toolError } from '../../cookie-mcp/src/results.js';
-import { COOKIE_TOOLS } from '../../cookie-mcp/src/tools/catalog.js';
+import { createApi } from '../../../shared/mcpCatalog/api.js';
+import { toolError } from '../../../shared/mcpCatalog/results.js';
+import { COOKIE_TOOLS } from '../../../shared/mcpCatalog/tools/catalog.js';
 import { JOB_TOOLS, RunError } from './jobTools.js';
 
 // What one tool result may add to the conversation. A long task list is cut
