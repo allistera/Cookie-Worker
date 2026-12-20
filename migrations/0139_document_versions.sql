@@ -16,6 +16,19 @@
 -- track_document_images with a new source kind, so an image only an old
 -- version still references is never handed to object cleanup.
 --
+-- Because versions now run that trigger too, it and the
+-- document_image_paths helper it calls are hardened here, with the same
+-- signatures and behaviour. 0103's bodies resolved names through
+-- search_path = public, and Postgres weighs functions and operators of
+-- different argument types equally whatever their schema's position in the
+-- path. So a public.unnest(text[]) or public.||(text[], text[]) planted by any
+-- role that can create in public was an exact match that beat pg_catalog's
+-- polymorphic unnest(anyarray) and anycompatiblearray || anycompatiblearray,
+-- and silently dropped image references. Every function and operator is now
+-- written pg_catalog-qualified, every table public-qualified, and the path is
+-- pinned to pg_catalog, public. (Both are plpgsql or carry SET already, so
+-- inlining is not lost.) CREATE OR REPLACE keeps 0103's owner and grants.
+--
 -- Deploy: additive. Workers built before it ignore the new columns and table;
 -- apply it before the cookie-web-tasks that writes them.
 BEGIN;
@@ -49,4 +62,73 @@ ALTER TABLE public.document_image_references
 CREATE TRIGGER document_versions_image_references
   AFTER INSERT OR DELETE ON public.document_versions
   FOR EACH ROW EXECUTE FUNCTION public.track_document_images('version');
+
+CREATE OR REPLACE FUNCTION public.document_image_paths(content jsonb, owner_id uuid)
+RETURNS SETOF text LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public AS $$
+  SELECT DISTINCT pg_catalog.substring(
+    value OPERATOR(pg_catalog.#>>) '{}'::pg_catalog.text[],
+    '^https://[A-Za-z0-9-]+[.]private[.]blob[.]vercel-storage[.]com/(documents/'::pg_catalog.text
+      OPERATOR(pg_catalog.||) owner_id::pg_catalog.text
+      OPERATOR(pg_catalog.||) '/[A-Za-z0-9._-]+)$'::pg_catalog.text)
+  FROM pg_catalog.jsonb_path_query(content,
+    'strict $.** ? (@.type() == "string")'::pg_catalog.jsonpath) AS strings(value)
+  WHERE (value OPERATOR(pg_catalog.#>>) '{}'::pg_catalog.text[]) OPERATOR(pg_catalog.~)
+    ('^https://[A-Za-z0-9-]+[.]private[.]blob[.]vercel-storage[.]com/documents/'::pg_catalog.text
+      OPERATOR(pg_catalog.||) owner_id::pg_catalog.text
+      OPERATOR(pg_catalog.||) '/[A-Za-z0-9._-]+$'::pg_catalog.text);
+$$;
+
+CREATE OR REPLACE FUNCTION public.track_document_images() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+DECLARE
+  owner_id uuid;
+  source uuid;
+  old_paths text[] := ARRAY[]::text[];
+  new_paths text[] := ARRAY[]::text[];
+  all_paths text[];
+  image_path text;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    owner_id := OLD.user_id;
+    source := OLD.id;
+  ELSE
+    owner_id := NEW.user_id;
+    source := NEW.id;
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(
+    'document-images:'::pg_catalog.text OPERATOR(pg_catalog.||) owner_id::pg_catalog.text,
+    0::pg_catalog.int8));
+  IF TG_OP <> 'INSERT' THEN
+    old_paths := ARRAY(SELECT public.document_image_paths(OLD.blocks, OLD.user_id));
+  END IF;
+  IF TG_OP <> 'DELETE' THEN
+    new_paths := ARRAY(SELECT public.document_image_paths(NEW.blocks, NEW.user_id));
+  END IF;
+  all_paths := pg_catalog.array_cat(old_paths, new_paths);
+  FOREACH image_path IN ARRAY all_paths LOOP
+    INSERT INTO public.document_images (pathname, user_id) VALUES (image_path, owner_id)
+      ON CONFLICT (pathname) DO NOTHING;
+  END LOOP;
+  IF EXISTS (
+    SELECT 1 FROM public.document_images
+    WHERE pathname OPERATOR(pg_catalog.=) ANY(new_paths) AND deleting_at IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'Document image has expired; upload it again' USING ERRCODE = '23514';
+  END IF;
+  DELETE FROM public.document_image_references
+    WHERE source_kind OPERATOR(pg_catalog.=) TG_ARGV[0]
+      AND source_id OPERATOR(pg_catalog.=) source;
+  INSERT INTO public.document_image_references (source_kind, source_id, pathname)
+    SELECT TG_ARGV[0], source, paths.pathname
+    FROM pg_catalog.unnest(new_paths) AS paths(pathname)
+    ON CONFLICT DO NOTHING;
+  UPDATE public.document_images i SET unreferenced_at =
+    CASE WHEN EXISTS (
+      SELECT 1 FROM public.document_image_references r
+      WHERE r.pathname OPERATOR(pg_catalog.=) i.pathname
+    ) THEN NULL ELSE COALESCE(i.unreferenced_at, pg_catalog.now()) END
+    WHERE i.pathname OPERATOR(pg_catalog.=) ANY(all_paths);
+  RETURN NULL;
+END;
+$$;
 COMMIT;

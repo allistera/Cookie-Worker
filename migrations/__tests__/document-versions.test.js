@@ -460,4 +460,37 @@ describe.skipIf(!databaseUrl)('0139 document versions on PostgreSQL', () => {
     await updateDocument(sql, USER, { id: doc, title: 'Plan v3' }, deps);
     expect((await versionsOf(doc))[0]).toMatchObject({ title: 'Plan v1', source: 'restore' });
   });
+
+  it('tracks images for documents and versions even with unnest and || planted in public', async () => {
+    // A role that can create in public could shadow pg_catalog's polymorphic
+    // unnest(anyarray) and anyarray || anyarray with exact-type matches.
+    await sql.unsafe(`
+      CREATE FUNCTION public.unnest(text[]) RETURNS SETOF text LANGUAGE sql
+        AS $f$ SELECT NULL::text WHERE false $f$;
+      CREATE FUNCTION public.decoy_cat(text[], text[]) RETURNS text[] LANGUAGE sql
+        AS $f$ SELECT ARRAY[]::text[] $f$;
+      CREATE OPERATOR public.|| (LEFTARG = text[], RIGHTARG = text[], FUNCTION = public.decoy_cat);
+    `);
+    try {
+      const doc = await insertDocument({ blocks: sql.json(imageBlocks) });
+      await sql`INSERT INTO document_versions (user_id, document_id, title, emoji, blocks, source, edited_at)
+        SELECT user_id, id, title, emoji, blocks, content_source, now() FROM documents WHERE id = ${doc}`;
+      expect(
+        await sql`SELECT source_kind FROM document_image_references WHERE pathname = ${PATH}
+          ORDER BY source_kind`,
+      ).toEqual([{ source_kind: 'document' }, { source_kind: 'version' }]);
+      await sql`UPDATE documents SET blocks = '[]'::jsonb WHERE id = ${doc}`;
+      await sql`DELETE FROM document_versions WHERE document_id = ${doc}`;
+      expect(await sql`SELECT pathname FROM document_image_references`).toEqual([]);
+      const [image] =
+        await sql`SELECT unreferenced_at FROM document_images WHERE pathname = ${PATH}`;
+      expect(image.unreferenced_at).not.toBeNull();
+    } finally {
+      await sql.unsafe(`
+        DROP OPERATOR public.|| (text[], text[]);
+        DROP FUNCTION public.decoy_cat(text[], text[]);
+        DROP FUNCTION public.unnest(text[]);
+      `);
+    }
+  });
 });
