@@ -1,11 +1,4 @@
-import { withApplicationMetrics } from '../../../shared/applicationMetrics.js';
-import { withSqlMetrics } from '../../../shared/sqlMetrics.js';
-import { withResponseMetrics } from '../../../shared/responseMetrics.js';
-import { withHealthCheck } from '../../../shared/health.js';
-import { withRequestMetrics } from '../../../shared/performance.js';
-import * as Sentry from '@sentry/cloudflare';
-import { withUserSql } from '../../../shared/db.js';
-import { preflightResponse, withCors } from '../../../shared/cors.js';
+import { createApiWorker } from '../../../shared/apiWorker.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import {
@@ -97,57 +90,19 @@ async function route(url, request, sql, userId) {
   return isCreate ? createDraft(sql, userId, body) : updateDraft(sql, userId, id, body);
 }
 
-const worker = {
-  /**
-   * @param {Request} request
-   * @param {import('./sentry.js').DraftsEnv} env
-   * @param {ExecutionContext} ctx
-   */
-  async fetch(request, env, ctx) {
-    const origin = request.headers.get('Origin');
-
-    if (request.method === 'OPTIONS') {
-      return preflightResponse(origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
-    }
-
-    const url = new URL(request.url);
-    try {
-      // Reads are idempotent, so a dropped Hyperdrive connection gets one more
-      // go on a fresh client. Writes are not retried since PATCH autosave
-      // would double-count its rate-limit counter.
-      const response = await withUserSql(
-        request,
-        env,
-        ctx,
-        { retryable: request.method === 'GET' },
-        (sql, userId) => route(url, request, sql, userId),
-      );
-      return withCors(response, origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
-    } catch (error) {
-      console.log(
-        JSON.stringify({ event: 'request_failed', path: url.pathname, method: request.method }),
-      );
-      captureHandledException('fetch', error, env, { path: url.pathname, method: request.method });
-      return withCors(
-        Response.json({ error: 'Request failed' }, { status: 500 }),
-        origin,
-        env.ALLOWED_ORIGIN,
-        env.SENTRY_ENVIRONMENT,
-      );
-    }
-  },
-};
-
-export default Sentry.withSentry(
+const { worker, Internal } = createApiWorker({
+  service: 'cookie-web-drafts',
   createSentryOptions,
-  withApplicationMetrics(
-    withSqlMetrics(
-      withResponseMetrics(
-        withRequestMetrics(withHealthCheck(worker), 'cookie-web-drafts'),
-        'cookie-web-drafts',
-      ),
-      'cookie-web-drafts',
-    ),
-    'cookie-web-drafts',
-  ),
-);
+  captureHandledException,
+  // Reads are idempotent, so a dropped Hyperdrive connection gets one more go
+  // on a fresh client. Writes are not retried since PATCH autosave would
+  // double-count its rate-limit counter.
+  retryable: (request) => request.method === 'GET',
+  route:
+    ({ url, request }) =>
+    (sql, userId) =>
+      route(url, request, sql, userId),
+});
+
+export { Internal };
+export default worker;

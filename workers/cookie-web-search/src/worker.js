@@ -1,11 +1,4 @@
-import { withApplicationMetrics } from '../../../shared/applicationMetrics.js';
-import { withSqlMetrics } from '../../../shared/sqlMetrics.js';
-import { withResponseMetrics } from '../../../shared/responseMetrics.js';
-import { withHealthCheck } from '../../../shared/health.js';
-import { withRequestMetrics } from '../../../shared/performance.js';
-import * as Sentry from '@sentry/cloudflare';
-import { preflightResponse, withCors } from '../../../shared/cors.js';
-import { withUserSql } from '../../../shared/db.js';
+import { createApiWorker } from '../../../shared/apiWorker.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import { handleSearch } from './search.js';
 import { handleAsk } from './ask.js';
@@ -105,58 +98,23 @@ async function route(url, request, sql, userId, env) {
   return Response.json({ error: 'Not Found' }, { status: 404 });
 }
 
-const worker = {
-  /**
-   * @param {Request} request
-   * @param {import('./sentry.js').SearchEnv} env
-   * @param {ExecutionContext} ctx
-   */
-  async fetch(request, env, ctx) {
-    configureOpenAi(env);
-    const origin = request.headers.get('Origin');
-
-    if (request.method === 'OPTIONS') {
-      return preflightResponse(origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
-    }
-
-    const url = new URL(request.url);
-    try {
-      // Reads are idempotent, so a dropped Hyperdrive connection gets one more
-      // go on a fresh client. Writes (and /ask, which spends AI quota) are not
-      // retried.
-      const response = await withUserSql(
-        request,
-        env,
-        ctx,
-        { retryable: request.method === 'GET' || request.method === 'HEAD' },
-        (sql, userId) => route(url, request, sql, userId, env),
-      );
-      return withCors(response, origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
-    } catch (error) {
-      console.log(
-        JSON.stringify({ event: 'request_failed', path: url.pathname, method: request.method }),
-      );
-      captureHandledException('fetch', error, env, { path: url.pathname, method: request.method });
-      return withCors(
-        Response.json({ error: 'Request failed' }, { status: 500 }),
-        origin,
-        env.ALLOWED_ORIGIN,
-        env.SENTRY_ENVIRONMENT,
-      );
-    }
-  },
-};
-
-export default Sentry.withSentry(
-  createSentryOptions,
-  withApplicationMetrics(
-    withSqlMetrics(
-      withResponseMetrics(
-        withRequestMetrics(withHealthCheck(worker), 'cookie-web-search'),
-        'cookie-web-search',
-      ),
-      'cookie-web-search',
-    ),
-    'cookie-web-search',
-  ),
+// Typed explicitly: the reporter accepts a partial environment (see sentry.js),
+// which on its own would not tell the skeleton which environment routes get.
+const { worker, Internal } = createApiWorker(
+  /** @type {import('../../../shared/apiWorker.js').ApiWorkerOptions<import('./sentry.js').SearchEnv, {}>} */ ({
+    service: 'cookie-web-search',
+    createSentryOptions,
+    captureHandledException,
+    onRequest: (_request, env) => configureOpenAi(env),
+    // Reads (the default) are idempotent, so a dropped Hyperdrive connection
+    // gets one more go on a fresh client. Writes (and /ask, which spends AI
+    // quota) are not retried.
+    route:
+      ({ url, request, env }) =>
+      (sql, userId) =>
+        route(url, request, sql, userId, env),
+  }),
 );
+
+export { Internal };
+export default worker;

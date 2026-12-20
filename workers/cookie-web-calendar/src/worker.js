@@ -1,11 +1,5 @@
-import { withApplicationMetrics } from '../../../shared/applicationMetrics.js';
-import { withSqlMetrics } from '../../../shared/sqlMetrics.js';
-import { withResponseMetrics } from '../../../shared/responseMetrics.js';
-import { withHealthCheck } from '../../../shared/health.js';
-import { withRequestMetrics } from '../../../shared/performance.js';
-import * as Sentry from '@sentry/cloudflare';
-import { createSql, endSql, withUserSql } from '../../../shared/db.js';
-import { preflightResponse, withCors } from '../../../shared/cors.js';
+import { createApiWorker } from '../../../shared/apiWorker.js';
+import { createSql, endSql } from '../../../shared/db.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import {
   createEvent,
@@ -176,106 +170,66 @@ function deferWithSql(task, env, ctx) {
   );
 }
 
-const worker = {
-  /**
-   * @param {Request} request
-   * @param {import('./sentry.js').CalendarEnv} env
-   * @param {ExecutionContext} ctx
-   */
-  async fetch(request, env, ctx) {
-    configureOpenAi(env);
-    const origin = request.headers.get('Origin');
-
-    if (request.method === 'OPTIONS') {
-      return preflightResponse(origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
-    }
-
-    const url = new URL(request.url);
-    try {
-      if (url.pathname === FEED_PATH) {
-        let sql = createSql(env.HYPERDRIVE.connectionString);
-        try {
-          return await retryWithBackoff(
-            async (attempt) => {
-              if (attempt > 1) {
-                ctx.waitUntil(endSql(sql));
-                sql = createSql(env.HYPERDRIVE.connectionString);
-              }
-              return readCalendarFeed(sql, request);
-            },
-            {
-              attempts: request.method === 'GET' || request.method === 'HEAD' ? 2 : 1,
-              baseDelayMs: 100,
-              isRetryable: isTransientDbError,
-            },
-          );
-        } catch {
-          // This request contains a bearer credential. Report only a fixed
-          // failure label, never the exception or request URL.
-          captureHandledException('calendar-feed', new Error('Calendar feed unavailable'), env);
-          return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } });
-        } finally {
-          ctx.waitUntil(endSql(sql));
-        }
-      }
-      // Google redirects the browser here after sign-in. A top-level
-      // navigation carries no Auth0 bearer token, so this callback only
-      // stages the code. Authenticated action=complete also requires the
-      // original browser's verifier and the fresh callback handle.
-      if (request.method === 'GET' && url.pathname === CALLBACK_PATH) {
-        const sql = createSql(env.HYPERDRIVE.connectionString);
-        try {
-          return await handleGoogleCallback(sql, url, env);
-        } finally {
-          ctx.waitUntil(endSql(sql));
-        }
-      }
-
-      // Reads are idempotent, so a dropped Hyperdrive connection gets one more
-      // go on a fresh client. Writes (and the AI/sync POSTs) are not retried.
-      const response = await withUserSql(
-        request,
-        env,
-        ctx,
-        { retryable: request.method === 'GET' || request.method === 'HEAD' },
-        (sql, userId) => route(url, request, sql, userId, env, ctx),
-      );
-      return withCors(response, origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
-    } catch (error) {
-      console.log(
-        JSON.stringify({ event: 'request_failed', path: url.pathname, method: request.method }),
-      );
-      captureHandledException('fetch', error, env, { path: url.pathname, method: request.method });
-      return withCors(
-        Response.json(
-          {
-            error:
-              url.pathname === '/calendars'
-                ? 'Calendars request failed'
-                : url.pathname.startsWith('/google-calendar')
-                  ? 'Google Calendar request failed'
-                  : 'Calendar events request failed',
-          },
-          { status: 500 },
-        ),
-        origin,
-        env.ALLOWED_ORIGIN,
-        env.SENTRY_ENVIRONMENT,
-      );
-    }
-  },
-};
-
-export default Sentry.withSentry(
+const { worker, Internal } = createApiWorker({
+  service: 'cookie-web-calendar',
   createSentryOptions,
-  withApplicationMetrics(
-    withSqlMetrics(
-      withResponseMetrics(
-        withRequestMetrics(withHealthCheck(worker), 'cookie-web-calendar'),
-        'cookie-web-calendar',
-      ),
-      'cookie-web-calendar',
-    ),
-    'cookie-web-calendar',
-  ),
-);
+  captureHandledException,
+  onRequest: (_request, env) => configureOpenAi(env),
+  beforeAuth: async ({ url, request, env, ctx }) => {
+    if (url.pathname === FEED_PATH) {
+      let sql = createSql(env.HYPERDRIVE.connectionString);
+      try {
+        return await retryWithBackoff(
+          async (attempt) => {
+            if (attempt > 1) {
+              ctx.waitUntil(endSql(sql));
+              sql = createSql(env.HYPERDRIVE.connectionString);
+            }
+            return readCalendarFeed(sql, request);
+          },
+          {
+            attempts: request.method === 'GET' || request.method === 'HEAD' ? 2 : 1,
+            baseDelayMs: 100,
+            isRetryable: isTransientDbError,
+          },
+        );
+      } catch {
+        // This request contains a bearer credential. Report only a fixed
+        // failure label, never the exception or request URL.
+        captureHandledException('calendar-feed', new Error('Calendar feed unavailable'), env);
+        return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } });
+      } finally {
+        ctx.waitUntil(endSql(sql));
+      }
+    }
+    // Google redirects the browser here after sign-in. A top-level
+    // navigation carries no Auth0 bearer token, so this callback only
+    // stages the code. Authenticated action=complete also requires the
+    // original browser's verifier and the fresh callback handle.
+    if (request.method === 'GET' && url.pathname === CALLBACK_PATH) {
+      const sql = createSql(env.HYPERDRIVE.connectionString);
+      try {
+        return await handleGoogleCallback(sql, url, env);
+      } finally {
+        ctx.waitUntil(endSql(sql));
+      }
+    }
+    return null;
+  },
+  // Reads (the default) are idempotent, so a dropped Hyperdrive connection
+  // gets one more go on a fresh client. Writes (and the AI/sync POSTs) are not
+  // retried.
+  route:
+    ({ url, request, env, ctx }) =>
+    (sql, userId) =>
+      route(url, request, sql, userId, env, ctx),
+  errorMessage: (url) =>
+    url.pathname === '/calendars'
+      ? 'Calendars request failed'
+      : url.pathname.startsWith('/google-calendar')
+        ? 'Google Calendar request failed'
+        : 'Calendar events request failed',
+});
+
+export { Internal };
+export default worker;

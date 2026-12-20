@@ -77,6 +77,54 @@ export function createSentryOptions({ service, env, trigger, beforeSend }) {
   };
 }
 
+/**
+ * One Worker's reporting functions, bound to its service name and the secrets
+ * it holds, so each Worker's src/sentry.js is only its name, its environment
+ * type and its secrets list.
+ *
+ * @template E
+ * @param {object} config
+ * @param {string} config.service Worker name, sent as the `service` tag.
+ * @param {(env: E) => (string | undefined)[]} config.secrets Every value to
+ *   scrub from handled reports and redacted text.
+ * @param {string} [config.trigger] See {@link createSentryOptions}.
+ * @param {Partial<import('@sentry/cloudflare').CloudflareOptions>} [config.overrides]
+ *   Options laid over the shared ones (cookie-web-ai's span tracing).
+ */
+export function createWorkerSentry({ service, secrets, trigger, overrides }) {
+  // The methods share their names with this module's functions; each body
+  // calls the module-level function, not itself.
+  return {
+    /**
+     * @param {E & SentryEnv} env
+     * @returns {import('@sentry/cloudflare').CloudflareOptions}
+     */
+    createSentryOptions(env) {
+      const options = createSentryOptions({ service, env, trigger });
+      return overrides ? { ...options, ...overrides } : options;
+    },
+    /**
+     * Report a failure the Worker catches on purpose. Uncaught failures are
+     * captured by the `withSentry` wrapper instead.
+     *
+     * @param {string} operation
+     * @param {unknown} err
+     * @param {E} env
+     * @param {Record<string, unknown>} [extra]
+     */
+    captureHandledException(operation, err, env, extra = {}) {
+      captureHandledException(service, operation, err, secrets(env), extra);
+    },
+    /**
+     * @param {unknown} err
+     * @param {E} env
+     */
+    redact(err, env) {
+      return redact(err, ...secrets(env));
+    },
+  };
+}
+
 // Sentry tag carrying the SQLSTATE or driver code of a database failure, so
 // issues can be filtered and alerted on by class (08 connection, 53
 // resources, 57014 statement timeout, 40P01 deadlock) without opening them.

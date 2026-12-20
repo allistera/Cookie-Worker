@@ -1,9 +1,4 @@
-import { withApplicationMetrics } from '../../../shared/applicationMetrics.js';
-import { withSqlMetrics } from '../../../shared/sqlMetrics.js';
-import { withResponseMetrics } from '../../../shared/responseMetrics.js';
-import { withHealthCheck } from '../../../shared/health.js';
-import { withRequestMetrics } from '../../../shared/performance.js';
-import * as Sentry from '@sentry/cloudflare';
+import { wrapApiWorker } from '../../../shared/instrument.js';
 import { del, get, put } from '@vercel/blob';
 import { Resend } from 'resend';
 import { authFailureResponse, verifyAccessToken } from '../../../shared/auth-jwt.js';
@@ -659,16 +654,7 @@ const worker = {
   },
 };
 
-export default Sentry.withSentry(
-  createSentryOptions,
-  withApplicationMetrics(
-    withSqlMetrics(
-      withResponseMetrics(
-        withRequestMetrics(withHealthCheck(worker), 'cookie-web-send'),
-        'cookie-web-send',
-      ),
-      'cookie-web-send',
-    ),
-    'cookie-web-send',
-  ),
-);
+// Not createApiWorker: most routes here run on one request client rather than
+// withUserSql, the flush job has its own bearer secret, and send failures carry
+// their own error body. Only the instrumentation is shared.
+export default wrapApiWorker('cookie-web-send', createSentryOptions, worker);

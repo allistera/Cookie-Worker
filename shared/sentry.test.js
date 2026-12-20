@@ -23,6 +23,7 @@ const {
   captureHandledException,
   captureHandledMessage,
   createSentryOptions,
+  createWorkerSentry,
   databaseErrorCode,
   redact,
   tagTrigger,
@@ -307,5 +308,55 @@ describe('tagTrigger', () => {
     tagTrigger('scheduled');
 
     expect(sentry.setTag).toHaveBeenCalledExactlyOnceWith('trigger', 'scheduled');
+  });
+});
+
+describe('createWorkerSentry', () => {
+  const SECRET = 'postgres://user:pass@example/db';
+  const env = { SENTRY_DSN: DSN, HYPERDRIVE: { connectionString: SECRET }, API_KEY: undefined };
+  const reporting = createWorkerSentry({
+    service: 'a-worker',
+    /** @param {typeof env} workerEnv */
+    secrets: (workerEnv) => [workerEnv.HYPERDRIVE.connectionString, workerEnv.API_KEY],
+  });
+
+  test('builds the shared options under the Worker name', () => {
+    const options = reporting.createSentryOptions(env);
+    expect(options).toMatchObject({ dsn: DSN, enabled: true, tracesSampleRate: 0 });
+    expect(options.beforeSend?.(errorEvent(), {})).toMatchObject({ tags: { service: 'a-worker' } });
+  });
+
+  test('passes the trigger through and lays overrides over the shared options', () => {
+    const beforeSendSpan = vi.fn();
+    const options = createWorkerSentry({
+      service: 'a-worker',
+      secrets: () => [],
+      trigger: 'email',
+      overrides: { tracesSampleRate: 1, beforeSendSpan },
+    }).createSentryOptions(env);
+    expect(options.tracesSampleRate).toBe(1);
+    expect(options.beforeSendSpan).toBe(beforeSendSpan);
+    expect(options.dataCollection).toMatchObject({ userInfo: false });
+    expect(options.beforeSend?.(errorEvent(), {})).toMatchObject({
+      transaction: 'a-worker.email',
+      tags: { service: 'a-worker', trigger: 'email' },
+    });
+  });
+
+  test('reports under the Worker name with its secrets scrubbed', () => {
+    reporting.captureHandledException('fetch', new Error(`connect ${SECRET} failed`), env, {
+      path: '/x',
+    });
+
+    expect(sentry.captureException).toHaveBeenCalledOnce();
+    expect(sentry.captureException.mock.calls[0][0].message).toBe('connect [redacted] failed');
+    expect(sentry.captureException.mock.calls[0][1]).toEqual({
+      tags: { service: 'a-worker', operation: 'fetch' },
+      extra: { path: '/x' },
+    });
+  });
+
+  test('redacts the same secrets', () => {
+    expect(reporting.redact(new Error(`bad ${SECRET}`), env)).toBe('bad [redacted]');
   });
 });

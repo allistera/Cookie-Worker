@@ -1,12 +1,6 @@
-import { withApplicationMetrics } from '../../../shared/applicationMetrics.js';
-import { withSqlMetrics } from '../../../shared/sqlMetrics.js';
-import { withResponseMetrics } from '../../../shared/responseMetrics.js';
-import { withHealthCheck } from '../../../shared/health.js';
-import { withRequestMetrics } from '../../../shared/performance.js';
-import * as Sentry from '@sentry/cloudflare';
+import { createApiWorker } from '../../../shared/apiWorker.js';
 import { issueSignedToken, presignUrl, put } from '@vercel/blob';
-import { createSql, withUserSql } from '../../../shared/db.js';
-import { preflightResponse, withCors } from '../../../shared/cors.js';
+import { createSql } from '../../../shared/db.js';
 import { hybridSearch } from '../../../shared/meili.js';
 import { validId } from '../../../shared/pagination.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
@@ -552,99 +546,65 @@ export function createSearchSyncQueue() {
   };
 }
 
-const worker = {
-  /**
-   * The hourly cron: bounded cleanup of private objects whose rows are gone
-   * (objectCleanup.js). The Todoist sync used to run here too; it is now a
-   * system automation run by cookie-web-automations.
-   *
-   * @param {ScheduledController} _controller
-   * @param {import('./sentry.js').TasksEnv} env
-   * @param {ExecutionContext} _ctx
-   */
-  async scheduled(_controller, env, _ctx) {
-    tagTrigger('scheduled');
-    try {
-      await runObjectCleanup(env, (error) => captureHandledException('object_cleanup', error, env));
-    } catch (error) {
-      captureHandledException('scheduled', error, env);
-    }
-  },
-
-  /**
-   * @param {Request} request
-   * @param {import('./sentry.js').TasksEnv} env
-   * @param {ExecutionContext} ctx
-   */
-  async fetch(request, env, ctx) {
+const { worker, Internal } = createApiWorker({
+  service: 'cookie-web-tasks',
+  createSentryOptions,
+  captureHandledException,
+  onRequest: (_request, env) => {
     configureOpenAi(env);
     tagTrigger('http');
-    const origin = request.headers.get('Origin');
-
-    if (request.method === 'OPTIONS') {
-      return preflightResponse(origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
-    }
-
-    const url = new URL(request.url);
-    try {
-      // Reads are idempotent, so a dropped Hyperdrive connection gets one more
-      // go on a fresh client (caller lookup included). Writes are not retried.
-      const response = await withUserSql(
-        request,
-        env,
-        ctx,
-        { retryable: request.method === 'GET' || request.method === 'HEAD' },
-        async (sql, userId) => {
-          // Per attempt: a retried read starts with an empty queue rather than
-          // replaying jobs a dropped attempt had queued.
-          const indexing = createSearchSyncQueue();
-          const requestEnv = {
-            ...env,
-            searchSyncedRoots: indexing.syncedRoots,
-            deferSearchSync: indexing.defer,
-          };
-          const routed = await route(url, request, sql, userId, requestEnv);
-          if (indexing.size()) {
-            ctx.waitUntil(
-              (async () => {
-                const backgroundSql = createSql(env.HYPERDRIVE.connectionString);
-                try {
-                  await indexing.run(backgroundSql);
-                } finally {
-                  await backgroundSql.end({ timeout: 2 }).catch(() => undefined);
-                }
-              })().catch((error) => captureHandledException('search_sync', error, env)),
-            );
-          }
-          return routed;
-        },
-      );
-      return withCors(response, origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
-    } catch (error) {
-      console.log(
-        JSON.stringify({ event: 'request_failed', path: url.pathname, method: request.method }),
-      );
-      captureHandledException('fetch', error, env, { path: url.pathname, method: request.method });
-      return withCors(
-        Response.json({ error: 'Request failed' }, { status: 500 }),
-        origin,
-        env.ALLOWED_ORIGIN,
-        env.SENTRY_ENVIRONMENT,
-      );
-    }
   },
-};
+  // Reads (the default) are idempotent, so a dropped Hyperdrive connection
+  // gets one more go on a fresh client (caller lookup included). Writes are
+  // not retried.
+  route:
+    ({ url, request, env, ctx }) =>
+    async (sql, userId) => {
+      // Per attempt: a retried read starts with an empty queue rather than
+      // replaying jobs a dropped attempt had queued.
+      const indexing = createSearchSyncQueue();
+      const requestEnv = {
+        ...env,
+        searchSyncedRoots: indexing.syncedRoots,
+        deferSearchSync: indexing.defer,
+      };
+      const routed = await route(url, request, sql, userId, requestEnv);
+      if (indexing.size()) {
+        ctx.waitUntil(
+          (async () => {
+            const backgroundSql = createSql(env.HYPERDRIVE.connectionString);
+            try {
+              await indexing.run(backgroundSql);
+            } finally {
+              await backgroundSql.end({ timeout: 2 }).catch(() => undefined);
+            }
+          })().catch((error) => captureHandledException('search_sync', error, env)),
+        );
+      }
+      return routed;
+    },
+  handlers: {
+    /**
+     * The hourly cron: bounded cleanup of private objects whose rows are gone
+     * (objectCleanup.js). The Todoist sync used to run here too; it is now a
+     * system automation run by cookie-web-automations.
+     *
+     * @param {ScheduledController} _controller
+     * @param {import('./sentry.js').TasksEnv} env
+     * @param {ExecutionContext} _ctx
+     */
+    async scheduled(_controller, env, _ctx) {
+      tagTrigger('scheduled');
+      try {
+        await runObjectCleanup(env, (error) =>
+          captureHandledException('object_cleanup', error, env),
+        );
+      } catch (error) {
+        captureHandledException('scheduled', error, env);
+      }
+    },
+  },
+});
 
-export default Sentry.withSentry(
-  createSentryOptions,
-  withApplicationMetrics(
-    withSqlMetrics(
-      withResponseMetrics(
-        withRequestMetrics(withHealthCheck(worker), 'cookie-web-tasks'),
-        'cookie-web-tasks',
-      ),
-      'cookie-web-tasks',
-    ),
-    'cookie-web-tasks',
-  ),
-);
+export { Internal };
+export default worker;

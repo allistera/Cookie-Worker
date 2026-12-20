@@ -1,12 +1,6 @@
-import { withApplicationMetrics } from '../../../shared/applicationMetrics.js';
-import { withSqlMetrics } from '../../../shared/sqlMetrics.js';
-import { withResponseMetrics } from '../../../shared/responseMetrics.js';
-import { withHealthCheck } from '../../../shared/health.js';
-import { withRequestMetrics } from '../../../shared/performance.js';
-import * as Sentry from '@sentry/cloudflare';
+import { createApiWorker } from '../../../shared/apiWorker.js';
 import { get, getDownloadUrl, issueSignedToken, presignUrl } from '@vercel/blob';
-import { createSql, withUserSql } from '../../../shared/db.js';
-import { preflightResponse, withCors } from '../../../shared/cors.js';
+import { createSql } from '../../../shared/db.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import { invitationSender } from '../../../shared/calendarInvitation.js';
 import { getContacts } from './contacts.js';
@@ -273,57 +267,22 @@ async function route(url, request, sql, userId, env, ctx) {
   return patchMessage(sql, userId, body, { onMessageChanged, onMessagesChanged });
 }
 
-const worker = {
-  /**
-   * @param {Request} request
-   * @param {import('./sentry.js').MessagesEnv} env
-   * @param {ExecutionContext} ctx
-   */
-  async fetch(request, env, ctx) {
-    configureOpenAi(env);
-    const origin = request.headers.get('Origin');
-
-    if (request.method === 'OPTIONS') {
-      return preflightResponse(origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
-    }
-
-    const url = new URL(request.url);
-    try {
-      // Reads and PATCH /messages are idempotent, so a dropped Hyperdrive
-      // connection gets one more go on a fresh client (the PATCH body is
-      // replayed from a clone taken up front). POST is not retried since it
-      // sends mail and may have landed.
-      const retryable = request.method === 'GET' || request.method === 'PATCH';
-      const replay = request.method === 'PATCH' ? /** @type {Request} */ (request.clone()) : null;
-      const response = await withUserSql(request, env, ctx, { retryable }, (sql, userId, attempt) =>
-        route(url, attempt > 1 && replay ? replay : request, sql, userId, env, ctx),
-      );
-      return withCors(response, origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
-    } catch (error) {
-      console.log(
-        JSON.stringify({ event: 'request_failed', path: url.pathname, method: request.method }),
-      );
-      captureHandledException('fetch', error, env, { path: url.pathname, method: request.method });
-      return withCors(
-        Response.json({ error: 'Request failed' }, { status: 500 }),
-        origin,
-        env.ALLOWED_ORIGIN,
-        env.SENTRY_ENVIRONMENT,
-      );
-    }
-  },
-};
-
-export default Sentry.withSentry(
+const { worker, Internal } = createApiWorker({
+  service: 'cookie-web-messages',
   createSentryOptions,
-  withApplicationMetrics(
-    withSqlMetrics(
-      withResponseMetrics(
-        withRequestMetrics(withHealthCheck(worker), 'cookie-web-messages'),
-        'cookie-web-messages',
-      ),
-      'cookie-web-messages',
-    ),
-    'cookie-web-messages',
-  ),
-);
+  captureHandledException,
+  onRequest: (_request, env) => configureOpenAi(env),
+  // Reads and PATCH /messages are idempotent, so a dropped Hyperdrive
+  // connection gets one more go on a fresh client (the PATCH body is replayed
+  // from a clone taken up front). POST is not retried since it sends mail and
+  // may have landed.
+  retryable: (request) => request.method === 'GET' || request.method === 'PATCH',
+  route: ({ url, request, env, ctx }) => {
+    const replay = request.method === 'PATCH' ? /** @type {Request} */ (request.clone()) : null;
+    return (sql, userId, attempt) =>
+      route(url, attempt > 1 && replay ? replay : request, sql, userId, env, ctx);
+  },
+});
+
+export { Internal };
+export default worker;

@@ -1,10 +1,5 @@
-import { withApplicationMetrics } from '../../../shared/applicationMetrics.js';
-import { withSqlMetrics } from '../../../shared/sqlMetrics.js';
-import { withResponseMetrics } from '../../../shared/responseMetrics.js';
-import { withHealthCheck } from '../../../shared/health.js';
+import { wrapApiWorker } from '../../../shared/instrument.js';
 import { createMcpHandler } from '@modelcontextprotocol/server';
-import { withRequestMetrics } from '../../../shared/performance.js';
-import * as Sentry from '@sentry/cloudflare';
 import { createApi } from './api.js';
 import { authenticate, METADATA_PATHS, protectedResourceMetadata } from './auth.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
@@ -88,13 +83,7 @@ const worker = {
   },
 };
 
-export default Sentry.withSentry(
-  createSentryOptions,
-  withApplicationMetrics(
-    withSqlMetrics(
-      withResponseMetrics(withRequestMetrics(withHealthCheck(worker), 'cookie-mcp'), 'cookie-mcp'),
-      'cookie-mcp',
-    ),
-    'cookie-mcp',
-  ),
-);
+// Not createApiWorker: an MCP client is not the browser SPA, so there is no
+// CORS, and authentication is the MCP OAuth flow. Only the instrumentation is
+// shared.
+export default wrapApiWorker('cookie-mcp', createSentryOptions, worker);
