@@ -9,9 +9,8 @@ import { handleCommitments } from './commitments.js';
 import { handlePrivateNotes } from './privateNotes.js';
 import { getSubscriptions } from './subscriptions.js';
 import { getAttachmentLibrary } from './attachmentLibrary.js';
+import { getAttachment, getAttachmentContent } from './attachments.js';
 import {
-  getAttachment,
-  getAttachmentContent,
   getCalendarInvite,
   getMessage,
   getMessageExpiry,
