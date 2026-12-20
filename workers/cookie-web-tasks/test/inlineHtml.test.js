@@ -61,6 +61,8 @@ describe('sanitizeInlineHtml', () => {
     for (const href of [
       `//evil.com/documents/${uuid}`,
       `/\\evil.com/documents/${uuid}`,
+      `/DOCUMENTS/${uuid}`,
+      `/Inbox?OPEN=${uuid}`,
       '/documents/x/../../',
       `/documents/${uuid}/extra`,
       '/tasks?task=a&amp;next=https://evil.example',

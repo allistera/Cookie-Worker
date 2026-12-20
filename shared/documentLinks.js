@@ -7,12 +7,12 @@
 
 export const MAX_DOCUMENT_LINKS = 500;
 
-const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 // What encodeURIComponent can produce, so `&`, `#`, `+`, `/` and `=` never
 // appear unescaped in an id.
 const ENCODED_ID = "[A-Za-z0-9\\-_.!~*'()%]+";
-const DOCUMENT = new RegExp(`^/documents/(${UUID})$`, 'i');
-const EMAIL = new RegExp(`^/inbox\\?open=(${UUID})$`, 'i');
+const DOCUMENT = new RegExp(`^/documents/(${UUID})$`);
+const EMAIL = new RegExp(`^/inbox\\?open=(${UUID})$`);
 const TASK = new RegExp(`^/tasks\\?task=(${ENCODED_ID})$`);
 const EVENT = new RegExp(`^/calendar\\?date=(\\d{4}-\\d{2}-\\d{2})&event=(${ENCODED_ID})$`);
 // Whitespace, control characters and the characters that could break out of
