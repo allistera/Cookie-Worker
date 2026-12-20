@@ -21,27 +21,91 @@ function insertedRows(sql) {
   }));
 }
 
+const row = (
+  /** @type {string} */ type,
+  /** @type {string} */ id,
+  /** @type {string | null} */ date = null,
+) => ({
+  target_type: type,
+  target_id: id,
+  target_date: date,
+});
+
 describe('replaceDocumentLinks', () => {
-  it("deletes the document's rows, then inserts the links it now holds", async () => {
+  it('reads the stored rows, deletes them, then inserts the links it now holds', async () => {
     const sql = createMockSql();
     await replaceDocumentLinks(sql, USER_ID, DOC_ID, [
       para(a(`/documents/${OTHER_DOC}`) + a('/calendar?date=2026-12-18&event=e1')),
     ]);
 
-    expect(sql.calls[0].text).toContain('DELETE FROM document_links');
+    expect(sql.calls).toHaveLength(3);
+    expect(sql.calls[0].text).toContain('SELECT target_type, target_id, target_date');
     expect(sql.calls[0].values).toEqual([DOC_ID]);
-    expect(sql.calls[1].values.slice(0, 2)).toEqual([USER_ID, DOC_ID]);
+    expect(sql.calls[1].text).toContain('DELETE FROM document_links');
+    expect(sql.calls[1].values).toEqual([DOC_ID]);
+    expect(sql.calls[2].values.slice(0, 2)).toEqual([USER_ID, DOC_ID]);
     expect(insertedRows(sql)).toEqual([
       { type: 'document', id: OTHER_DOC, date: null },
       { type: 'event', id: 'e1', date: '2026-12-18' },
     ]);
   });
 
-  it('only deletes when the blocks hold no links', async () => {
-    const sql = createMockSql();
+  it('only reads and deletes when the blocks no longer hold links', async () => {
+    const sql = createMockSql([[row('task', 't1')]]);
+    await replaceDocumentLinks(sql, USER_ID, DOC_ID, [para('plain')]);
+    expect(sql.calls).toHaveLength(2);
+    expect(sql.calls[1].text).toContain('DELETE FROM document_links');
+  });
+
+  it('writes nothing when the stored set equals the new set, in any order', async () => {
+    const sql = createMockSql([
+      [row('event', 'e1', '2026-12-18'), row('document', OTHER_DOC), row('task', 't1')],
+    ]);
+    await replaceDocumentLinks(sql, USER_ID, DOC_ID, [
+      para(
+        a('/tasks?task=t1') +
+          a('/calendar?date=2026-12-18&event=e1') +
+          a(`/documents/${OTHER_DOC}`) +
+          a('/tasks?task=t1'),
+      ),
+    ]);
+    expect(sql.calls).toHaveLength(1);
+    expect(sql.calls[0].text).toContain('SELECT');
+  });
+
+  it('writes nothing when there are no links and none stored', async () => {
+    const sql = createMockSql([[]]);
     await replaceDocumentLinks(sql, USER_ID, DOC_ID, [para('plain')]);
     expect(sql.calls).toHaveLength(1);
-    expect(sql.calls[0].text).toContain('DELETE FROM document_links');
+  });
+
+  it('writes when the same event id now carries a different date', async () => {
+    const sql = createMockSql([[row('event', 'e1', '2026-12-18')]]);
+    await replaceDocumentLinks(sql, USER_ID, DOC_ID, [
+      para(a('/calendar?date=2026-12-19&event=e1')),
+    ]);
+    expect(sql.calls).toHaveLength(3);
+    expect(insertedRows(sql)).toEqual([{ type: 'event', id: 'e1', date: '2026-12-19' }]);
+  });
+
+  it('writes when a link is added or removed', async () => {
+    const added = createMockSql([[row('task', 't1')]]);
+    await replaceDocumentLinks(added, USER_ID, DOC_ID, [
+      para(a('/tasks?task=t1') + a('/tasks?task=t2')),
+    ]);
+    expect(added.calls).toHaveLength(3);
+
+    const removed = createMockSql([[row('task', 't1'), row('task', 't2')]]);
+    await replaceDocumentLinks(removed, USER_ID, DOC_ID, [para(a('/tasks?task=t1'))]);
+    expect(removed.calls).toHaveLength(3);
+    expect(insertedRows(removed)).toEqual([{ type: 'task', id: 't1', date: null }]);
+  });
+
+  it('skips the read for a new document', async () => {
+    const sql = createMockSql();
+    await replaceDocumentLinks(sql, USER_ID, DOC_ID, [para(a('/tasks?task=t1'))], { isNew: true });
+    expect(sql.calls).toHaveLength(1);
+    expect(sql.calls[0].text).toContain('INSERT INTO');
   });
 
   it('does not store a link to the document itself', async () => {
