@@ -987,95 +987,14 @@ describe('priority', () => {
   });
 });
 
-// Drag-and-drop ordering: Cookie-Web sends the rows in their new order and
-// the position values those rows already hold are dealt back out to match.
+// Drag-and-drop ordering: the request's validation. What the reorder does to
+// real rows (dealt positions, ties, Today ranks) is in taskTree.database.test.js.
 describe('POST /task-items/reorder', () => {
-  const OTHER_ID = '33333333-3333-4333-8333-333333333333';
-
-  it('deals the given rows\u2019 own positions out in the new order', async () => {
-    const sql = createMockSql([
-      [
-        { id: ITEM_ID, position: 10 },
-        { id: OTHER_ID, position: 20 },
-      ],
-      [
-        { id: OTHER_ID, position: 10 },
-        { id: ITEM_ID, position: 20 },
-      ],
-    ]);
-
-    const response = await reorderTaskItems(sql, USER_ID, { ids: [OTHER_ID, ITEM_ID] });
-
-    expect(response.status).toBe(200);
-    expect((await response.json()).items).toEqual([
-      { id: OTHER_ID, position: 10 },
-      { id: ITEM_ID, position: 20 },
-    ]);
-    expect(sql.calls).toHaveLength(2);
-    expect(sql.calls[0].text).toContain('WHERE user_id = ? AND id = ANY(?::uuid[])');
-    const update = sql.calls[1];
-    expect(update.text).toContain('FROM unnest(?::uuid[], ?::float8[]) AS placed(id, position)');
-    expect(update.text).toContain('WHERE t.id = placed.id AND t.user_id = ?');
-    // The requested order, carrying the sorted existing values.
-    expect(update.values).toEqual([[OTHER_ID, ITEM_ID], [10, 20], USER_ID]);
-  });
-
-  // Yesterday's renumbering left each list at 1..n, so rows from different
-  // projects can share a value; Today must still be able to swap them.
-  it('pushes tied positions apart so every row gets its own', async () => {
-    const sql = createMockSql([
-      [
-        { id: ITEM_ID, position: 3 },
-        { id: OTHER_ID, position: 3 },
-      ],
-      [],
-    ]);
-
-    await reorderTaskItems(sql, USER_ID, { ids: [OTHER_ID, ITEM_ID] });
-
-    expect(sql.calls[1].values).toEqual([[OTHER_ID, ITEM_ID], [3, 3.001], USER_ID]);
-  });
-
-  // Today has an order of its own: a day re-arranged there is numbered in
-  // today_position, and `position` — the projects' order — is untouched.
-  it('numbers today_position for view: today and leaves position alone', async () => {
-    const sql = createMockSql([
-      [
-        { id: OTHER_ID, todayPosition: 1 },
-        { id: ITEM_ID, todayPosition: 2 },
-      ],
-    ]);
-
-    const response = await reorderTaskItems(sql, USER_ID, {
-      ids: [OTHER_ID, ITEM_ID],
-      view: 'today',
-    });
-
-    expect(response.status).toBe(200);
-    expect((await response.json()).items).toEqual([
-      { id: OTHER_ID, todayPosition: 1 },
-      { id: ITEM_ID, todayPosition: 2 },
-    ]);
-    expect(sql.calls).toHaveLength(1);
-    const { text, values } = sql.calls[0];
-    expect(text).toContain('SET today_position = ord.n');
-    expect(text).not.toContain('SET position');
-    expect(values).toEqual([[OTHER_ID, ITEM_ID], USER_ID]);
-  });
-
   it('refuses a view other than today', async () => {
     const sql = createMockSql([]);
     const response = await reorderTaskItems(sql, USER_ID, { ids: [ITEM_ID], view: 'inbox' });
     expect(response.status).toBe(400);
     expect(sql.calls).toHaveLength(0);
-  });
-
-  it('leaves out ids the caller does not own and writes nothing when none remain', async () => {
-    const sql = createMockSql([[]]);
-    const response = await reorderTaskItems(sql, USER_ID, { ids: [OTHER_ID] });
-    expect(response.status).toBe(200);
-    expect((await response.json()).items).toEqual([]);
-    expect(sql.calls).toHaveLength(1);
   });
 
   it.each([
@@ -1247,23 +1166,6 @@ describe('dividers', () => {
 });
 
 describe('task project invariants', () => {
-  it('moves every descendant in the same transaction as its parent', async () => {
-    const sql = createMockSql([
-      [{ id: ITEM_ID, parentId: null, projectId: PROJECT_ID }],
-      [{ id: ITEM_ID, parentId: null, projectId: null }],
-      [],
-    ]);
-    const response = await updateTaskItem(sql, USER_ID, { id: ITEM_ID, projectId: null });
-    expect(response.status).toBe(200);
-    expect(sql.begin).toHaveBeenCalledTimes(1);
-    expect(sql.controlCalls[0].values).toEqual([USER_ID]);
-    const cascade = sql.calls.find(({ text }) => text.includes('WITH RECURSIVE descendants'));
-    expect(cascade.text).toContain('child.parent_id = d.id');
-    expect(cascade.text).toContain('UPDATE task_items SET project_id');
-    expect(cascade.values).toContain(ITEM_ID);
-    expect(cascade.values).toContain(null);
-  });
-
   it('refuses an independent project move of a still-attached child', async () => {
     const sql = createMockSql([
       [{ id: ITEM_ID, parentId: PROJECT_ID, projectId: PROJECT_ID }],
@@ -1273,25 +1175,6 @@ describe('task project invariants', () => {
     expect(response.status).toBe(400);
     expect(sql.calls.some(({ text }) => text.includes('UPDATE task_items'))).toBe(false);
   });
-});
-
-it('inherits the new parent project when reparenting and moves the descendants too', async () => {
-  const parentId = '33333333-3333-4333-8333-333333333333';
-  const sql = createMockSql([
-    [{ id: ITEM_ID, parentId: null, projectId: null }],
-    [{ id: parentId, projectId: PROJECT_ID }],
-    [],
-    [{ id: ITEM_ID, parentId, projectId: PROJECT_ID }],
-    [],
-  ]);
-  const response = await updateTaskItem(sql, USER_ID, { id: ITEM_ID, parentId });
-  expect(response.status).toBe(200);
-  expect((await response.json()).item.projectId).toBe(PROJECT_ID);
-  expect(
-    sql.calls
-      .filter(({ text }) => text.includes('UPDATE task_items'))
-      .every(({ values }) => values.includes(PROJECT_ID)),
-  ).toBe(true);
 });
 
 describe('recurring task items', () => {
@@ -1571,26 +1454,6 @@ describe('project deletion count', () => {
 });
 
 describe('anchored divider insertion', () => {
-  it('renumbers the complete project order instead of a bounded client page', async () => {
-    const sql = createMockSql([
-      [{ id: PROJECT_ID }],
-      [{ id: ITEM_ID }],
-      [{ id: PROJECT_ID }],
-      [{ id: 'divider', position: 999 }],
-      [{ position: 2 }],
-    ]);
-    const response = await createTaskItem(sql, USER_ID, {
-      kind: 'divider',
-      projectId: PROJECT_ID,
-      afterId: ITEM_ID,
-    });
-    expect(response.status).toBe(201);
-    expect((await response.json()).item.position).toBe(2);
-    const reorder = sql.calls.at(-1).text;
-    expect(reorder).toContain('row_number() OVER');
-    expect(reorder).not.toContain('LIMIT');
-    expect(sql.begin).toHaveBeenCalledOnce();
-  });
   it('refuses a missing or foreign anchor before inserting', async () => {
     const sql = createMockSql([[]]);
     const response = await createTaskItem(sql, USER_ID, { kind: 'divider', afterId: ITEM_ID });

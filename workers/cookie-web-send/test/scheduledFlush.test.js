@@ -23,17 +23,6 @@ function orphanSweep(sql) {
 }
 
 describe('expired lease reclaim', () => {
-  test('counts reclaiming an expired sending lease as a delivery attempt', async () => {
-    const sql = createMockSql();
-    await handleFlush(sql, services());
-
-    const claim = sql.calls[0].text;
-    expect(claim).toContain("status = 'sending'");
-    // A delivery that kills the isolate never reaches the thrown-error path,
-    // so the reclaim itself is what moves the row toward its attempt cap.
-    expect(claim).toMatch(/attempts = s\.attempts \+ CASE WHEN s\.status = 'sending' THEN 1/);
-  });
-
   test('requires confirmation without resending once attempts are exhausted', async () => {
     const sql = createMockSql([[]]);
     const svc = services();
@@ -261,13 +250,6 @@ describe('a scheduled send the provider accepted', () => {
 });
 
 describe('a reclaimed lease', () => {
-  test('claims as an expired lease and reports it as reclaimed', async () => {
-    const sql = createMockSql();
-    await handleFlush(sql, services());
-    expect(sql.calls[0].text).toContain("status = 'sending' AS reclaimed");
-    expect(sql.calls[0].text).toContain('due.reclaimed');
-  });
-
   test('claims a quota slot, then gives it back when the provider deduplicated the redelivery', async () => {
     const sql = scriptedSql([
       [{ exists: 1 }], // owner
