@@ -1,6 +1,6 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
-import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
+import { createRouter } from '../../../shared/router.js';
 import { RATE_LIMIT } from './openai.js';
 import { handleCompose } from './compose.js';
 import { handleDocument } from './document.js';
@@ -104,26 +104,22 @@ const ROUTES = {
 };
 
 /**
- * @param {URL} url
- * @param {Request} request
- * @param {import('postgres').Sql} sql
- * @param {string} userId
- * @param {import('./sentry.js').AiEnv} env
+ * @typedef {{
+ *   url: URL,
+ *   request: Request,
+ *   sql: import('postgres').Sql,
+ *   userId: string,
+ *   env: import('./sentry.js').AiEnv,
+ * }} AiContext
+ * @typedef {import('../../../shared/router.js').RouteContext<AiContext>} Context
+ * @typedef {(typeof ROUTES)[keyof typeof ROUTES] & {maxBytes?: number}} AiRoute
  */
-async function route(url, request, sql, userId, env) {
-  const segments = url.pathname.split('/').filter(Boolean);
-  const config =
-    segments.length === 1 ? ROUTES[/** @type {keyof typeof ROUTES} */ (segments[0])] : undefined;
-  if (!config) {
-    return Response.json({ error: 'Not Found' }, { status: 404 });
-  }
-  if (request.method !== 'POST') {
-    return Response.json(
-      { error: 'Method not allowed' },
-      { status: 405, headers: { Allow: 'POST' } },
-    );
-  }
 
+/**
+ * @param {Context} context
+ * @param {AiRoute} config
+ */
+async function runAiRoute({ url, sql, userId, env, body: readBody }, config) {
   if (!env.OPENAI_API_KEY) {
     return Response.json({ error: config.notConfigured }, { status: 503 });
   }
@@ -132,14 +128,7 @@ async function route(url, request, sql, userId, env) {
   // claimed, so a malformed (400) or oversized (413) request does not burn a
   // request from the user's AI allowance. Handlers call claimQuota once
   // their input is known to be usable, right before the OpenAI call.
-  let body;
-  try {
-    body = await readJsonBody(request, 'maxBytes' in config ? { maxBytes: config.maxBytes } : {});
-  } catch (error) {
-    const errorResponse = bodyErrorResponse(/** @type {Error} */ (error));
-    if (errorResponse) return errorResponse;
-    throw error;
-  }
+  const body = await readBody({ maxBytes: config.maxBytes });
 
   /** @returns {Promise<Response | null>} */
   const claimQuota = async () => {
@@ -158,6 +147,16 @@ async function route(url, request, sql, userId, env) {
   return config.handler(sql, userId, body, /** @type {any} */ (env), claimQuota);
 }
 
+/** POST /<name> for every entry of ROUTES; each is POST only. */
+const router = createRouter(
+  Object.fromEntries(
+    Object.entries(ROUTES).map(([name, config]) => [
+      `POST /${name}`,
+      /** @param {Context} context */ (context) => runAiRoute(context, config),
+    ]),
+  ),
+);
+
 const { worker } = createApiWorker({
   service: 'cookie-web-ai',
   createSentryOptions,
@@ -168,7 +167,7 @@ const { worker } = createApiWorker({
   route:
     ({ url, request, env }) =>
     (sql, userId) =>
-      route(url, request, sql, userId, env),
+      router.handle({ url, request, sql, userId, env }),
 });
 
 export default worker;

@@ -1,7 +1,7 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
 import { get, getDownloadUrl, issueSignedToken, presignUrl } from '@vercel/blob';
 import { createSql } from '../../../shared/db.js';
-import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
+import { createRouter } from '../../../shared/router.js';
 import { invitationSender } from '../../../shared/calendarInvitation.js';
 import { getContacts } from './contacts.js';
 import { getContactInsights, patchContactInsights } from './contactInsights.js';
@@ -75,9 +75,39 @@ function reindexMessages(env, ctx, messageIds) {
 }
 
 /**
- * Routes GET/POST/PATCH /messages, /messages/attachment and
- * /messages/contacts — the same resources Cookie-Web's api/messages.js and
- * api/_lib/contacts.js served, previously reached only via
+ * @typedef {{
+ *   url: URL,
+ *   request: Request,
+ *   sql: import('postgres').Sql,
+ *   userId: string,
+ *   env: import('./sentry.js').MessagesEnv,
+ *   ctx: ExecutionContext,
+ * }} MessagesContext
+ */
+
+/**
+ * A private blob's bytes, for the routes that read stored mail.
+ *
+ * @param {import('./sentry.js').MessagesEnv} env
+ * @returns {(blobUrl: string) => ReturnType<typeof get>}
+ */
+const blobReader = (env) => (blobUrl) =>
+  get(blobUrl, { access: 'private', token: env.BLOB_READ_WRITE_TOKEN });
+
+/**
+ * The search reindexing hooks a message write calls.
+ *
+ * @param {MessagesContext} context
+ */
+const reindexHooks = ({ env, ctx }) => ({
+  onMessageChanged: (/** @type {string} */ messageId) => reindexMessage(env, ctx, messageId),
+  onMessagesChanged: (/** @type {string[]} */ messageIds) => reindexMessages(env, ctx, messageIds),
+});
+
+/**
+ * GET/POST/PATCH /messages, /messages/attachment and /messages/contacts — the
+ * same resources Cookie-Web's api/messages.js and api/_lib/contacts.js
+ * served, previously reached only via
  * api/messages.js?resource=(attachment|contacts) to stay under Vercel
  * Hobby's 12-function cap. This Worker has no such limit, so each is its own
  * clean path. (The former /messages/thread-body text-only route went away
@@ -86,186 +116,66 @@ function reindexMessages(env, ctx, messageIds) {
  * /messages/subscriptions, the senders the mailbox is subscribed to, was
  * added here later (subscriptions.js), and so was GET /messages/attachments,
  * every file the mailbox received or sent (attachmentLibrary.js).
- * /messages/notes holds the owner's private notes (privateNotes.js).
- *
- * @param {URL} url
- * @param {Request} request
- * @param {import('postgres').Sql} sql
- * @param {string} userId
- * @param {import('./sentry.js').MessagesEnv} env
- * @param {ExecutionContext} ctx
+ * /messages/notes holds the owner's private notes (privateNotes.js) and
+ * /messages/commitments the commitments found in mail (commitments.js); both
+ * modules do their own method dispatch.
  */
-async function route(url, request, sql, userId, env, ctx) {
-  const segments = url.pathname.split('/').filter(Boolean);
-  if (segments[0] !== 'messages' || segments.length > 2) {
-    return Response.json({ error: 'Not Found' }, { status: 404 });
-  }
-  const sub = segments[1];
-  if (
-    sub &&
-    ![
-      'attachment',
-      'attachment-content',
-      'attachments',
-      'contacts',
-      'contact-insights',
-      'calendar-invite',
-      'expiry',
-      'subscriptions',
-      'commitments',
-      'notes',
-    ].includes(sub)
-  ) {
-    return Response.json({ error: 'Not Found' }, { status: 404 });
-  }
-
-  if (sub === 'commitments') {
-    return handleCommitments(request, sql, userId, env.OPENAI_API_KEY);
-  }
-
-  if (sub === 'notes') {
-    return handlePrivateNotes(request, sql, userId);
-  }
-
-  if (sub === 'contacts') {
-    if (request.method !== 'GET')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET' } },
-      );
-    return getContacts(sql, userId);
-  }
-
-  if (sub === 'subscriptions') {
-    if (request.method !== 'GET')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET' } },
-      );
-    return getSubscriptions(sql, userId);
-  }
-
-  if (sub === 'attachments') {
-    if (request.method !== 'GET')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET' } },
-      );
-    return getAttachmentLibrary(sql, userId, url);
-  }
-
-  if (sub === 'contact-insights' && !['GET', 'PATCH'].includes(request.method)) {
-    return Response.json(
-      { error: 'Method not allowed' },
-      { status: 405, headers: { Allow: 'GET, PATCH' } },
-    );
-  }
-
-  if (request.method !== 'GET' && request.method !== 'PATCH' && request.method !== 'POST') {
-    return Response.json(
-      { error: 'Method not allowed' },
-      { status: 405, headers: { Allow: 'GET, POST, PATCH' } },
-    );
-  }
-
-  if (sub === 'attachment') {
-    if (request.method !== 'GET')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET' } },
-      );
-    const id = url.searchParams.get('id');
-    return getAttachment(sql, userId, id, {
-      issueSignedToken,
-      presignUrl,
-      getDownloadUrl,
-      token: env.BLOB_READ_WRITE_TOKEN,
-    });
-  }
-
-  if (sub === 'attachment-content') {
-    if (request.method !== 'GET')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET' } },
-      );
-    return getAttachmentContent(sql, userId, url.searchParams.get('id'), (blobUrl) =>
-      get(blobUrl, { access: 'private', token: env.BLOB_READ_WRITE_TOKEN }),
-    );
-  }
-
-  if (sub === 'expiry') {
-    if (request.method !== 'GET')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET' } },
-      );
-    return getMessageExpiry(sql, userId, url.searchParams.get('id'));
-  }
-
-  if (sub === 'calendar-invite') {
-    if (request.method !== 'GET')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET' } },
-      );
-    return getCalendarInvite(sql, userId, url.searchParams.get('id'), {
-      readBlob: (blobUrl) => get(blobUrl, { access: 'private', token: env.BLOB_READ_WRITE_TOKEN }),
-      sender: invitationSender(env),
-    });
-  }
-
-  if (sub === 'contact-insights' && request.method === 'GET') {
-    return getContactInsights(sql, userId, url);
-  }
-
-  if (request.method === 'GET') {
-    return getMessage(sql, userId, url.searchParams.get('id'), {
-      deferCalendar: url.searchParams.get('calendar') === 'deferred',
-      readBlob: (/** @type {string} */ blobUrl) =>
-        get(blobUrl, { access: 'private', token: env.BLOB_READ_WRITE_TOKEN }),
-    });
-  }
-
-  let body;
-  try {
-    body = await readJsonBody(request);
-  } catch (error) {
-    const errorResponse = bodyErrorResponse(error);
-    if (errorResponse) return errorResponse;
-    throw error;
-  }
-
-  const onMessageChanged = (/** @type {string} */ messageId) => reindexMessage(env, ctx, messageId);
-  const onMessagesChanged = (/** @type {string[]} */ messageIds) =>
-    reindexMessages(env, ctx, messageIds);
-
-  if (sub === 'contact-insights') {
-    return patchContactInsights(sql, userId, body);
-  }
-
-  if (request.method === 'POST') {
-    return postMessage(sql, userId, body, {
-      requestPublicHttps,
-      resendApiKey: env.RESEND_API_KEY,
-      emailFrom: env.EMAIL_FROM,
-      sendEmail,
-      // Without an OpenAI key the AI tier is absent and link-only senders
-      // keep getting the manual fallback.
-      aiUnsubscribe: env.OPENAI_API_KEY
-        ? (/** @type {{url: string, recipientEmail: string | null}} */ target) =>
-            attemptAiUnsubscribe(target, {
-              apiKey: env.OPENAI_API_KEY,
-              model: env.OPENAI_UNSUBSCRIBE_MODEL,
-            })
-        : undefined,
-      onMessageChanged,
-      onMessagesChanged,
-    });
-  }
-
-  return patchMessage(sql, userId, body, { onMessageChanged, onMessagesChanged });
-}
+const router = createRouter(
+  /** @type {import('../../../shared/router.js').RouteTable<MessagesContext>} */ ({
+    '* /messages/commitments': ({ request, sql, userId, env }) =>
+      handleCommitments(request, sql, userId, env.OPENAI_API_KEY),
+    '* /messages/notes': ({ request, sql, userId }) => handlePrivateNotes(request, sql, userId),
+    'GET /messages/contacts': ({ sql, userId }) => getContacts(sql, userId),
+    'GET /messages/subscriptions': ({ sql, userId }) => getSubscriptions(sql, userId),
+    'GET /messages/attachments': ({ sql, userId, url }) => getAttachmentLibrary(sql, userId, url),
+    'GET /messages/contact-insights': ({ sql, userId, url }) =>
+      getContactInsights(sql, userId, url),
+    'PATCH /messages/contact-insights': async ({ sql, userId, body }) =>
+      patchContactInsights(sql, userId, await body()),
+    'GET /messages/attachment': ({ sql, userId, url, env }) =>
+      getAttachment(sql, userId, url.searchParams.get('id'), {
+        issueSignedToken,
+        presignUrl,
+        getDownloadUrl,
+        token: env.BLOB_READ_WRITE_TOKEN,
+      }),
+    'GET /messages/attachment-content': ({ sql, userId, url, env }) =>
+      getAttachmentContent(sql, userId, url.searchParams.get('id'), blobReader(env)),
+    'GET /messages/expiry': ({ sql, userId, url }) =>
+      getMessageExpiry(sql, userId, url.searchParams.get('id')),
+    'GET /messages/calendar-invite': ({ sql, userId, url, env }) =>
+      getCalendarInvite(sql, userId, url.searchParams.get('id'), {
+        readBlob: blobReader(env),
+        sender: invitationSender(env),
+      }),
+    'GET /messages': ({ sql, userId, url, env }) =>
+      getMessage(sql, userId, url.searchParams.get('id'), {
+        deferCalendar: url.searchParams.get('calendar') === 'deferred',
+        readBlob: blobReader(env),
+      }),
+    'POST /messages': async (context) => {
+      const { sql, userId, env } = context;
+      return postMessage(sql, userId, await context.body(), {
+        requestPublicHttps,
+        resendApiKey: env.RESEND_API_KEY,
+        emailFrom: env.EMAIL_FROM,
+        sendEmail,
+        // Without an OpenAI key the AI tier is absent and link-only senders
+        // keep getting the manual fallback.
+        aiUnsubscribe: env.OPENAI_API_KEY
+          ? (/** @type {{url: string, recipientEmail: string | null}} */ target) =>
+              attemptAiUnsubscribe(target, {
+                apiKey: env.OPENAI_API_KEY,
+                model: env.OPENAI_UNSUBSCRIBE_MODEL,
+              })
+          : undefined,
+        ...reindexHooks(context),
+      });
+    },
+    'PATCH /messages': async (context) =>
+      patchMessage(context.sql, context.userId, await context.body(), reindexHooks(context)),
+  }),
+);
 
 const { worker, Internal } = createApiWorker({
   service: 'cookie-web-messages',
@@ -280,7 +190,14 @@ const { worker, Internal } = createApiWorker({
   route: ({ url, request, env, ctx }) => {
     const replay = request.method === 'PATCH' ? /** @type {Request} */ (request.clone()) : null;
     return (sql, userId, attempt) =>
-      route(url, attempt > 1 && replay ? replay : request, sql, userId, env, ctx);
+      router.handle({
+        url,
+        request: attempt > 1 && replay ? replay : request,
+        sql,
+        userId,
+        env,
+        ctx,
+      });
   },
 });
 

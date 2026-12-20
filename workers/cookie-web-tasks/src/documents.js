@@ -1,4 +1,5 @@
 import { getDocumentMetadata, getDocumentPage } from './documentPages.js';
+import { trimText } from '../../../shared/text.js';
 // Ported from Cookie-Web's api/_lib/documents.js. Behaviorally identical
 // (same queries, same validation, same response shapes/status codes) —
 // only the (req, res) mutation style becomes returning a Response, and
@@ -60,12 +61,9 @@ const SEARCH_RESULTS = 20;
  */
 
 // Titles and emoji come straight from contenteditable inputs; bound them
-// rather than trusting the client. Returns null when not a string at all.
-/** @param {any} value @param {number} max */
-export function cleanText(value, max) {
-  if (!(value?.trim instanceof Function)) return null;
-  return value.trim().slice(0, max);
-}
+// rather than trusting the client. Returns null when not a string at all,
+// and '' (not null) when nothing is left.
+export const cleanText = trimText;
 
 // An icon is either an emoji (bounded like any other text) or `ms:` plus a
 // Material Symbols name. An `ms:` value is never truncated, since a clipped

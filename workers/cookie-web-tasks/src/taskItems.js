@@ -1,5 +1,6 @@
 import { blockedByColumn } from './taskDependencies.js';
 import { getTaskPage, getTaskDetail } from './taskPages.js';
+import { cleanText, isCalendarDate as isIsoCalendarDate } from '../../../shared/text.js';
 // Cookie-owned tasks. Distinct from `tasks`, which holds the overnight
 // enricher's gathered email action items and is not a place a person writes
 // to. The two never share a row.
@@ -12,7 +13,6 @@ import { attachmentKeysOf, deleteVanishedAttachments } from './taskComments.js';
 import { removeTaskItemFromMeili, syncTaskItemToMeili } from './taskItemMeiliSync.js';
 import { validId } from '../../../shared/pagination.js';
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_CONTENT_LENGTH = 500;
 const MAX_DESCRIPTION_LENGTH = 10000;
 // A divider's text is a heading on the rule, not a task title.
@@ -32,16 +32,15 @@ const DEFAULT_DURATION_MINUTES = 30;
 const KINDS = ['task', 'divider'];
 
 /**
- * A real calendar date in YYYY-MM-DD. DATE_RE alone admits 2026-02-31, which
+ * A real calendar date in YYYY-MM-DD. The pattern alone admits 2026-02-31, which
  * Postgres refuses at the ::date cast — a 500 where the caller deserves a 400.
  *
  * @param {any} value
  */
 export function isCalendarDate(value) {
-  const text = String(value ?? '');
-  if (!DATE_RE.test(text)) return false;
-  const date = new Date(`${text}T00:00:00Z`);
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text;
+  // Coerced, unlike the shared check: a value whose string form is a date
+  // passes, as it always has here.
+  return isIsoCalendarDate(String(value ?? ''));
 }
 
 /**
@@ -53,13 +52,6 @@ export function isCalendarDate(value) {
  */
 function isPriority(value) {
   return Number.isInteger(value) && value >= MIN_PRIORITY && value <= MAX_PRIORITY;
-}
-
-/** @param {any} value @param {number} max */
-function cleanText(value, max) {
-  if (!(value?.trim instanceof Function)) return null;
-  const text = value.trim().slice(0, max);
-  return text || null;
 }
 
 /** @param {import('postgres').Sql} sql @param {string} userId @param {string} id */

@@ -1,6 +1,6 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
 import { createSql, endSql } from '../../../shared/db.js';
-import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
+import { createRouter } from '../../../shared/router.js';
 import {
   createEvent,
   deleteEvent,
@@ -36,7 +36,18 @@ import { retryWithBackoff } from '../../../shared/retry.js';
 import { isTransientDbError } from '../../../shared/transient-db.js';
 
 /**
- * Routes GET/POST/PATCH/DELETE /calendar-events and /calendars — Cookie-Web's
+ * @typedef {{
+ *   url: URL,
+ *   request: Request,
+ *   sql: import('postgres').Sql,
+ *   userId: string,
+ *   env: import('./sentry.js').CalendarEnv,
+ *   ctx: ExecutionContext,
+ * }} CalendarContext
+ */
+
+/**
+ * GET/POST/PATCH/DELETE /calendar-events and /calendars — Cookie-Web's
  * api/calendar-events.js and its ?resource=calendars sub-handler, each as its
  * own clean route. POST /calendar-events with action=interpret is the AI
  * natural-language path; POST /calendars with action=sync is a manual
@@ -44,104 +55,81 @@ import { isTransientDbError } from '../../../shared/transient-db.js';
  * the calendar new events go to. /google-calendar manages the Google Calendar
  * connection Settings offers (status, authorize, calendar selection,
  * disconnect); Google's own redirect lands on CALLBACK_PATH, handled
- * before auth in fetch() below.
- *
- * @param {URL} url
- * @param {Request} request
- * @param {import('postgres').Sql} sql
- * @param {string} userId
- * @param {import('./sentry.js').CalendarEnv} env
- * @param {ExecutionContext} ctx
+ * before auth in fetch() below. Every write reads its JSON body first, a
+ * DELETE's included.
  */
-async function route(url, request, sql, userId, env, ctx) {
-  if (url.pathname === '/calendar-feeds') return manageCalendarFeeds(sql, userId, request);
-  const segments = url.pathname.split('/').filter(Boolean);
-  const resource = segments.length === 1 ? segments[0] : null;
-  if (
-    resource !== 'calendar-events' &&
-    resource !== 'calendars' &&
-    resource !== 'calendar-availability' &&
-    resource !== 'google-calendar'
-  ) {
-    return Response.json({ error: 'Not Found' }, { status: 404 });
-  }
+const router = createRouter(
+  /** @type {import('../../../shared/router.js').RouteTable<CalendarContext>} */ ({
+    'POST /calendar-availability': async ({ sql, userId, env, body }) =>
+      calendarAvailability(sql, userId, await body(), env),
 
-  if (resource === 'calendar-availability' && request.method !== 'POST') {
-    return Response.json(
-      { error: 'Method not allowed' },
-      { status: 405, headers: { Allow: 'POST' } },
-    );
-  }
+    'GET /calendar-events': ({ sql, userId, url, env }) => listEvents(sql, userId, url, env),
+    'POST /calendar-events': async ({ sql, userId, env, body: readBody }) => {
+      const body = await readBody();
+      if (body.action === 'interpret') return interpretEvent(sql, userId, body, env);
+      return createEvent(sql, userId, body, env);
+    },
+    'PATCH /calendar-events': async ({ sql, userId, env, body }) =>
+      updateEvent(sql, userId, await body(), env),
+    'DELETE /calendar-events': async ({ sql, userId, env, body }) =>
+      deleteEvent(sql, userId, await body(), env),
 
-  if (request.method === 'GET') {
-    if (resource === 'google-calendar') return getGoogleStatus(sql, userId, env);
-    return resource === 'calendar-events'
-      ? listEvents(sql, userId, url, env)
-      : listCalendars(sql, userId, env, { defer: (task) => deferWithSql(task, env, ctx) });
-  }
-  if (request.method !== 'POST' && request.method !== 'PATCH' && request.method !== 'DELETE') {
-    return Response.json(
-      { error: 'Method not allowed' },
-      { status: 405, headers: { Allow: 'GET, POST, PATCH, DELETE' } },
-    );
-  }
+    'GET /calendars': ({ sql, userId, env, ctx }) =>
+      listCalendars(sql, userId, env, { defer: (task) => deferWithSql(task, env, ctx) }),
+    'POST /calendars': async ({ sql, userId, env, body: readBody }) => {
+      const body = await readBody();
+      if (body.action === 'sync') {
+        return (await claimSyncQuota(sql, userId)) ?? syncCalendar(sql, userId, body, env);
+      }
+      if (body.subscriptionUrl) {
+        return (await claimSyncQuota(sql, userId)) ?? createCalendar(sql, userId, body, env);
+      }
+      return createCalendar(sql, userId, body, env);
+    },
+    'PATCH /calendars': async ({ sql, userId, env, body: readBody }) => {
+      const body = await readBody();
+      // A JSON primitive body has no keys to look in; updateCalendar's own
+      // validation turns it into a 400 like before.
+      const setsDefault = body !== null && typeof body === 'object' && 'defaultCalendarId' in body;
+      return setsDefault
+        ? setDefaultCalendar(sql, userId, body, env)
+        : updateCalendar(sql, userId, body);
+    },
+    'DELETE /calendars': async ({ sql, userId, body }) => deleteCalendar(sql, userId, await body()),
 
-  let body;
-  try {
-    body = await readJsonBody(request);
-  } catch (error) {
-    const errorResponse = bodyErrorResponse(error);
-    if (errorResponse) return errorResponse;
-    throw error;
-  }
-
-  if (resource === 'calendar-availability') return calendarAvailability(sql, userId, body, env);
-
-  if (resource === 'google-calendar') {
-    if (request.method === 'POST' && body.action === 'authorize') {
-      return authorizeGoogle(sql, userId, body, url, env);
-    }
-    if (request.method === 'POST' && body.action === 'complete') {
-      return finishGoogleAuthorization(sql, userId, body, env);
-    }
-    if (request.method === 'POST') {
+    'GET /google-calendar': ({ sql, userId, env }) => getGoogleStatus(sql, userId, env),
+    'POST /google-calendar': async ({ sql, userId, url, env, body: readBody }) => {
+      const body = await readBody();
+      if (body.action === 'authorize') return authorizeGoogle(sql, userId, body, url, env);
+      if (body.action === 'complete') return finishGoogleAuthorization(sql, userId, body, env);
       return Response.json({ error: 'Unsupported action' }, { status: 400 });
-    }
-    if (request.method === 'PATCH') {
+    },
+    'PATCH /google-calendar': async ({ sql, userId, env, body: readBody }) => {
+      const body = await readBody();
       // One calendar's colour in Cookie, or which calendars show.
       const setsColor = body !== null && typeof body === 'object' && 'calendarId' in body;
       return setsColor
         ? updateGoogleCalendarColor(sql, userId, body, env)
         : updateGoogleSelection(sql, userId, body, env);
-    }
-    return disconnectGoogle(sql, userId, env);
-  }
+    },
+    'DELETE /google-calendar': async ({ sql, userId, env, body }) => {
+      await body();
+      return disconnectGoogle(sql, userId, env);
+    },
+  }),
+);
 
-  if (resource === 'calendar-events') {
-    if (request.method === 'POST' && body.action === 'interpret') {
-      return interpretEvent(sql, userId, body, env);
-    }
-    if (request.method === 'POST') return createEvent(sql, userId, body, env);
-    if (request.method === 'PATCH') return updateEvent(sql, userId, body, env);
-    return deleteEvent(sql, userId, body, env);
+/**
+ * /calendar-feeds is compared exactly and does its own method dispatch
+ * (calendarFeeds.js); everything else is the table above.
+ *
+ * @param {CalendarContext} context
+ */
+function route(context) {
+  if (context.url.pathname === '/calendar-feeds') {
+    return manageCalendarFeeds(context.sql, context.userId, context.request);
   }
-
-  if (request.method === 'POST' && body.action === 'sync') {
-    return (await claimSyncQuota(sql, userId)) ?? syncCalendar(sql, userId, body, env);
-  }
-  if (request.method === 'POST' && body.subscriptionUrl) {
-    return (await claimSyncQuota(sql, userId)) ?? createCalendar(sql, userId, body, env);
-  }
-  if (request.method === 'POST') return createCalendar(sql, userId, body, env);
-  if (request.method === 'PATCH') {
-    // A JSON primitive body has no keys to look in; updateCalendar's own
-    // validation turns it into a 400 like before.
-    const setsDefault = body !== null && typeof body === 'object' && 'defaultCalendarId' in body;
-    return setsDefault
-      ? setDefaultCalendar(sql, userId, body, env)
-      : updateCalendar(sql, userId, body);
-  }
-  return deleteCalendar(sql, userId, body);
+  return router.handle(context);
 }
 
 /**
@@ -222,7 +210,7 @@ const { worker, Internal } = createApiWorker({
   route:
     ({ url, request, env, ctx }) =>
     (sql, userId) =>
-      route(url, request, sql, userId, env, ctx),
+      route({ url, request, sql, userId, env, ctx }),
   errorMessage: (url) =>
     url.pathname === '/calendars'
       ? 'Calendars request failed'

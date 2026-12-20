@@ -2,6 +2,7 @@ import { queueObjectCleanup } from '../../../shared/objectCleanup.js';
 import { validId } from '../../../shared/pagination.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
 import { bodyErrorResponse, readFormBody } from '../../../shared/read-body.js';
+import { methodNotAllowed } from '../../../shared/router.js';
 import { MAX_OUTBOUND_ATTACHMENT_BYTES } from './outbound.js';
 
 // Composer uploads for both clients. The iOS app and Cookie-Web's browser
@@ -243,12 +244,8 @@ export async function deleteAttachment(sql, userId, id, url) {
 export function handleAttachments(request, url, id, sql, userId, services) {
   if (id === undefined) {
     if (request.method === 'POST') return uploadAttachment(request, sql, userId, services);
-    return Promise.resolve(
-      Response.json({ error: 'Method not allowed' }, { status: 405, headers: { Allow: 'POST' } }),
-    );
+    return Promise.resolve(methodNotAllowed('POST'));
   }
   if (request.method === 'DELETE') return deleteAttachment(sql, userId, id, url);
-  return Promise.resolve(
-    Response.json({ error: 'Method not allowed' }, { status: 405, headers: { Allow: 'DELETE' } }),
-  );
+  return Promise.resolve(methodNotAllowed('DELETE'));
 }

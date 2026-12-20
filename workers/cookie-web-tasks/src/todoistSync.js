@@ -57,6 +57,7 @@ import { isTaskTimeZone, normalizeTaskLabels } from './taskMetadata.js';
 import { parseTaskRecurrence } from './taskRecurrence.js';
 import { TodoistApiError, TodoistAuthError, fetchSnapshot } from './todoistApi.js';
 import { pushPendingCompletions } from './todoistPush.js';
+import { cleanText } from '../../../shared/text.js';
 
 const DEFAULT_TIME_ZONE = 'Europe/London';
 export const SECTION_PREFIX = 'section:';
@@ -90,13 +91,6 @@ const MAX_SYNC_ERROR_LENGTH = 500;
 
 // ---------------------------------------------------------------------------
 // Field mapping
-
-/** @param {any} value @param {number} max */
-function cleanText(value, max) {
-  if (typeof value !== 'string') return null;
-  const text = value.trim().slice(0, max);
-  return text || null;
-}
 
 /**
  * Todoist counts up to urgent (4); Cookie counts down to it (1).

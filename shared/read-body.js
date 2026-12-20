@@ -143,3 +143,25 @@ export function bodyErrorResponse(error) {
   }
   return null;
 }
+
+/**
+ * Reads the JSON body and hands it to `handle`. A body that is too large, not
+ * JSON, or otherwise refused by readJsonBody becomes its 4xx response; any
+ * other failure propagates (to the Worker's 500 handler).
+ *
+ * @param {Request} request
+ * @param {(body: any) => Response | Promise<Response>} handle
+ * @param {{maxBytes?: number}} [options]
+ * @returns {Promise<Response>}
+ */
+export async function withJsonBody(request, handle, options) {
+  let body;
+  try {
+    body = await readJsonBody(request, options);
+  } catch (error) {
+    const errorResponse = bodyErrorResponse(error);
+    if (errorResponse) return errorResponse;
+    throw error;
+  }
+  return handle(body);
+}

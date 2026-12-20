@@ -4,7 +4,8 @@ import { Resend } from 'resend';
 import { authFailureResponse, verifyAccessToken } from '../../../shared/auth-jwt.js';
 import { createSql, withUserSql } from '../../../shared/db.js';
 import { preflightResponse, withCors } from '../../../shared/cors.js';
-import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
+import { bodyErrorResponse, readJsonBody, withJsonBody } from '../../../shared/read-body.js';
+import { methodNotAllowed, notFound } from '../../../shared/router.js';
 import { timingSafeEqualStrings } from '../../../shared/auth.js';
 import { syncMessageToMeili, syncMessagesToMeili } from '../../../shared/meiliSync.js';
 import { validId } from '../../../shared/pagination.js';
@@ -455,28 +456,22 @@ async function handleScheduled(sql, userId, request) {
     return Response.json({ scheduledSends });
   }
   if (request.method === 'DELETE') {
-    let body;
-    try {
-      body = await readJsonBody(request);
-    } catch (error) {
-      const errorResponse = bodyErrorResponse(error);
-      if (errorResponse) return errorResponse;
-      throw error;
-    }
-    const id = validId(body.id) ? String(body.id) : null;
-    if (!id) {
-      return Response.json({ error: 'id is required' }, { status: 400 });
-    }
-    const scheduledSend = await cancelScheduledSend(sql, userId, id);
-    if (!scheduledSend) {
-      return Response.json({ error: 'Scheduled send not found or already sent' }, { status: 404 });
-    }
-    return Response.json({ scheduledSend });
+    return withJsonBody(request, async (body) => {
+      const id = validId(body.id) ? String(body.id) : null;
+      if (!id) {
+        return Response.json({ error: 'id is required' }, { status: 400 });
+      }
+      const scheduledSend = await cancelScheduledSend(sql, userId, id);
+      if (!scheduledSend) {
+        return Response.json(
+          { error: 'Scheduled send not found or already sent' },
+          { status: 404 },
+        );
+      }
+      return Response.json({ scheduledSend });
+    });
   }
-  return Response.json(
-    { error: 'Method not allowed' },
-    { status: 405, headers: { Allow: 'GET, DELETE' } },
-  );
+  return methodNotAllowed('GET, DELETE');
 }
 
 const worker = {
@@ -551,16 +546,11 @@ const worker = {
           'confirmation',
         ].includes(resource)
       ) {
-        return Response.json({ error: 'Not Found' }, { status: 404 });
+        return notFound();
       }
 
       if (resource === 'flush') {
-        if (request.method !== 'POST') {
-          return Response.json(
-            { error: 'Method not allowed' },
-            { status: 405, headers: { Allow: 'POST' } },
-          );
-        }
+        if (request.method !== 'POST') return methodNotAllowed('POST');
         const token = env.SCHEDULED_SEND_FLUSH_TOKEN;
         const authorized =
           Boolean(token) &&
@@ -604,10 +594,7 @@ const worker = {
           response =
             request.method === 'POST'
               ? await createSendConfirmation(sql, userId)
-              : Response.json(
-                  { error: 'Method not allowed' },
-                  { status: 405, headers: { Allow: 'POST' } },
-                );
+              : methodNotAllowed('POST');
         } else if (resource === 'follow-up') {
           response = await handleFollowUp(sql, userId, request);
         } else if (resource === 'invitation-reply') {
@@ -620,10 +607,7 @@ const worker = {
           response = await handleScheduled(sql, userId, request);
         } else {
           if (request.method !== 'POST') {
-            response = Response.json(
-              { error: 'Method not allowed' },
-              { status: 405, headers: { Allow: 'POST' } },
-            );
+            response = methodNotAllowed('POST');
           } else {
             response = await handleSend(sql, userId, request, services);
           }

@@ -3,7 +3,7 @@ import { issueSignedToken, presignUrl, put } from '@vercel/blob';
 import { createSql } from '../../../shared/db.js';
 import { hybridSearch } from '../../../shared/meili.js';
 import { validId } from '../../../shared/pagination.js';
-import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
+import { createRouter } from '../../../shared/router.js';
 import { getDailyNoteSeed, putDailyNoteSeed } from './dailyNoteSeed.js';
 import { getDocumentMentions, getDocumentOutgoingLinks } from './documentLinksApi.js';
 import { createDocument, deleteDocument, getDocuments, updateDocument } from './documents.js';
@@ -60,27 +60,6 @@ import { configureOpenAi } from '../../../shared/openai.js';
 const MAX_BODY_BYTES = 4.5 * 1024 * 1024;
 
 /**
- * Reads the JSON body and hands it to `handle`. A body that is too large, not
- * JSON, or otherwise refused by readJsonBody becomes its 4xx response; any
- * other failure propagates to the 500 handler.
- *
- * @param {Request} request
- * @param {(body: any) => Promise<Response> | Response} handle
- * @param {{maxBytes?: number}} [options]
- */
-async function withJsonBody(request, handle, options) {
-  let body;
-  try {
-    body = await readJsonBody(request, options);
-  } catch (error) {
-    const errorResponse = bodyErrorResponse(error);
-    if (errorResponse) return errorResponse;
-    throw error;
-  }
-  return handle(body);
-}
-
-/**
  * Whether the caller is the OWNER_EMAIL mailbox. withUserSql resolves only the
  * caller's id, so the two owner-only routes look the email up themselves; with
  * no OWNER_EMAIL configured nobody is the owner and nothing is read.
@@ -97,421 +76,231 @@ async function isMailboxOwner(sql, userId, env) {
 }
 
 /**
- * Routes GET/POST /tasks, POST /tasks/refresh, GET/PUT /tasks/interests,
- * GET/PUT /tasks/enrichment-settings,
- * POST /task-items/reorder, POST /task-items/interpret,
- * GET/POST/PATCH/DELETE /task-labels, GET/POST/DELETE /task-dependencies,
- * GET/PUT /task-filters,
- * GET/POST /task-comments, PATCH/DELETE /task-comments/:id,
- * GET /task-comments/:id/attachment, GET/PUT /tasks/daily-note-seed, POST /tasks/image-upload, GET /tasks/document-image,
- * GET/PUT/DELETE /tasks/todoist, POST /tasks/todoist/sync,
- * GET /documents/links, GET/POST/PATCH /documents/versions,
- * POST /documents/versions/restore, and
- * GET/POST/PATCH/DELETE /documents — the resources Cookie-Web's api/tasks.js
- * served, previously reached only via
+ * @typedef {{
+ *   url: URL,
+ *   request: Request,
+ *   sql: import('postgres').Sql,
+ *   userId: string,
+ *   env: import('./sentry.js').TasksEnv,
+ * }} TasksContext
+ * @typedef {import('../../../shared/router.js').RouteContext<TasksContext>} Context
+ */
+
+/**
+ * The reporter handlers get for failures they recover from.
+ *
+ * @param {import('./sentry.js').TasksEnv} env
+ * @returns {(operation: string, error: unknown, extra?: Record<string, unknown>) => void}
+ */
+const reportWith = (env) => (operation, error, extra) =>
+  captureHandledException(operation, error, env, extra);
+
+/**
+ * The reporter for the two AI task routes, which never pass extra context.
+ *
+ * @param {import('./sentry.js').TasksEnv} env
+ * @returns {(operation: string, error: unknown) => void}
+ */
+const reportPlain = (env) => (operation, error) => captureHandledException(operation, error, env);
+
+/** @param {Context} context */
+const documentDeps = ({ env }) => ({ env, hybridSearch, captureHandledException });
+
+/**
+ * The owner-only routes answer anyone else with this 403.
+ *
+ * @param {Context} context
+ * @param {string} message
+ * @param {() => Promise<Response>} handle
+ */
+async function ownerOnly({ sql, userId, env }, message, handle) {
+  if (!(await isMailboxOwner(sql, userId, env))) {
+    return Response.json({ error: message }, { status: 403 });
+  }
+  return handle();
+}
+
+/**
+ * GET/POST /tasks and its sub-resources (refresh, interests,
+ * enrichment-settings, daily-note-seed, image-upload, document-image,
+ * todoist), /task-items (with reorder, generate and interpret), /projects,
+ * /task-labels, /task-dependencies, /task-filters, /task-activity,
+ * /task-progress, /task-goals, /task-comments (and /:id, /:id/attachment),
+ * /files (and /:id, /:id/content), and /documents (with links, versions and
+ * versions/restore) — the resources Cookie-Web's api/tasks.js served,
+ * previously reached only via
  * api/tasks.js?resource=(refresh|interests|documents|daily-note-seed|image-upload)
  * to stay under Vercel Hobby's 12-function cap. This Worker has no such
- * limit, so each is its own clean path.
- *
- * @param {URL} url
- * @param {Request} request
- * @param {import('postgres').Sql} sql
- * @param {string} userId
- * @param {import('./sentry.js').TasksEnv} env
+ * limit, so each is its own clean path. Ids in paths must be validId; any
+ * other id is a 404.
  */
-async function route(url, request, sql, userId, env) {
-  const segments = url.pathname.split('/').filter(Boolean);
+const router = createRouter(
+  /** @type {import('../../../shared/router.js').RouteTable<TasksContext>} */ ({
+    'GET /task-activity': ({ sql, userId, url }) => getTaskActivity(sql, userId, url),
+    'GET /task-progress': ({ sql, userId, url }) => getTaskProgress(sql, userId, url),
+    'PUT /task-goals': async ({ sql, userId, body }) => putTaskGoals(sql, userId, await body()),
 
-  if (['task-activity', 'task-progress', 'task-goals'].includes(segments[0])) {
-    if (segments.length !== 1) return Response.json({ error: 'Not Found' }, { status: 404 });
-    const method = segments[0] === 'task-goals' ? 'PUT' : 'GET';
-    if (request.method !== method)
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: method } },
-      );
-    if (segments[0] === 'task-activity') return getTaskActivity(sql, userId, url);
-    if (segments[0] === 'task-progress') return getTaskProgress(sql, userId, url);
-    return withJsonBody(request, (body) => putTaskGoals(sql, userId, body));
-  }
+    'POST /task-items/reorder': async ({ sql, userId, body }) =>
+      reorderTaskItems(sql, userId, await body()),
+    'POST /task-items/generate': async ({ sql, userId, env, body }) =>
+      createAiTask(sql, userId, await body(), env, { report: reportPlain(env) }),
+    'POST /task-items/interpret': async ({ sql, userId, env, body }) =>
+      interpretTask(sql, userId, await body(), env, { report: reportPlain(env) }),
+    'GET /task-items': ({ sql, userId, url }) => getTaskItems(sql, userId, url),
+    'POST /task-items': async ({ sql, userId, env, body }) =>
+      createTaskItem(sql, userId, await body(), env),
+    'PATCH /task-items': async ({ sql, userId, env, body }) =>
+      updateTaskItem(sql, userId, await body(), env),
+    'DELETE /task-items': async ({ sql, userId, env, body }) =>
+      deleteTaskItem(sql, userId, await body(), env, { report: reportWith(env) }),
 
-  if (segments[0] === 'task-items') {
-    const reorder = segments.length === 2 && segments[1] === 'reorder';
-    const generate = segments.length === 2 && segments[1] === 'generate';
-    const interpret = segments.length === 2 && segments[1] === 'interpret';
-    if (segments.length > 1 && !reorder && !interpret && !generate) {
-      return Response.json({ error: 'Not Found' }, { status: 404 });
-    }
-    if ((reorder || interpret || generate) && request.method !== 'POST') {
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'POST' } },
-      );
-    }
-    if (request.method === 'GET') return getTaskItems(sql, userId, url);
-    if (request.method !== 'POST' && request.method !== 'PATCH' && request.method !== 'DELETE') {
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, POST, PATCH, DELETE' } },
-      );
-    }
-    return withJsonBody(request, (body) => {
-      const report = (/** @type {string} */ operation, /** @type {unknown} */ error) =>
-        captureHandledException(operation, error, env);
-      if (generate) return createAiTask(sql, userId, body, env, { report });
-      if (interpret) return interpretTask(sql, userId, body, env, { report });
-      if (reorder) return reorderTaskItems(sql, userId, body);
-      if (request.method === 'POST') return createTaskItem(sql, userId, body, env);
-      if (request.method === 'PATCH') return updateTaskItem(sql, userId, body, env);
-      return deleteTaskItem(sql, userId, body, env, {
-        report: (operation, error, extra) => captureHandledException(operation, error, env, extra),
-      });
-    });
-  }
+    'GET /projects': ({ sql, userId }) => getProjects(sql, userId),
+    'POST /projects': async ({ sql, userId, body }) => createProject(sql, userId, await body()),
+    'PATCH /projects': async ({ sql, userId, body }) => updateProject(sql, userId, await body()),
+    'DELETE /projects': async ({ sql, userId, env, body }) =>
+      deleteProject(sql, userId, await body(), env, { report: reportWith(env) }),
 
-  if (segments[0] === 'projects') {
-    if (segments.length > 1) return Response.json({ error: 'Not Found' }, { status: 404 });
-    if (request.method === 'GET') return getProjects(sql, userId);
-    if (request.method !== 'POST' && request.method !== 'PATCH' && request.method !== 'DELETE') {
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, POST, PATCH, DELETE' } },
-      );
-    }
-    return withJsonBody(request, (body) => {
-      if (request.method === 'POST') return createProject(sql, userId, body);
-      if (request.method === 'PATCH') return updateProject(sql, userId, body);
-      return deleteProject(sql, userId, body, env, {
-        report: (operation, error, extra) => captureHandledException(operation, error, env, extra),
-      });
-    });
-  }
+    'GET /task-labels': ({ sql, userId }) => getTaskLabels(sql, userId),
+    'POST /task-labels': async ({ sql, userId, body }) =>
+      createTaskLabel(sql, userId, await body()),
+    'PATCH /task-labels': async ({ sql, userId, body }) =>
+      updateTaskLabel(sql, userId, await body()),
+    'DELETE /task-labels': async ({ sql, userId, body }) =>
+      deleteTaskLabel(sql, userId, await body()),
 
-  if (segments[0] === 'task-labels') {
-    if (segments.length > 1) return Response.json({ error: 'Not Found' }, { status: 404 });
-    if (request.method === 'GET') return getTaskLabels(sql, userId);
-    if (request.method !== 'POST' && request.method !== 'PATCH' && request.method !== 'DELETE') {
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, POST, PATCH, DELETE' } },
-      );
-    }
-    return withJsonBody(request, (body) => {
-      if (request.method === 'POST') return createTaskLabel(sql, userId, body);
-      if (request.method === 'PATCH') return updateTaskLabel(sql, userId, body);
-      return deleteTaskLabel(sql, userId, body);
-    });
-  }
+    // What a task waits on and what waits on it (taskDependencies.js).
+    'GET /task-dependencies': ({ sql, userId, url }) => getTaskDependencies(sql, userId, url),
+    'POST /task-dependencies': async ({ sql, userId, body }) =>
+      addTaskDependency(sql, userId, await body()),
+    'DELETE /task-dependencies': async ({ sql, userId, body }) =>
+      removeTaskDependency(sql, userId, await body()),
 
-  // What a task waits on and what waits on it (taskDependencies.js).
-  if (segments[0] === 'task-dependencies') {
-    if (segments.length > 1) return Response.json({ error: 'Not Found' }, { status: 404 });
-    if (request.method === 'GET') return getTaskDependencies(sql, userId, url);
-    if (request.method !== 'POST' && request.method !== 'DELETE') {
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, POST, DELETE' } },
-      );
-    }
-    return withJsonBody(request, (body) =>
-      request.method === 'POST'
-        ? addTaskDependency(sql, userId, body)
-        : removeTaskDependency(sql, userId, body),
-    );
-  }
+    // Saved task filters are one document per user, replaced whole at a
+    // revision (taskFilters.js), so the routes are GET and PUT only.
+    'GET /task-filters': ({ sql, userId }) => getTaskFilters(sql, userId),
+    'PUT /task-filters': async ({ sql, userId, body }) => putTaskFilters(sql, userId, await body()),
 
-  // Saved task filters are one document per user, replaced whole at a
-  // revision (taskFilters.js), so the routes are GET and PUT only.
-  if (segments[0] === 'task-filters') {
-    if (segments.length > 1) return Response.json({ error: 'Not Found' }, { status: 404 });
-    if (request.method === 'GET') return getTaskFilters(sql, userId);
-    if (request.method !== 'PUT') {
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, PUT' } },
-      );
-    }
-    return withJsonBody(request, (body) => putTaskFilters(sql, userId, body));
-  }
+    // A task's discussion thread (taskComments.js): the list under
+    // ?task=<id>, one entry under /task-comments/:id, and its bytes under
+    // /task-comments/:id/attachment — the path shapes of /files.
+    'GET /task-comments': ({ sql, userId, url }) => getTaskComments(sql, userId, url),
+    'POST /task-comments': ({ request, sql, userId, env }) =>
+      createTaskComment(request, sql, userId, env, { allowRequest, report: reportWith(env) }),
+    'PATCH /task-comments/:id': async ({ sql, userId, env, params, body }) =>
+      updateTaskComment(sql, userId, params.id, await body(), env, { report: reportWith(env) }),
+    'DELETE /task-comments/:id': ({ sql, userId, env, params }) =>
+      deleteTaskComment(sql, userId, params.id, env, { report: reportWith(env) }),
+    'GET /task-comments/:id/attachment': ({ sql, userId, env, params }) =>
+      getTaskCommentAttachment(sql, userId, params.id, env),
 
-  // A task's discussion thread (taskComments.js): the list under
-  // ?task=<id>, one entry under /task-comments/:id, and its bytes under
-  // /task-comments/:id/attachment — the path shapes of /files.
-  if (segments[0] === 'task-comments') {
-    if (segments.length === 1) {
-      if (request.method === 'GET') return getTaskComments(sql, userId, url);
-      if (request.method === 'POST') {
-        return createTaskComment(request, sql, userId, env, {
-          allowRequest,
-          report: (operation, error, extra) =>
-            captureHandledException(operation, error, env, extra),
-        });
-      }
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, POST' } },
-      );
-    }
-    const id = segments[1];
-    if (!validId(id) || segments.length > 3) {
-      return Response.json({ error: 'Not Found' }, { status: 404 });
-    }
-    if (segments.length === 3) {
-      if (segments[2] !== 'attachment')
-        return Response.json({ error: 'Not Found' }, { status: 404 });
-      if (request.method !== 'GET')
-        return Response.json(
-          { error: 'Method not allowed' },
-          { status: 405, headers: { Allow: 'GET' } },
-        );
-      return getTaskCommentAttachment(sql, userId, id, env);
-    }
-    const report = (operation, error, extra) =>
-      captureHandledException(operation, error, env, extra);
-    if (request.method === 'DELETE') return deleteTaskComment(sql, userId, id, env, { report });
-    if (request.method !== 'PATCH')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'PATCH, DELETE' } },
-      );
-    return withJsonBody(request, (body) =>
-      updateTaskComment(sql, userId, id, body, env, { report }),
-    );
-  }
+    'GET /files': ({ sql, userId, url }) => listFiles(sql, userId, url),
+    'POST /files': ({ request, sql, userId, env }) =>
+      uploadFile(request, sql, userId, env, { allowRequest }),
+    'GET /files/:id': ({ sql, userId, params }) => getFile(sql, userId, params.id),
+    'PATCH /files/:id': async ({ sql, userId, params, body }) =>
+      updateFile(sql, userId, params.id, await body()),
+    'DELETE /files/:id': ({ sql, userId, env, params }) =>
+      deleteFile(sql, userId, params.id, env, { report: reportWith(env) }),
+    'GET /files/:id/content': ({ sql, userId, env, params }) =>
+      getFileContent(sql, userId, params.id, env),
 
-  if (segments[0] === 'files') {
-    if (segments.length === 1) {
-      if (request.method === 'GET') return listFiles(sql, userId, url);
-      if (request.method === 'POST') return uploadFile(request, sql, userId, env, { allowRequest });
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, POST' } },
-      );
-    }
-    const id = segments[1];
-    if (!validId(id) || segments.length > 3) {
-      return Response.json({ error: 'Not Found' }, { status: 404 });
-    }
-    if (segments.length === 3) {
-      if (segments[2] !== 'content') return Response.json({ error: 'Not Found' }, { status: 404 });
-      if (request.method !== 'GET')
-        return Response.json(
-          { error: 'Method not allowed' },
-          { status: 405, headers: { Allow: 'GET' } },
-        );
-      return getFileContent(sql, userId, id, env);
-    }
-    if (request.method === 'GET') return getFile(sql, userId, id);
-    if (request.method === 'DELETE') {
-      return deleteFile(sql, userId, id, env, {
-        report: (operation, error, extra) => captureHandledException(operation, error, env, extra),
-      });
-    }
-    if (request.method !== 'PATCH')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, PATCH, DELETE' } },
-      );
-    return withJsonBody(request, (body) => updateFile(sql, userId, id, body));
-  }
-
-  if (segments[0] === 'documents') {
-    if (segments.length === 2 && segments[1] === 'links') {
-      if (request.method !== 'GET')
-        return Response.json(
-          { error: 'Method not allowed' },
-          { status: 405, headers: { Allow: 'GET' } },
-        );
-      return url.searchParams.has('document')
+    'GET /documents/links': ({ sql, userId, url }) =>
+      url.searchParams.has('document')
         ? getDocumentOutgoingLinks(sql, userId, url)
-        : getDocumentMentions(sql, userId, url);
-    }
-    const deps = { env, hybridSearch, captureHandledException };
+        : getDocumentMentions(sql, userId, url),
     // Version history (documentVersions.js): list/read, name and rename, and
     // restore.
-    if (segments.length === 3 && segments[1] === 'versions' && segments[2] === 'restore') {
-      if (request.method !== 'POST')
-        return Response.json(
-          { error: 'Method not allowed' },
-          { status: 405, headers: { Allow: 'POST' } },
-        );
-      return withJsonBody(request, (body) => restoreDocumentVersion(sql, userId, body, deps, env));
-    }
-    if (segments.length === 2 && segments[1] === 'versions') {
-      if (request.method === 'GET') return getDocumentVersions(sql, userId, url);
-      if (request.method !== 'POST' && request.method !== 'PATCH')
-        return Response.json(
-          { error: 'Method not allowed' },
-          { status: 405, headers: { Allow: 'GET, POST, PATCH' } },
-        );
-      return withJsonBody(request, (body) =>
-        request.method === 'POST'
-          ? nameDocumentVersion(sql, userId, body)
-          : renameDocumentVersion(sql, userId, body),
-      );
-    }
-    if (segments.length > 1) return Response.json({ error: 'Not Found' }, { status: 404 });
-    if (request.method === 'GET') return getDocuments(sql, userId, url, deps);
-    if (request.method !== 'POST' && request.method !== 'PATCH' && request.method !== 'DELETE') {
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, POST, PATCH, DELETE' } },
-      );
-    }
-    return withJsonBody(
-      request,
-      (body) => {
-        if (request.method === 'POST') return createDocument(sql, userId, body, deps, env);
-        // A tag's icon and colour belong to the tag, not to one document.
-        if (request.method === 'PATCH' && body?.kind === 'tag')
-          return updateTagStyle(sql, userId, body);
-        if (request.method === 'PATCH') return updateDocument(sql, userId, body, deps, env);
-        return deleteDocument(sql, userId, body, env);
-      },
-      { maxBytes: MAX_BODY_BYTES },
-    );
-  }
+    'POST /documents/versions/restore': async (context) =>
+      restoreDocumentVersion(
+        context.sql,
+        context.userId,
+        await context.body(),
+        documentDeps(context),
+        context.env,
+      ),
+    'GET /documents/versions': ({ sql, userId, url }) => getDocumentVersions(sql, userId, url),
+    'POST /documents/versions': async ({ sql, userId, body }) =>
+      nameDocumentVersion(sql, userId, await body()),
+    'PATCH /documents/versions': async ({ sql, userId, body }) =>
+      renameDocumentVersion(sql, userId, await body()),
+    'GET /documents': (context) =>
+      getDocuments(context.sql, context.userId, context.url, documentDeps(context)),
+    'POST /documents': async (context) =>
+      createDocument(
+        context.sql,
+        context.userId,
+        await context.body({ maxBytes: MAX_BODY_BYTES }),
+        documentDeps(context),
+        context.env,
+      ),
+    'PATCH /documents': async (context) => {
+      const { sql, userId, env } = context;
+      const body = await context.body({ maxBytes: MAX_BODY_BYTES });
+      // A tag's icon and colour belong to the tag, not to one document.
+      if (body?.kind === 'tag') return updateTagStyle(sql, userId, body);
+      return updateDocument(sql, userId, body, documentDeps(context), env);
+    },
+    'DELETE /documents': async ({ sql, userId, env, body }) =>
+      deleteDocument(sql, userId, await body({ maxBytes: MAX_BODY_BYTES }), env),
 
-  // Todoist sync (todoistSettings.js): the connection under /tasks/todoist
-  // and a manual run under /tasks/todoist/sync, the one three-segment path
-  // in this Worker.
-  if (segments[0] === 'tasks' && segments[1] === 'todoist') {
-    if (segments.length === 3 && segments[2] === 'sync') {
-      if (request.method !== 'POST')
-        return Response.json(
-          { error: 'Method not allowed' },
-          { status: 405, headers: { Allow: 'POST' } },
-        );
-      return postTodoistSync(sql, userId, env);
-    }
-    if (segments.length !== 2) return Response.json({ error: 'Not Found' }, { status: 404 });
-    if (request.method === 'GET') return getTodoistSettings(sql, userId, env);
-    if (request.method === 'DELETE') return deleteTodoistSettings(sql, userId);
-    if (request.method !== 'PUT')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, PUT, DELETE' } },
-      );
-    return withJsonBody(request, (body) => putTodoistSettings(sql, userId, body, env));
-  }
+    // Todoist sync (todoistSettings.js): the connection under /tasks/todoist
+    // and a manual run under /tasks/todoist/sync.
+    'POST /tasks/todoist/sync': ({ sql, userId, env }) => postTodoistSync(sql, userId, env),
+    'GET /tasks/todoist': ({ sql, userId, env }) => getTodoistSettings(sql, userId, env),
+    'PUT /tasks/todoist': async ({ sql, userId, env, body }) =>
+      putTodoistSettings(sql, userId, await body(), env),
+    'DELETE /tasks/todoist': ({ sql, userId }) => deleteTodoistSettings(sql, userId),
 
-  if (segments[0] !== 'tasks' || segments.length > 2) {
-    return Response.json({ error: 'Not Found' }, { status: 404 });
-  }
-  const sub = segments[1];
-  if (
-    sub &&
-    ![
-      'refresh',
-      'interests',
-      'enrichment-settings',
-      'daily-note-seed',
-      'image-upload',
-      'document-image',
-    ].includes(sub)
-  ) {
-    return Response.json({ error: 'Not Found' }, { status: 404 });
-  }
-
-  if (sub === 'refresh') {
-    if (request.method !== 'POST')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'POST' } },
-      );
     // The enricher rebuilds state for the fixed OWNER_EMAIL mailbox, so only
     // that owner may trigger it — any other provisioned account would be
     // spending the owner's AI budget and racing the owner's generated state.
-    if (!(await isMailboxOwner(sql, userId, env))) {
-      return Response.json({ error: 'Refresh is limited to the mailbox owner' }, { status: 403 });
-    }
     // `scheduled=1` is the AI Today automation's run (cookie-web-automations):
     // the same rebuild, except that a news round-up already built today is
     // kept, as it was when data-enricher ran on its own cron.
-    return postRefresh(sql, userId, env.ENRICHER, env.ENRICHER_TRIGGER_TOKEN, {
-      scheduled: url.searchParams.get('scheduled') === '1',
-    });
-  }
-
-  if (sub === 'enrichment-settings') {
-    if (request.method !== 'GET' && request.method !== 'PUT') {
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, PUT' } },
-      );
-    }
-    if (!(await isMailboxOwner(sql, userId, env))) {
-      return Response.json(
-        { error: 'AI Today settings are limited to the mailbox owner' },
-        { status: 403 },
-      );
-    }
-    if (request.method === 'GET') return getEnrichmentSettings(sql, userId);
-    return withJsonBody(request, (body) => putEnrichmentSettings(sql, userId, body));
-  }
-
-  if (sub === 'image-upload') {
-    if (request.method !== 'POST')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'POST' } },
-      );
-    return postImageUpload(
-      request,
-      {
-        put,
-        allowRequest,
+    'POST /tasks/refresh': (context) =>
+      ownerOnly(context, 'Refresh is limited to the mailbox owner', () =>
+        postRefresh(
+          context.sql,
+          context.userId,
+          context.env.ENRICHER,
+          context.env.ENRICHER_TRIGGER_TOKEN,
+          {
+            scheduled: context.url.searchParams.get('scheduled') === '1',
+          },
+        ),
+      ),
+    'GET /tasks/enrichment-settings': (context) =>
+      ownerOnly(context, 'AI Today settings are limited to the mailbox owner', () =>
+        getEnrichmentSettings(context.sql, context.userId),
+      ),
+    'PUT /tasks/enrichment-settings': (context) =>
+      ownerOnly(context, 'AI Today settings are limited to the mailbox owner', async () =>
+        putEnrichmentSettings(context.sql, context.userId, await context.body()),
+      ),
+    'POST /tasks/image-upload': ({ request, sql, userId, env }) =>
+      postImageUpload(
+        request,
+        { put, allowRequest, sql, userId, report: reportPlain(env) },
+        env.BLOB_READ_WRITE_TOKEN,
+      ),
+    'GET /tasks/document-image': ({ url, sql, userId, env }) =>
+      getDocumentImageUrl(url, userId, {
+        issueSignedToken,
+        presignUrl,
         sql,
-        userId,
-        report: (operation, error) => captureHandledException(operation, error, env),
-      },
-      env.BLOB_READ_WRITE_TOKEN,
-    );
-  }
-
-  if (sub === 'document-image') {
-    if (request.method !== 'GET')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET' } },
-      );
-    return getDocumentImageUrl(url, userId, {
-      issueSignedToken,
-      presignUrl,
-      sql,
-      token: env.BLOB_READ_WRITE_TOKEN,
-    });
-  }
-
-  if (sub === 'interests') {
-    if (request.method === 'GET') return getInterests(sql, userId);
-    if (request.method !== 'PUT')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, PUT' } },
-      );
-    return withJsonBody(request, (body) => putInterests(sql, userId, body));
-  }
-
-  if (sub === 'daily-note-seed') {
-    if (request.method === 'GET') return getDailyNoteSeed(sql, userId);
-    if (request.method !== 'PUT')
-      return Response.json(
-        { error: 'Method not allowed' },
-        { status: 405, headers: { Allow: 'GET, PUT' } },
-      );
-    return withJsonBody(request, (body) => putDailyNoteSeed(sql, userId, body));
-  }
-
-  // /tasks itself
-  if (request.method === 'GET') return getTasks(sql, userId, url);
-  if (request.method !== 'POST')
-    return Response.json(
-      { error: 'Method not allowed' },
-      { status: 405, headers: { Allow: 'GET, POST' } },
-    );
-  return withJsonBody(request, (body) => postTasks(sql, userId, body, env));
-}
+        token: env.BLOB_READ_WRITE_TOKEN,
+      }),
+    'GET /tasks/interests': ({ sql, userId }) => getInterests(sql, userId),
+    'PUT /tasks/interests': async ({ sql, userId, body }) =>
+      putInterests(sql, userId, await body()),
+    'GET /tasks/daily-note-seed': ({ sql, userId }) => getDailyNoteSeed(sql, userId),
+    'PUT /tasks/daily-note-seed': async ({ sql, userId, body }) =>
+      putDailyNoteSeed(sql, userId, await body()),
+    'GET /tasks': ({ sql, userId, url }) => getTasks(sql, userId, url),
+    'POST /tasks': async ({ sql, userId, env, body }) => postTasks(sql, userId, await body(), env),
+  }),
+  { params: { id: validId } },
+);
 
 /**
  * A request's deferred search jobs — and the one other thing that waits for
@@ -568,7 +357,7 @@ const { worker, Internal } = createApiWorker({
         searchSyncedRoots: indexing.syncedRoots,
         deferSearchSync: indexing.defer,
       };
-      const routed = await route(url, request, sql, userId, requestEnv);
+      const routed = await router.handle({ url, request, sql, userId, env: requestEnv });
       if (indexing.size()) {
         ctx.waitUntil(
           (async () => {

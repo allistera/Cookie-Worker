@@ -1,5 +1,5 @@
 import { validId } from '../../../shared/pagination.js';
-import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
+import { withJsonBody } from '../../../shared/read-body.js';
 
 const MAX_NOTE_LENGTH = 10_000;
 
@@ -105,13 +105,7 @@ export async function handlePrivateNotes(request, sql, userId) {
   if (request.method !== 'POST' && request.method !== 'PATCH') {
     return new Response(null, { status: 405, headers: { Allow: 'GET, POST, PATCH, DELETE' } });
   }
-  let input;
-  try {
-    input = await readJsonBody(request);
-  } catch (error) {
-    const response = bodyErrorResponse(error);
-    if (response) return response;
-    throw error;
-  }
-  return request.method === 'POST' ? create(sql, userId, input) : update(sql, userId, input);
+  return withJsonBody(request, (input) =>
+    request.method === 'POST' ? create(sql, userId, input) : update(sql, userId, input),
+  );
 }
