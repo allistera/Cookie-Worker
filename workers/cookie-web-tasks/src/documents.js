@@ -441,7 +441,8 @@ export async function createDocument(sql, userId, body, deps, env = {}) {
                     created_at, updated_at
         `;
         // A copied template can carry links; a blank document has none to index.
-        if (blocks.length) await replaceDocumentLinks(sql, userId, rows[0].id, blocks, { isNew: true });
+        if (blocks.length)
+          await replaceDocumentLinks(sql, userId, rows[0].id, blocks, { isNew: true });
         return rows;
       },
     );
