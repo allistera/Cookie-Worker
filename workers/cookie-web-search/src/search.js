@@ -107,6 +107,10 @@ export function fetchSearchEmails(sql, userId, ids) {
            m.subject, m.snippet,
            m.sent_at, m.is_unread, m.is_starred,
            m.is_sent, m.is_archived, m.scheduled_for, m.follow_up_at, ai.spam_score, ai.spam_verdict,
+           -- Email Expiry: when the sweep will delete the message, for the list
+           -- marker. Gated on expiry_type so only classified mail pays for the
+           -- function; starred/kept/sent mail yields NULL from it already.
+           CASE WHEN ai.expiry_type IS NOT NULL THEN message_expires_at(m.id) END AS expires_at,
            BOOL_OR(
              NULLIF(BTRIM(t.ai_summary), '') IS NOT NULL
              AND t.ai_summary_message_id = (
@@ -139,7 +143,7 @@ export function fetchSearchEmails(sql, userId, ids) {
       AND NOT m.is_deleted
       AND m.screening_status = 'allowed'
       AND m.id = ANY(${ids}::uuid[])
-    GROUP BY m.id, ai.spam_score, ai.spam_verdict, c.id
+    GROUP BY m.id, ai.spam_score, ai.spam_verdict, ai.expiry_type, c.id
   `;
 }
 

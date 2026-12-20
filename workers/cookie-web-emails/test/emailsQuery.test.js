@@ -53,6 +53,15 @@ describe('fetchEmails', () => {
     expect(capture.query()).toContain('ai.preview AS ai_preview');
     expect(capture.query()).toContain('LIMIT ?');
   });
+  test('returns expires_at only for messages the classifier gave an expiry type', () => {
+    const capture = captureQuery();
+    fetchEmails(capture.sql, USER_ID, 50, null, 'inbox');
+    const query = capture.query();
+    expect(query).toContain(
+      'CASE WHEN ai.expiry_type IS NOT NULL THEN message_expires_at(m.id) END AS expires_at',
+    );
+    expect(query).toMatch(/GROUP BY m\.id,[^\n]*ai\.expiry_type/);
+  });
   test.each([
     ['screening', 'held'],
     ['blocked', 'blocked'],
@@ -142,7 +151,7 @@ describe('fetchEmails', () => {
     expect(capture.query()).toContain('m.scheduled_for > now()');
     expect(capture.query()).not.toContain("? = 'snoozed'");
     expect(capture.query()).toContain(
-      'GROUP BY m.id, ai.spam_score, ai.spam_verdict, ai.priority, ai.status, ai.enrichment_attempts, ai.preview, c.id',
+      'GROUP BY m.id, ai.spam_score, ai.spam_verdict, ai.priority, ai.status, ai.enrichment_attempts, ai.preview, ai.expiry_type, c.id',
     );
   });
 

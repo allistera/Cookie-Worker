@@ -79,6 +79,23 @@ describe('handleList', () => {
     expect(body.nextCursor).toBe('2026-08-02T00:00:00.000Z|11111111-1111-4111-8111-111111111111');
   });
 
+  test('passes expires_at through, including NULL for mail that will not expire', async () => {
+    const rows = [
+      {
+        id: 'a',
+        sent_at: new Date(),
+        sort_at: new Date(),
+        expires_at: new Date('2026-12-23T00:00:00Z'),
+      },
+      { id: 'b', sent_at: new Date(), sort_at: new Date(), expires_at: null },
+    ];
+    const response = await handleList(stubSql(rows), USER_ID, listUrl('?limit=50'));
+
+    const body = await response.json();
+    expect(body.emails[0].expires_at).toBe('2026-12-23T00:00:00.000Z');
+    expect(body.emails[1].expires_at).toBeNull();
+  });
+
   test('flags read receipts as available only for the sent folder', async () => {
     const response = await handleList(stubSql(), USER_ID, listUrl('?folder=sent'));
     expect((await response.json()).readReceiptsAvailable).toBe(true);
