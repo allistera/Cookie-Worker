@@ -1,0 +1,169 @@
+{
+  "$comment": "Deploy manifest: one entry per workers/<name>/ directory, read by scripts/deploy.mjs (the Deploy workflow) and checked against every wrangler.jsonc by test/repository/manifest.test.js. `secrets` maps each Worker secret the Deploy workflow synchronizes to the GitHub secret that holds its value; every GitHub secret named here must also be in deploy.yml's env. `unsyncedSecrets` are set once with `wrangler secret put` and kept by Cloudflare across deploys: listing one under `secrets` without a GitHub value would fail that Worker's deploy. `healthUrl` is checked after each deploy (null: no public /health). `tier` orders `all`: lower tiers first, and a Worker binding another's entrypoint must sit in a higher tier than it.",
+  "workers": [
+    {
+      "name": "cookie-web-ai",
+      "tier": 1,
+      "healthUrl": "https://ai-api.infinitywave.online/health",
+      "secrets": { "OPENAI_API_KEY": "OPENAI_API_KEY", "SENTRY_DSN": "SENTRY_DSN" }
+    },
+    {
+      "name": "cookie-web-calendar",
+      "tier": 1,
+      "healthUrl": "https://calendar-api.infinitywave.online/health",
+      "secrets": { "OPENAI_API_KEY": "OPENAI_API_KEY", "SENTRY_DSN": "SENTRY_DSN" },
+      "unsyncedSecrets": {
+        "GOOGLE_CLIENT_ID": "Without the Google secrets the Worker reports Google Calendar as not configured and everything else works (README, \"Google Calendar\").",
+        "GOOGLE_CLIENT_SECRET": "See GOOGLE_CLIENT_ID.",
+        "GOOGLE_TOKEN_ENCRYPTION_KEY": "See GOOGLE_CLIENT_ID."
+      }
+    },
+    {
+      "name": "cookie-web-drafts",
+      "tier": 1,
+      "healthUrl": "https://drafts-api.infinitywave.online/health",
+      "secrets": { "SENTRY_DSN": "SENTRY_DSN" }
+    },
+    {
+      "name": "cookie-web-emails",
+      "tier": 1,
+      "healthUrl": "https://emails-api.infinitywave.online/health",
+      "secrets": { "SENTRY_DSN": "SENTRY_DSN" }
+    },
+    {
+      "name": "cookie-web-labels",
+      "tier": 1,
+      "healthUrl": "https://labels-api.infinitywave.online/health",
+      "secrets": { "SENTRY_DSN": "SENTRY_DSN" }
+    },
+    {
+      "name": "cookie-web-messages",
+      "tier": 1,
+      "healthUrl": "https://messages-api.infinitywave.online/health",
+      "secrets": {
+        "SENTRY_DSN": "SENTRY_DSN",
+        "BLOB_READ_WRITE_TOKEN": "BLOB_READ_WRITE_TOKEN",
+        "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY",
+        "OPENAI_API_KEY": "OPENAI_API_KEY"
+      },
+      "unsyncedSecrets": {
+        "RESEND_API_KEY": "Unsubscribe falls back to a manual link or mailto: URI without it. Set it if mailto unsubscribe sends should go live."
+      }
+    },
+    {
+      "name": "cookie-web-notifications",
+      "tier": 1,
+      "healthUrl": "https://notifications-api.infinitywave.online/health",
+      "secrets": { "SENTRY_DSN": "SENTRY_DSN" },
+      "unsyncedSecrets": {
+        "NTFY_TOKEN_ENCRYPTION_KEY": "Without it ntfy still works for topics that need no access token, and Settings hides the token field (README, \"ntfy notifications\")."
+      }
+    },
+    {
+      "name": "cookie-web-receipts",
+      "tier": 1,
+      "healthUrl": "https://receipts-api.infinitywave.online/health",
+      "secrets": { "SENTRY_DSN": "SENTRY_DSN" }
+    },
+    {
+      "name": "cookie-web-search",
+      "tier": 1,
+      "healthUrl": "https://search-api.infinitywave.online/health",
+      "secrets": {
+        "OPENAI_API_KEY": "OPENAI_API_KEY",
+        "SENTRY_DSN": "SENTRY_DSN",
+        "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY",
+        "MEILISEARCH_CHAT_API_KEY": "MEILISEARCH_CHAT_API_KEY"
+      }
+    },
+    {
+      "name": "cookie-web-send",
+      "tier": 1,
+      "healthUrl": "https://send-api.infinitywave.online/health",
+      "secrets": {
+        "SCHEDULED_SEND_FLUSH_TOKEN": "COOKIE_WEB_FLUSH_TOKEN",
+        "SENTRY_DSN": "SENTRY_DSN",
+        "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY",
+        "BLOB_READ_WRITE_TOKEN": "BLOB_READ_WRITE_TOKEN"
+      },
+      "unsyncedSecrets": {
+        "RESEND_API_KEY": "No GitHub secret exists (Vercel marked it sensitive, so it cannot be exported). Set once with `wrangler secret put`.",
+        "EMAIL_FROM": "See RESEND_API_KEY."
+      }
+    },
+    {
+      "name": "cookie-web-tasks",
+      "tier": 1,
+      "healthUrl": "https://tasks-api.infinitywave.online/health",
+      "secrets": {
+        "OPENAI_API_KEY": "OPENAI_API_KEY",
+        "ENRICHER_TRIGGER_TOKEN": "HTTP_TRIGGER_TOKEN",
+        "BLOB_READ_WRITE_TOKEN": "BLOB_READ_WRITE_TOKEN",
+        "SENTRY_DSN": "SENTRY_DSN",
+        "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY"
+      },
+      "unsyncedSecrets": {
+        "TODOIST_TOKEN_ENCRYPTION_KEY": "Without it the Todoist routes report the feature as not configured and everything else works (README, \"Todoist sync\")."
+      }
+    },
+    {
+      "name": "cookie-web-automations",
+      "tier": 2,
+      "healthUrl": "https://automations-api.infinitywave.online/health",
+      "secrets": { "OPENAI_API_KEY": "OPENAI_API_KEY", "SENTRY_DSN": "SENTRY_DSN" },
+      "unsyncedSecrets": {
+        "MCP_TOKEN_ENCRYPTION_KEY": "Without it the MCP connection sign-in routes report the feature as not configured and everything else works (README, \"MCP connections\")."
+      }
+    },
+    {
+      "name": "cookie-mcp",
+      "tier": 2,
+      "healthUrl": "https://mcp.infinitywave.online/health",
+      "secrets": { "SENTRY_DSN": "SENTRY_DSN" }
+    },
+    {
+      "name": "blog-email-publish",
+      "tier": 3,
+      "healthUrl": null,
+      "secrets": { "SENTRY_DSN": "SENTRY_DSN" },
+      "unsyncedSecrets": {
+        "BLOG_GITHUB_TOKEN": "No GitHub secret. Without it the Worker accepts mail and reports that it cannot publish (README, \"Blog email publishing\")."
+      }
+    },
+    {
+      "name": "mail-app-ingest",
+      "tier": 3,
+      "healthUrl": null,
+      "secrets": {
+        "OPENAI_API_KEY": "OPENAI_API_KEY",
+        "SENTRY_DSN": "SENTRY_DSN",
+        "BLOB_READ_WRITE_TOKEN": "BLOB_READ_WRITE_TOKEN",
+        "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY"
+      }
+    },
+    {
+      "name": "data-enricher",
+      "tier": 3,
+      "healthUrl": null,
+      "secrets": {
+        "OPENAI_API_KEY": "OPENAI_API_KEY",
+        "HTTP_TRIGGER_TOKEN": "HTTP_TRIGGER_TOKEN",
+        "SENTRY_DSN": "SENTRY_DSN"
+      },
+      "unsyncedSecrets": {
+        "PRODUCT_HUNT_TOKEN": "Optional, for the news round-up.",
+        "GITHUB_API_TOKEN": "Optional, for the news round-up."
+      }
+    },
+    {
+      "name": "scheduled-send-flusher",
+      "tier": 3,
+      "healthUrl": null,
+      "secrets": {
+        "COOKIE_WEB_FLUSH_TOKEN": "COOKIE_WEB_FLUSH_TOKEN",
+        "HTTP_TRIGGER_TOKEN": "HTTP_TRIGGER_TOKEN",
+        "SENTRY_DSN": "SENTRY_DSN"
+      }
+    }
+  ]
+}

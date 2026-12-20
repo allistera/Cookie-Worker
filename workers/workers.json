@@ -1,0 +1,15 @@
+{
+  "cookie-mcp": "https://mcp.infinitywave.online",
+  "cookie-web-ai": "https://ai-api.infinitywave.online",
+  "cookie-web-automations": "https://automations-api.infinitywave.online",
+  "cookie-web-calendar": "https://calendar-api.infinitywave.online",
+  "cookie-web-drafts": "https://drafts-api.infinitywave.online",
+  "cookie-web-emails": "https://emails-api.infinitywave.online",
+  "cookie-web-labels": "https://labels-api.infinitywave.online",
+  "cookie-web-messages": "https://messages-api.infinitywave.online",
+  "cookie-web-notifications": "https://notifications-api.infinitywave.online",
+  "cookie-web-receipts": "https://receipts-api.infinitywave.online",
+  "cookie-web-search": "https://search-api.infinitywave.online",
+  "cookie-web-send": "https://send-api.infinitywave.online",
+  "cookie-web-tasks": "https://tasks-api.infinitywave.online"
+}
