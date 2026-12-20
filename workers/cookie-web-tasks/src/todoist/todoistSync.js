@@ -701,6 +701,28 @@ export async function applySync(sql, userId, plan, options = {}) {
     }
   }
 
+  // A sub-task lives in its parent's project (migration 0065). The upserts
+  // above move the mirrors Todoist moved, sub-tasks included, but a sub-task
+  // written in Cookie under a mirror is not in the plan, so it is carried
+  // along here, at any depth, as updateTaskItem carries a moved subtree.
+  if (plan.tasks.length) {
+    await sql`
+      WITH RECURSIVE carried AS (
+        SELECT c.id, p.project_id FROM task_items c
+        JOIN task_items p ON p.id = c.parent_id AND p.user_id = ${userId}
+        WHERE c.user_id = ${userId} AND c.todoist_id IS NULL AND p.todoist_id IS NOT NULL
+        UNION
+        SELECT c.id, carried.project_id FROM task_items c
+        JOIN carried ON c.parent_id = carried.id
+        WHERE c.user_id = ${userId} AND c.todoist_id IS NULL
+      )
+      UPDATE task_items t SET project_id = carried.project_id, updated_at = now()
+      FROM carried
+      WHERE t.id = carried.id AND t.user_id = ${userId}
+        AND t.project_id IS DISTINCT FROM carried.project_id
+    `;
+  }
+
   const keptTasks = new Set(plan.tasks.map((task) => task.todoistId));
   const keptSections = new Set(plan.sections.map((section) => section.todoistId));
   /** @type {{todoist_id: string, completed_at: string}[]} */
