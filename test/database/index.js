@@ -27,6 +27,11 @@ function migratedTemplate() {
   );
 }
 
+/** @returns {string} */
+function runPrefix() {
+  return /** @type {string} */ (/** @type {(key: string) => unknown} */ (inject)('testRunPrefix'));
+}
+
 /** True when the global setup built the migrated template (TEST_DATABASE_URL is set). */
 export function hasTestDatabase() {
   return Boolean(migratedTemplate());
@@ -66,7 +71,7 @@ function handle(name) {
 export async function createMigratedDatabase(label) {
   const template = migratedTemplate();
   if (!template) throw new Error('No test database: set TEST_DATABASE_URL');
-  const name = uniqueDatabaseName(label);
+  const name = uniqueDatabaseName(runPrefix(), label);
   await withAdmin((admin) => admin.unsafe(`CREATE DATABASE ${name} TEMPLATE ${template}`));
   return handle(name);
 }
@@ -83,7 +88,7 @@ export async function createMigratedDatabase(label) {
  */
 export async function createDatabaseBefore(label, migration) {
   if (!migratedTemplate()) throw new Error('No test database: set TEST_DATABASE_URL');
-  const name = uniqueDatabaseName(label);
+  const name = uniqueDatabaseName(runPrefix(), label);
   await withAdmin((admin) => admin.unsafe(`CREATE DATABASE ${name}`));
   await bootstrapDatabase(name);
   applyMigrations(name, { before: migration });

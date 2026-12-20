@@ -18,9 +18,23 @@ import postgres from 'postgres';
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../migrations/', import.meta.url));
 const STAND_INS = fileURLToPath(new URL('./supabase-stand-ins.sql', import.meta.url));
 
-/** Every database this harness creates starts with this, so a run can clear its leftovers. */
+// Several runs can share one server (parallel worktrees), so every database
+// a run creates is named cookie_test_<started>_<random>_..., where <started>
+// is the run's start in base-36 seconds. A run drops only its own databases,
+// and sweeps another run's only once it is older than STALE_AFTER_SECONDS.
 const PREFIX = 'cookie_test_';
-export const MIGRATED_TEMPLATE = `${PREFIX}migrated`;
+const STALE_AFTER_SECONDS = 6 * 60 * 60;
+
+/** A new run's prefix, e.g. cookie_test_tg1x2c_k3f9_. */
+export function newRunPrefix() {
+  const started = Math.floor(Date.now() / 1000).toString(36);
+  return `${PREFIX}${started}_${Math.random().toString(36).slice(2, 6)}_`;
+}
+
+/** @param {string} runPrefix */
+export function templateName(runPrefix) {
+  return `${runPrefix}migrated`;
+}
 
 /** Migration files in the order migrate.sh applies them (its `[0-9]*.sql` glob). */
 export const MIGRATION_FILES = readdirSync(MIGRATIONS_DIR)
@@ -49,13 +63,16 @@ export function databaseUrl(database) {
   return url.toString();
 }
 
-/** @param {string} label */
-export function uniqueDatabaseName(label) {
+/**
+ * @param {string} runPrefix
+ * @param {string} label
+ */
+export function uniqueDatabaseName(runPrefix, label) {
   const slug = label
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
-    .slice(0, 30);
-  return `${PREFIX}${slug}_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
+    .slice(0, 24);
+  return `${runPrefix}${slug}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
 /**
@@ -67,15 +84,19 @@ export async function dropDatabase(admin, database) {
 }
 
 /**
- * Drops what an earlier, interrupted run left behind (never the template
- * while it is in use: called only before it is rebuilt and after the run).
+ * Drops this run's databases, and those of runs that started more than
+ * STALE_AFTER_SECONDS ago (interrupted ones). Never another live run's.
  * @param {import('postgres').Sql} admin
+ * @param {string} runPrefix
  */
-export async function dropTestDatabases(admin) {
-  const rows = await admin`
-    SELECT datname FROM pg_database
-    WHERE starts_with(datname, ${PREFIX}) AND datname <> ${MIGRATED_TEMPLATE}`;
-  for (const { datname } of rows) await dropDatabase(admin, datname);
+export async function dropTestDatabases(admin, runPrefix) {
+  const rows = await admin`SELECT datname FROM pg_database WHERE starts_with(datname, ${PREFIX})`;
+  const now = Date.now() / 1000;
+  for (const { datname } of rows) {
+    const started = parseInt(datname.slice(PREFIX.length).split('_')[0], 36);
+    const stale = Number.isFinite(started) && now - started > STALE_AFTER_SECONDS;
+    if (datname.startsWith(runPrefix) || stale) await dropDatabase(admin, datname);
+  }
 }
 
 /**
@@ -85,10 +106,11 @@ export async function dropTestDatabases(admin) {
 export async function bootstrapDatabase(database) {
   const sql = postgres(databaseUrl(database), { max: 1, onnotice: () => {} });
   try {
-    // The roles are server-wide, so two databases bootstrapped at once could
-    // both try to create them.
+    // The roles and their settings are server-wide, so databases bootstrapped
+    // at once (by parallel suites or runs) would race to change them. The key
+    // is migrate.sh's, whose 0112 alters the same role.
     await sql.begin(async (tx) => {
-      await tx`SELECT pg_advisory_xact_lock(727170102)`;
+      await tx`SELECT pg_advisory_xact_lock(727170101)`;
       await tx.unsafe(readFileSync(STAND_INS, 'utf8'));
     });
   } finally {

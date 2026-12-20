@@ -244,8 +244,10 @@ describe.skipIf(!hasTestDatabase())(
       await sql`UPDATE messages SET search_indexed_at = now(), is_unread = false WHERE id = ${message.id}`;
       expect(await sql`SELECT count(*)::int AS count FROM realtime.pings`).toEqual([{ count: 1 }]);
     });
-    // 0090 dropped the resolver's SET search_path so it could be inlined;
-    // 0109 pinned it again (pg_catalog, public), which is what production has.
+    // 0090 dropped the resolver's SET search_path so the planner could inline
+    // it. 0109 deliberately re-added SET search_path = pg_catalog, public
+    // (security hardening), undoing that inlining; this pins what production
+    // has. Whether to restore inlining is left to a follow-up.
     it('drops the unused search columns and trigram indexes, and pins the resolver search path', async () => {
       const [state] = await sql`SELECT
       (SELECT count(*)::int FROM information_schema.columns

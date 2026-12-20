@@ -10,12 +10,12 @@
 import process from 'node:process';
 import postgres from 'postgres';
 import {
-  MIGRATED_TEMPLATE,
   adminUrl,
   applyMigrations,
   bootstrapDatabase,
-  dropDatabase,
   dropTestDatabases,
+  newRunPrefix,
+  templateName,
 } from './server.js';
 
 /** @param {import('vitest/node').TestProject} project */
@@ -26,25 +26,27 @@ export default async function setup(project) {
     return;
   }
 
+  // This run's own names, so runs sharing the server never touch each other.
+  const runPrefix = newRunPrefix();
+  const template = templateName(runPrefix);
   const admin = postgres(url, { max: 1, onnotice: () => {} });
   try {
-    await dropTestDatabases(admin);
-    await dropDatabase(admin, MIGRATED_TEMPLATE);
-    await admin.unsafe(`CREATE DATABASE ${MIGRATED_TEMPLATE}`);
+    await dropTestDatabases(admin, runPrefix);
+    await admin.unsafe(`CREATE DATABASE ${template}`);
   } finally {
     await admin.end();
   }
-  await bootstrapDatabase(MIGRATED_TEMPLATE);
+  await bootstrapDatabase(template);
   // Fails the whole run when any migration does not apply cleanly on top of
   // the ones before it.
-  applyMigrations(MIGRATED_TEMPLATE);
-  project.provide('migratedTemplate', MIGRATED_TEMPLATE);
+  applyMigrations(template);
+  project.provide('migratedTemplate', template);
+  project.provide('testRunPrefix', runPrefix);
 
   return async () => {
     const cleanup = postgres(url, { max: 1, onnotice: () => {} });
     try {
-      await dropTestDatabases(cleanup);
-      await dropDatabase(cleanup, MIGRATED_TEMPLATE);
+      await dropTestDatabases(cleanup, runPrefix);
     } finally {
       await cleanup.end();
     }

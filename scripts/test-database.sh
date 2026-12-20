@@ -6,7 +6,9 @@
 #   scripts/test-database.sh migrations/__tests__/document-versions.test.js
 #
 # The container is started if it is not running and left running for the next
-# run; remove it with `docker rm -f cookie-test-postgres`. If psql is not
+# run, and runs from several worktrees can share it at once: each run creates
+# and drops only its own databases. Remove it with
+# `docker rm -f cookie-test-postgres` when no run is using it. If psql is not
 # installed, migrate.sh uses the container's.
 set -euo pipefail
 
@@ -17,15 +19,20 @@ PASSWORD=test-only
 
 cd "$(dirname "$0")/.."
 
-if [ -z "$(docker ps -q --filter "name=^${CONTAINER}$")" ]; then
-  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+running() { [ -n "$(docker ps -q --filter "name=^${CONTAINER}$")" ]; }
+# Runs in other worktrees share the container (each uses its own databases).
+# Two that start together may both try to create it: the loser's `docker run`
+# fails on the name, which is fine once the winner's container is up.
+if ! running; then
   # Postgres listens on the same port inside the container as on the host, so
   # one URL works for both (see the psql fallback below).
-  docker run -d --name "$CONTAINER" -e POSTGRES_PASSWORD="$PASSWORD" \
-    -p "127.0.0.1:${PORT}:${PORT}" "$IMAGE" -p "$PORT" >/dev/null
+  docker start "$CONTAINER" >/dev/null 2>&1 ||
+    docker run -d --name "$CONTAINER" -e POSTGRES_PASSWORD="$PASSWORD" \
+      -p "127.0.0.1:${PORT}:${PORT}" "$IMAGE" -p "$PORT" >/dev/null 2>&1 ||
+    true
 fi
-for _ in $(seq 1 30); do
-  docker exec "$CONTAINER" pg_isready -q -h 127.0.0.1 -p "$PORT" -U postgres && break
+for _ in $(seq 1 60); do
+  running && docker exec "$CONTAINER" pg_isready -q -h 127.0.0.1 -p "$PORT" -U postgres && break
   sleep 1
 done
 docker exec "$CONTAINER" pg_isready -q -h 127.0.0.1 -p "$PORT" -U postgres
