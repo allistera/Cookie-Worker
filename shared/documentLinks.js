@@ -115,18 +115,22 @@ function linksInText(text) {
  * Cookie links in a document's blocks: paragraph and header text and list
  * items at every depth. Other block types (code, table, kanban, excalidraw)
  * are ignored. Deduped on type and id, in order of first appearance, and
- * capped at MAX_DOCUMENT_LINKS.
+ * capped at MAX_DOCUMENT_LINKS. A link to `excludeDocumentId` is skipped
+ * before the cap applies, so a self-link never costs another link its place.
  *
  * @param {unknown[]} blocks
+ * @param {{ excludeDocumentId?: string }} [options]
  * @returns {CookieLink[]}
  */
-export function extractDocumentLinks(blocks) {
+export function extractDocumentLinks(blocks, { excludeDocumentId } = {}) {
+  const excluded = excludeDocumentId?.toLowerCase();
   /** @type {Map<string, CookieLink>} */
   const links = new Map();
   /** @param {unknown} text */
   const add = (text) => {
     if (String(text) !== text) return;
     for (const link of linksInText(/** @type {string} */ (text))) {
+      if (link.type === 'document' && link.id === excluded) continue;
       if (links.size >= MAX_DOCUMENT_LINKS) return;
       const key = `${link.type}\u0000${link.id}`;
       if (!links.has(key)) links.set(key, link);

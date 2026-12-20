@@ -159,6 +159,15 @@ describe('extractDocumentLinks', () => {
     expect(links[499].id).toBe('t499');
   });
 
+  it('skips links to the excluded document before the cap applies', () => {
+    const self = a(`/documents/${UUID.toUpperCase()}`);
+    const others = Array.from({ length: 500 }, (_, i) => a(`/tasks?task=t${i}`)).join('');
+    const links = extractDocumentLinks([para(self + others)], { excludeDocumentId: UUID });
+    expect(links).toHaveLength(500);
+    expect(links.some((link) => link.type === 'document')).toBe(false);
+    expect(extractDocumentLinks([para(self)])).toHaveLength(1);
+  });
+
   it('survives malformed blocks and very deep lists', () => {
     expect(extractDocumentLinks(/** @type {any} */ (null))).toEqual([]);
     expect(
