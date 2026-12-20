@@ -11,11 +11,14 @@
 // here on every insert.
 
 import { internalCaller } from '../../../shared/internal-identity.js';
+import { validId } from '../../../shared/pagination.js';
 
 /** @typedef {'you' | 'ai' | 'connector' | 'restore'} VersionSource */
 
 /** @type {VersionSource[]} */
 export const VERSION_SOURCES = ['you', 'ai', 'connector', 'restore'];
+// What a request body may claim; the connector and restore are decided here.
+const BODY_SOURCES = VERSION_SOURCES.slice(0, 2);
 
 /**
  * Who is writing. A request that came through the `Internal` service binding
@@ -29,9 +32,8 @@ export const VERSION_SOURCES = ['you', 'ai', 'connector', 'restore'];
  */
 export function resolveWriteSource(body) {
   if (internalCaller()) return 'connector';
-  if (!Object.hasOwn(body ?? {}, 'source') || body.source === 'you') return 'you';
-  if (body.source === 'ai') return 'ai';
-  return null;
+  if (!Object.hasOwn(body ?? {}, 'source')) return 'you';
+  return BODY_SOURCES.includes(body.source) ? /** @type {'you' | 'ai'} */ (body.source) : null;
 }
 
 /**
@@ -115,4 +117,140 @@ export function pruneDocumentVersions(sql, documentId) {
     WHERE v.id = old.id AND v.name IS NULL
       AND (v.edited_at < now() - interval '1 year' OR old.day_rank > 1)
   `;
+}
+
+const MAX_NAME_LENGTH = 100;
+
+/** @param {string} error @param {number} status */
+const fail = (error, status) => Response.json({ error }, { status });
+const documentNotFound = () => fail('Document not found', 404);
+const versionNotFound = () => fail('Version not found', 404);
+const nameRequired = () => fail('A name of 1 to 100 characters is required', 400);
+
+/**
+ * A version name after trimming: a string of 1–100 characters, '' when blank
+ * (the caller decides whether blank clears or is refused), or null when it is
+ * not a string or too long.
+ *
+ * @param {any} value
+ */
+function cleanName(value) {
+  if (typeof value !== 'string') return null;
+  const name = value.trim();
+  return name.length > MAX_NAME_LENGTH ? null : name;
+}
+
+/**
+ * GET /documents/versions?document=<id> — the document's versions, newest
+ * first, without blocks (no paging: retention bounds the list, and the newest
+ * 1000 are plenty for a connector-heavy document); ?id=<versionId> — one version with its blocks. Both
+ * are scoped to the caller: another user's id is a 404, like a missing one.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {URL} url
+ */
+export async function getDocumentVersions(sql, userId, url) {
+  const documentId = url.searchParams.get('document');
+  const id = url.searchParams.get('id');
+  if ((documentId === null) === (id === null) || !validId(documentId ?? id)) {
+    return fail('Pass document or id', 400);
+  }
+
+  if (id !== null) {
+    const [version] = await sql`
+      SELECT v.id, v.document_id, v.title, v.emoji, v.color, v.source, v.name, v.edited_at,
+             v.blocks
+      FROM document_versions v
+      WHERE v.id = ${id} AND v.user_id = ${userId}
+    `;
+    if (!version) return versionNotFound();
+    return Response.json({ version });
+  }
+
+  const [owned] = await sql`
+    SELECT d.id FROM documents d WHERE d.id = ${documentId} AND d.user_id = ${userId}
+  `;
+  if (!owned) return documentNotFound();
+  const versions = await sql`
+    SELECT v.id, v.document_id, v.title, v.emoji, v.color, v.source, v.name, v.edited_at
+    FROM document_versions v
+    WHERE v.document_id = ${documentId} AND v.user_id = ${userId}
+    ORDER BY v.edited_at DESC, v.id DESC
+    LIMIT 1000
+  `;
+  return Response.json({ versions });
+}
+
+/**
+ * POST /documents/versions {document, name} — "Name current version". When
+ * the latest version already holds the current state and has no name, that
+ * row is named instead of saving a duplicate; otherwise the current state is
+ * saved with the name, even if it is blank or equal to an older version.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {any} body
+ */
+export async function nameDocumentVersion(sql, userId, body) {
+  const documentId = body?.document;
+  if (!validId(documentId)) return documentNotFound();
+  const name = cleanName(body.name);
+  if (!name) return nameRequired();
+
+  const version = await sql.begin(
+    async (/** @type {import('postgres').TransactionSql<any>} */ sql) => {
+      const [locked] = await sql`
+        SELECT d.id FROM documents d
+        WHERE d.id = ${documentId} AND d.user_id = ${userId}
+        FOR UPDATE
+      `;
+      if (!locked) return null;
+      const [renamed] = await sql`
+        UPDATE document_versions v
+        SET name = ${name}
+        FROM documents d
+        WHERE d.id = ${documentId} AND d.user_id = ${userId}
+          AND v.id = (
+            SELECT latest.id FROM document_versions latest
+            WHERE latest.document_id = d.id
+            ORDER BY latest.edited_at DESC, latest.id DESC
+            LIMIT 1
+          )
+          AND v.name IS NULL
+          AND v.title = d.title AND v.emoji = d.emoji
+          AND v.color IS NOT DISTINCT FROM d.color
+          AND v.blocks = d.blocks
+        RETURNING v.id, v.document_id, v.title, v.emoji, v.color, v.source, v.name, v.edited_at
+      `;
+      if (renamed) return renamed;
+      return captureDocumentVersion(sql, userId, documentId, { name, force: true });
+    },
+  );
+  if (!version) return documentNotFound();
+  return Response.json({ version }, { status: 201 });
+}
+
+/**
+ * PATCH /documents/versions {id, name} — rename a version; null or a blank
+ * name clears it (an unnamed version is subject to retention again).
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {any} body
+ */
+export async function renameDocumentVersion(sql, userId, body) {
+  if (!validId(body?.id)) return versionNotFound();
+  if (!Object.hasOwn(body, 'name')) return nameRequired();
+  const cleaned = body.name === null ? '' : cleanName(body.name);
+  if (cleaned === null) return nameRequired();
+  const name = cleaned || null;
+  const [version] = await sql`
+    UPDATE document_versions v
+    SET name = ${name}
+    WHERE v.id = ${body.id} AND v.user_id = ${userId}
+    RETURNING v.id, v.document_id, v.title, v.emoji, v.color, v.source, v.name, v.edited_at
+  `;
+  if (!version) return versionNotFound();
+  return Response.json({ version });
 }

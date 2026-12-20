@@ -495,6 +495,50 @@ describe('routing — /documents', () => {
     expect(response.headers.get('Allow')).toBe('GET');
   });
 
+  test('routes GET/POST/PATCH /documents/versions and 405s DELETE with Allow: GET, POST, PATCH', async () => {
+    const VERSION_ID = '33333333-3333-4333-8333-333333333333';
+    // No rows: each handler answers its own 404, proof the request reached it.
+    const list = await worker.fetch(request(`/documents/versions?document=${DOC_ID}`), env, ctx);
+    expect(list.status).toBe(404);
+    expect(await list.json()).toEqual({ error: 'Document not found' });
+
+    const bad = await worker.fetch(request('/documents/versions'), env, ctx);
+    expect(bad.status).toBe(400);
+
+    const named = await worker.fetch(
+      request('/documents/versions', {
+        method: 'POST',
+        body: JSON.stringify({ document: DOC_ID, name: 'Kept' }),
+      }),
+      env,
+      ctx,
+    );
+    expect(named.status).toBe(404);
+    expect(await named.json()).toEqual({ error: 'Document not found' });
+
+    const renamed = await worker.fetch(
+      request('/documents/versions', {
+        method: 'PATCH',
+        body: JSON.stringify({ id: VERSION_ID, name: 'Kept' }),
+      }),
+      env,
+      ctx,
+    );
+    expect(renamed.status).toBe(404);
+    expect(await renamed.json()).toEqual({ error: 'Version not found' });
+
+    const deleted = await worker.fetch(
+      request('/documents/versions', { method: 'DELETE', body: '{}' }),
+      env,
+      ctx,
+    );
+    expect(deleted.status).toBe(405);
+    expect(deleted.headers.get('Allow')).toBe('GET, POST, PATCH');
+
+    const nested = await worker.fetch(request('/documents/versions/other'), env, ctx);
+    expect(nested.status).toBe(404);
+  });
+
   test('a nested /documents path returns 404', async () => {
     const response = await worker.fetch(request('/documents/extra'), env, ctx);
     expect(response.status).toBe(404);

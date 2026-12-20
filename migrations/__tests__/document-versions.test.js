@@ -5,7 +5,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { updateDocument } from '../../workers/cookie-web-tasks/src/documents.js';
 import {
   captureDocumentVersion,
+  getDocumentVersions,
+  nameDocumentVersion,
   pruneDocumentVersions,
+  renameDocumentVersion,
 } from '../../workers/cookie-web-tasks/src/documentVersions.js';
 
 const databaseUrl = process.env.DOCUMENT_VERSIONS_TEST_DATABASE_URL;
@@ -324,5 +327,71 @@ describe.skipIf(!databaseUrl)('0139 document versions on PostgreSQL', () => {
     const [after] = await sql`SELECT content_updated_at FROM documents WHERE id = ${doc}`;
     expect(after.content_updated_at.toISOString()).toBe('2026-01-01T00:00:00.000Z');
     expect(await versionsOf(doc)).toHaveLength(3);
+  });
+
+  /** @param {string} query */
+  const versionsUrl = (query) => new URL(`https://tasks.example/documents/versions?${query}`);
+
+  it('names the current state, reusing an identical unnamed latest version, and renames it', async () => {
+    const doc = await insertDocument({ blocks: sql.json(paragraph('Draft')) });
+    const first = await nameDocumentVersion(sql, USER, { document: doc, name: 'Draft 1' });
+    expect(first.status).toBe(201);
+    const { version } = await first.json();
+    expect(version).toMatchObject({ document_id: doc, name: 'Draft 1', source: 'you' });
+    expect(version).not.toHaveProperty('blocks');
+
+    // An unnamed snapshot of the same state is named in place.
+    await sql`UPDATE document_versions SET name = NULL`;
+    const again = await nameDocumentVersion(sql, USER, { document: doc, name: 'Draft 1b' });
+    expect((await again.json()).version.id).toBe(version.id);
+    expect(await versionsOf(doc)).toHaveLength(1);
+
+    // Already named: a second name saves a second row.
+    await nameDocumentVersion(sql, USER, { document: doc, name: 'Draft 1c' });
+    expect((await versionsOf(doc)).map((/** @type {any} */ v) => v.name).sort()).toEqual([
+      'Draft 1b',
+      'Draft 1c',
+    ]);
+
+    const renamed = await renameDocumentVersion(sql, USER, { id: version.id, name: 'Final' });
+    expect((await renamed.json()).version.name).toBe('Final');
+    const cleared = await renameDocumentVersion(sql, USER, { id: version.id, name: null });
+    expect((await cleared.json()).version.name).toBeNull();
+
+    const list = await getDocumentVersions(sql, USER, versionsUrl(`document=${doc}`));
+    const { versions } = await list.json();
+    expect(versions).toHaveLength(2);
+    expect(versions[0]).not.toHaveProperty('blocks');
+    const one = await getDocumentVersions(sql, USER, versionsUrl(`id=${version.id}`));
+    expect((await one.json()).version.blocks).toEqual(paragraph('Draft'));
+  });
+
+  it("answers 404 on every endpoint for another user's document or version, leaking nothing", async () => {
+    const doc = await insertDocument({ title: 'Secret plans', blocks: sql.json(paragraph('x')) });
+    const versionId = (await captureDocumentVersion(sql, USER, doc))?.id;
+    /** @param {Response} response */
+    const expect404 = async (response) => {
+      expect(response.status).toBe(404);
+      const text = await response.text();
+      expect(text).not.toContain('Secret');
+      return JSON.parse(text);
+    };
+
+    expect(
+      await expect404(await getDocumentVersions(sql, OTHER, versionsUrl(`document=${doc}`))),
+    ).toEqual({ error: 'Document not found' });
+    expect(
+      await expect404(await getDocumentVersions(sql, OTHER, versionsUrl(`id=${versionId}`))),
+    ).toEqual({ error: 'Version not found' });
+    expect(
+      await expect404(await nameDocumentVersion(sql, OTHER, { document: doc, name: 'Mine' })),
+    ).toEqual({ error: 'Document not found' });
+    expect(
+      await expect404(await renameDocumentVersion(sql, OTHER, { id: versionId, name: 'Mine' })),
+    ).toEqual({ error: 'Version not found' });
+
+    const rows = await versionsOf(doc);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].name).toBeNull();
   });
 });
