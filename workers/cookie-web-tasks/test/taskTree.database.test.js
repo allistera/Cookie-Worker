@@ -243,10 +243,11 @@ describe.skipIf(!hasTestDatabase())('task trees and ordering on PostgreSQL', () 
           await sql`SELECT count(*)::int AS n FROM pg_stat_activity
             WHERE datname = current_database() AND wait_event_type = 'Lock'`
         )[0].n;
+      // Hold the owner lock so the move and the insert queue behind it in a
+      // known order: the move first, then the child insert. The gate opens in
+      // finally too, so a failed poll cannot leave the holder waiting.
+      const gate = Promise.withResolvers();
       try {
-        // Hold the owner lock so the move and the insert queue behind it in
-        // a known order: the move first, then the child insert.
-        const gate = Promise.withResolvers();
         const locked = Promise.withResolvers();
         const held = holder.begin(async (tx) => {
           await tx`SELECT pg_advisory_xact_lock(hashtextextended(${USER}, 1))`;
@@ -255,18 +256,19 @@ describe.skipIf(!hasTestDatabase())('task trees and ordering on PostgreSQL', () 
         });
         await locked.promise;
         const move = updateTaskItem(mover, USER, { id: parent.id, projectId: home }, ENV);
-        await expect.poll(waiting).toBe(1);
+        await expect.poll(waiting, { timeout: 10_000 }).toBe(1);
         const insert = createTaskItem(inserter, USER, {
           content: 'Late child',
           parentId: parent.id,
         });
-        await expect.poll(waiting).toBe(2);
+        await expect.poll(waiting, { timeout: 10_000 }).toBe(2);
         gate.resolve(undefined);
         await held;
         expect((await move).status).toBe(200);
         const created = await body(await insert);
         expect(created.item.projectId).toBe(home);
       } finally {
+        gate.resolve(undefined);
         await Promise.all([holder.end(), mover.end(), inserter.end()]);
       }
       const rows = await sql`SELECT DISTINCT project_id FROM task_items`;

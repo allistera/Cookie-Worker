@@ -44,10 +44,39 @@ describe.skipIf(!hasTestDatabase())('scheduled-send claims on PostgreSQL', () =>
     await sql?.end();
     await db?.drop();
   });
-  beforeEach(async () => {
+  async function reset() {
     await sql`TRUNCATE users CASCADE`;
     for (const id of [ALICE, BOB]) await insertUser(sql, { id });
-  });
+  }
+  beforeEach(reset);
+
+  /**
+   * Runs a body that seeds this minute's quota window. The per-minute
+   * quota resets when the minute rolls over, which would change what the
+   * claim does, so a run that straddled a minute boundary is discarded and
+   * run again from a clean slate (its failure, if any, is not reported).
+   * @param {() => Promise<void>} run
+   */
+  async function inOneMinute(run) {
+    const minute = async () =>
+      (await sql`SELECT date_trunc('minute', clock_timestamp())::text AS m`)[0].m;
+    for (let attempt = 1; ; attempt += 1) {
+      const before = await minute();
+      /** @type {unknown} */
+      let failure = null;
+      try {
+        await run();
+      } catch (error) {
+        failure = error;
+      }
+      if ((await minute()) === before || attempt === 3) {
+        if (failure) throw failure;
+        return;
+      }
+      vi.restoreAllMocks();
+      await reset();
+    }
+  }
 
   /**
    * A row already due: `minutesAgo` before now.
@@ -72,27 +101,19 @@ describe.skipIf(!hasTestDatabase())('scheduled-send claims on PostgreSQL', () =>
     return row;
   }
 
-  it('sends each due row once when two flushes overlap', async () => {
+  it('sends each due row once when two flushes start together', async () => {
     const ids = [];
     for (let i = 0; i < 4; i += 1) ids.push(await due(ALICE, `A${i}`), await due(BOB, `B${i}`));
-    const release = Promise.withResolvers();
-    const send = vi.fn(async (_payload, key) => {
-      await release.promise;
-      return { status: 'sent', providerId: `p-${key}` };
-    });
+    const send = vi.fn(async (_payload, key) => ({ status: 'sent', providerId: `p-${key}` }));
     const other = connect();
     try {
-      const flushes = Promise.all([
+      const [first, second] = await Promise.all([
         flushDueScheduledSends(sql, services(send)),
         flushDueScheduledSends(other, services(send)),
       ]);
-      await expect.poll(() => send.mock.calls.length).toBeGreaterThanOrEqual(1);
-      release.resolve(undefined);
-      const [first, second] = await flushes;
       expect(first.claimed + second.claimed).toBe(ids.length);
       expect(first.sent + second.sent).toBe(ids.length);
     } finally {
-      release.resolve(undefined);
       await other.end();
     }
     const keys = send.mock.calls.map((call) => call[1]).sort();
@@ -100,6 +121,41 @@ describe.skipIf(!hasTestDatabase())('scheduled-send claims on PostgreSQL', () =>
     const rows = await sql`SELECT status, count(*)::int FROM scheduled_sends GROUP BY status`;
     expect(rows).toEqual([{ status: 'sent', count: ids.length }]);
     expect(await sql`SELECT id FROM messages`).toHaveLength(ids.length);
+  });
+
+  it('claims nothing that a flush still delivering holds, then nothing is sent twice', async () => {
+    const ids = [];
+    for (let i = 0; i < 3; i += 1) ids.push(await due(ALICE, `A${i}`), await due(BOB, `B${i}`));
+    const release = Promise.withResolvers();
+    const slow = vi.fn(async (_payload, key) => {
+      await release.promise;
+      return { status: 'sent', providerId: `p-${key}` };
+    });
+    const fast = vi.fn(async (_payload, key) => ({ status: 'sent', providerId: `p-${key}` }));
+    const other = connect();
+    try {
+      const first = flushDueScheduledSends(sql, services(slow));
+      // The first flush has claimed every due row and is inside the
+      // provider call for them when the second one runs its claim.
+      await expect
+        .poll(
+          async () => {
+            const [{ n }] =
+              await other`SELECT count(*)::int AS n FROM scheduled_sends WHERE status = 'sending'`;
+            return n === ids.length && slow.mock.calls.length > 0;
+          },
+          { timeout: 10_000 },
+        )
+        .toBe(true);
+      expect(await flushDueScheduledSends(other, services(fast))).toMatchObject({ claimed: 0 });
+      expect(fast).not.toHaveBeenCalled();
+      release.resolve(undefined);
+      expect(await first).toMatchObject({ claimed: ids.length, sent: ids.length });
+    } finally {
+      release.resolve(undefined);
+      await other.end();
+    }
+    expect(slow).toHaveBeenCalledTimes(ids.length);
   });
 
   it('skips rows another transaction holds locked instead of waiting for them', async () => {
@@ -198,18 +254,20 @@ describe.skipIf(!hasTestDatabase())('scheduled-send claims on PostgreSQL', () =>
   });
 
   it('marks a provider rejection failed and gives its quota slot back', async () => {
-    const id = await due(ALICE, 'Rejected');
-    await sql`INSERT INTO outbound_email_quotas (user_id, window_start, send_count)
-      VALUES (${ALICE}, date_trunc('minute', now()), 3)`;
-    const send = vi.fn(async () => ({ status: 'rejected', providerId: null }));
-    expect(await flushDueScheduledSends(sql, services(send))).toMatchObject({ failed: 1 });
-    expect(await state(id)).toMatchObject({ status: 'failed', attempts: 1, claimed_at: null });
-    const [quota] =
-      await sql`SELECT send_count FROM outbound_email_quotas WHERE user_id = ${ALICE}`;
-    expect(quota.send_count).toBe(3);
-    // A failed row is never claimed again.
-    expect(await flushDueScheduledSends(sql, services(send))).toMatchObject({ claimed: 0 });
-    expect(send).toHaveBeenCalledTimes(1);
+    await inOneMinute(async () => {
+      const id = await due(ALICE, 'Rejected');
+      await sql`INSERT INTO outbound_email_quotas (user_id, window_start, send_count)
+        VALUES (${ALICE}, date_trunc('minute', now()), 3)`;
+      const send = vi.fn(async () => ({ status: 'rejected', providerId: null }));
+      expect(await flushDueScheduledSends(sql, services(send))).toMatchObject({ failed: 1 });
+      expect(await state(id)).toMatchObject({ status: 'failed', attempts: 1, claimed_at: null });
+      const [quota] =
+        await sql`SELECT send_count FROM outbound_email_quotas WHERE user_id = ${ALICE}`;
+      expect(quota.send_count).toBe(3);
+      // A failed row is never claimed again.
+      expect(await flushDueScheduledSends(sql, services(send))).toMatchObject({ claimed: 0 });
+      expect(send).toHaveBeenCalledTimes(1);
+    });
   });
 
   // outbound_email_quotas.send_count is CHECK (send_count BETWEEN 1 AND 10)
@@ -217,28 +275,32 @@ describe.skipIf(!hasTestDatabase())('scheduled-send claims on PostgreSQL', () =>
   // GREATEST(send_count - 1, 0): refunding a minute's only send violates the
   // CHECK, the error is logged and swallowed, and the slot stays spent.
   it.fails('gives back the only quota slot claimed in a minute [production bug]', async () => {
-    await sql`INSERT INTO outbound_email_quotas (user_id, window_start, send_count)
-      VALUES (${ALICE}, date_trunc('minute', now()), 1)`;
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    await refundOutboundEmailQuota(sql, ALICE);
-    expect(error).not.toHaveBeenCalled();
-    const rows = await sql`SELECT send_count FROM outbound_email_quotas WHERE user_id = ${ALICE}`;
-    expect(rows.map((row) => row.send_count)).not.toContain(1);
+    await inOneMinute(async () => {
+      await sql`INSERT INTO outbound_email_quotas (user_id, window_start, send_count)
+        VALUES (${ALICE}, date_trunc('minute', now()), 1)`;
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await refundOutboundEmailQuota(sql, ALICE);
+      expect(error).not.toHaveBeenCalled();
+      const rows = await sql`SELECT send_count FROM outbound_email_quotas WHERE user_id = ${ALICE}`;
+      expect(rows.map((row) => row.send_count)).not.toContain(1);
+    });
   });
 
   it('puts a rate-limited row back for the next minute without spending an attempt', async () => {
-    const id = await due(ALICE, 'Busy');
-    await sql`INSERT INTO outbound_email_quotas (user_id, window_start, send_count)
-      VALUES (${ALICE}, date_trunc('minute', now()), 10)`;
-    const svc = services();
-    expect(await flushDueScheduledSends(sql, svc)).toMatchObject({ claimed: 1, retried: 1 });
-    expect(svc.sendProvider).not.toHaveBeenCalled();
-    const row = await state(id);
-    expect(row).toMatchObject({ status: 'pending', attempts: 0, claimed_at: null });
-    // The start of the next minute, when the per-minute window rolls over.
-    expect(row.retry_at.getTime()).toBeGreaterThan(Date.now());
-    expect(row.retry_at.getTime()).toBeLessThanOrEqual(Date.now() + 60_000);
-    expect(row.retry_at.getUTCSeconds()).toBe(0);
+    await inOneMinute(async () => {
+      const id = await due(ALICE, 'Busy');
+      await sql`INSERT INTO outbound_email_quotas (user_id, window_start, send_count)
+        VALUES (${ALICE}, date_trunc('minute', now()), 10)`;
+      const svc = services();
+      expect(await flushDueScheduledSends(sql, svc)).toMatchObject({ claimed: 1, retried: 1 });
+      expect(svc.sendProvider).not.toHaveBeenCalled();
+      const row = await state(id);
+      expect(row).toMatchObject({ status: 'pending', attempts: 0, claimed_at: null });
+      // The start of the next minute, when the per-minute window rolls over.
+      expect(row.retry_at.getTime()).toBeGreaterThan(Date.now());
+      expect(row.retry_at.getTime()).toBeLessThanOrEqual(Date.now() + 60_000);
+      expect(row.retry_at.getUTCSeconds()).toBe(0);
+    });
   });
 
   it("claims each owner's oldest row first and stops at the subrequest budget", async () => {

@@ -372,6 +372,46 @@ describe.skipIf(!hasTestDatabase())('Todoist applySync on PostgreSQL', () => {
     expect(home.todoist_id).toBeNull();
   });
 
+  it('keeps a mirror reopened in Cookie open while Todoist still lists it completed', async () => {
+    await sync(snapshot());
+    const garden = await mirror('t-garden');
+    // Completed in Todoist; reopened in Cookie, the reopen not yet sent.
+    await sql`UPDATE task_items SET completed_at = NULL, todoist_pending = 'reopen'
+      WHERE id = ${garden.id}`;
+    const next = snapshot();
+    next.tasks = next.tasks.filter((row) => row.id !== 't-garden');
+    next.completed = [{ id: 't-garden', completed_at: '2026-12-19T10:00:00Z' }];
+
+    const { summary } = await sync(next);
+    expect(summary).toMatchObject({ completed: 0, removed: 0 });
+    expect(await mirror('t-garden')).toMatchObject({
+      id: garden.id,
+      completed_at: null,
+      todoist_pending: 'reopen',
+    });
+  });
+
+  it('deletes the divider of a vanished section and leaves its tasks unsectioned', async () => {
+    await sync(snapshot());
+    const divider = await mirror('section:s-later');
+    const someday = await mirror('t-someday');
+    const next = snapshot();
+    next.sections = [];
+    for (const row of next.tasks) if (row.section_id === 's-later') row.section_id = undefined;
+
+    const { summary, deletedRootIds } = await sync(next);
+    expect(summary).toMatchObject({ sections: 0, removed: 1 });
+    // A divider is not a search document: nothing to drop from the index.
+    expect(deletedRootIds).toEqual([]);
+    expect(await mirror('section:s-later')).toBeUndefined();
+    expect(await sql`SELECT id FROM task_items WHERE id = ${divider.id}`).toHaveLength(0);
+    expect(await mirror('t-someday')).toMatchObject({
+      id: someday.id,
+      project: 'Work',
+      position: 2,
+    });
+  });
+
   it('holds one row per Todoist id when two runs of the same snapshot race', async () => {
     const other = connect();
     try {
