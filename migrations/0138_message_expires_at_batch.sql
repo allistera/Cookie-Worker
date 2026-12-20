@@ -23,14 +23,19 @@
 -- p_user_id scopes the batch to one owner, the way every list query already
 -- is; the per-message wrappers look the owner up from the message.
 --
--- None of the four functions sets search_path, which 0132's did. A function
--- with a SET clause is opaque to the planner; without one, the wrappers inline
--- the batch functions and each wrapper is a single plan the executor caches
--- across rows. The sweep calls the wrappers for up to 500 messages a tick, and
--- with SET (or with the wrappers nested the way 0132 nested them) every call
--- re-planned its body, ~4 ms a row. This is safe without SET: every table is
--- schema-qualified and the built-ins resolve from pg_catalog, which is always
--- searched first. Only service_role can execute them.
+-- None of the four functions has SET search_path, which 0132's did, and that
+-- is deliberate: do not add it back. A function with a SET clause is opaque to
+-- the planner; without one, the wrappers inline the batch functions and each
+-- wrapper is a single plan the executor caches across rows. The sweep calls the
+-- wrappers for up to 500 messages a tick, and with SET (or with the wrappers
+-- nested the way 0132 nested them) every call re-planned its body, ~4 ms a row.
+-- A plain SQL-string body would then be parsed at call time with the caller's
+-- search_path, so a planted public.unnest(uuid[]) beats pg_catalog's and
+-- changes the answer. These bodies are therefore SQL-standard (BEGIN ATOMIC),
+-- which binds every function, operator and table at CREATE time and records
+-- the dependencies; unnest is also written pg_catalog.unnest. Only service_role
+-- can execute them. Supabase's function_search_path_mutable advisor may still
+-- flag them; it checks for a SET clause and cannot see that the names are bound.
 --
 -- Deploy: the migration is additive and keeps every signature, so Workers
 -- built before it keep working. Apply it before the cookie-web-emails and
@@ -39,7 +44,8 @@ BEGIN;
 
 CREATE FUNCTION public.message_expiry_due_batch(p_user_id uuid, p_message_ids uuid[])
 RETURNS TABLE (message_id uuid, due_at timestamptz)
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE
+BEGIN ATOMIC
   SELECT mail.id, GREATEST(
            mail.arrived_at + make_interval(days => setting.days),
            -- A day's notice when the days were changed or the mail was
@@ -51,7 +57,7 @@ LANGUAGE sql STABLE AS $$
     SELECT m.id, m.thread_id, m.user_id, ai.processed_at,
            COALESCE(m.released_at, m.created_at) AS arrived_at,
            u.prefs -> 'emailExpiry' -> ai.expiry_type AS pref
-    FROM (SELECT DISTINCT wanted.id FROM unnest(p_message_ids) AS wanted(id)) ids
+    FROM (SELECT DISTINCT wanted.id FROM pg_catalog.unnest(p_message_ids) AS wanted(id)) ids
     JOIN public.messages m ON m.id = ids.id AND m.user_id = p_user_id
     JOIN public.message_ai ai ON ai.message_id = m.id
     JOIN public.users u ON u.id = m.user_id
@@ -107,34 +113,37 @@ LANGUAGE sql STABLE AS $$
     AND NOT EXISTS (
       SELECT 1 FROM public.calendar_invitations i WHERE i.message_id = mail.id
     );
-$$;
+END;
 
 CREATE FUNCTION public.message_expires_at_batch(p_user_id uuid, p_message_ids uuid[])
 RETURNS TABLE (message_id uuid, expires_at timestamptz)
-LANGUAGE sql STABLE AS $$
+LANGUAGE sql STABLE
+BEGIN ATOMIC
   SELECT due.message_id, GREATEST(due.due_at, COALESCE(m.expiry_armed_at, now()) + interval '1 day')
   FROM public.message_expiry_due_batch(p_user_id, p_message_ids) due
   JOIN public.messages m ON m.id = due.message_id;
-$$;
+END;
 
 -- The wrappers pass the owner and id as columns of the row they select, not as
 -- a scalar subquery: that keeps the batch function inlinable, so a wrapper is
 -- one cached plan per query, the way 0132's message_expiry_due was.
 CREATE OR REPLACE FUNCTION public.message_expiry_due(p_message_id uuid)
-RETURNS timestamptz LANGUAGE sql STABLE AS $$
+RETURNS timestamptz LANGUAGE sql STABLE
+BEGIN ATOMIC
   SELECT due.due_at
   FROM public.messages m
   CROSS JOIN LATERAL public.message_expiry_due_batch(m.user_id, ARRAY[m.id]) due
   WHERE m.id = p_message_id;
-$$;
+END;
 
 CREATE OR REPLACE FUNCTION public.message_expires_at(p_message_id uuid)
-RETURNS timestamptz LANGUAGE sql STABLE AS $$
+RETURNS timestamptz LANGUAGE sql STABLE
+BEGIN ATOMIC
   SELECT soon.expires_at
   FROM public.messages m
   CROSS JOIN LATERAL public.message_expires_at_batch(m.user_id, ARRAY[m.id]) soon
   WHERE m.id = p_message_id;
-$$;
+END;
 
 REVOKE ALL ON FUNCTION public.message_expiry_due_batch(uuid, uuid[]),
   public.message_expires_at_batch(uuid, uuid[])

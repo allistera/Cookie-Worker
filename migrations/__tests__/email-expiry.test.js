@@ -7,6 +7,7 @@ import {
   getMessageExpiry,
   patchMessage,
 } from '../../workers/cookie-web-messages/src/messages.js';
+import { fetchEmails } from '../../workers/cookie-web-emails/src/emails.js';
 import {
   PURGE_LIMIT,
   purgeExpiredMail,
@@ -98,7 +99,7 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
       await sql.unsafe(`DROP FUNCTION IF EXISTS message_expires_at(uuid), message_expiry_due(uuid),
           message_expires_at_batch(uuid, uuid[]), message_expiry_due_batch(uuid, uuid[]);
         DROP SCHEMA IF EXISTS realtime CASCADE;
-        DROP TABLE IF EXISTS attachments, commitments, calendar_invitations, scheduled_sends, drafts, private_notes, message_labels, labels,
+        DROP TABLE IF EXISTS email_categories, attachments, commitments, calendar_invitations, scheduled_sends, drafts, private_notes, message_labels, labels,
           message_ai, messages, threads, users;
         DROP FUNCTION IF EXISTS notify_inbox_updated_statement(), clear_message_expired_at()`);
     await sql?.end();
@@ -471,6 +472,106 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
     await patchMessage(sql, owner, { id: other.id, is_starred: true });
     await patchMessage(sql, owner, { id: other.id, is_kept: true, is_deleted: true });
     expect(await isDeleted(other)).toBe(true);
+  });
+
+  describe('the batch functions', () => {
+    /** @param {string} userId @param {string[] | null} ids */
+    const batch = (userId, ids) =>
+      sql`SELECT message_id, expires_at FROM message_expires_at_batch(${userId}, ${ids}::uuid[])`;
+    /** @param {string} userId @param {string[] | null} ids */
+    const dueBatch = (userId, ids) =>
+      sql`SELECT message_id, due_at FROM message_expiry_due_batch(${userId}, ${ids}::uuid[])`;
+
+    it('agrees with the per-message functions over a mixed batch', async () => {
+      const due = await arrive();
+      const starred = await arrive({ is_starred: true });
+      const fresh = await arrive({ age: 1, armed: null });
+      const unclassified = await arrive({ type: /** @type {any} */ (null) });
+      const ids = [due, starred, fresh, unclassified].map((m) => m.id);
+
+      const rows = await batch(owner, ids);
+      expect(rows.map((row) => row.message_id).sort()).toEqual([due.id, fresh.id].sort());
+      for (const message of [due, starred, fresh, unclassified]) {
+        const row = rows.find((r) => r.message_id === message.id);
+        expect(row ? Math.round(row.expires_at.getTime() / 1000) : null).toBe(
+          await expiresAt(message),
+        );
+      }
+      const dues = await dueBatch(owner, ids);
+      for (const message of [due, starred, fresh, unclassified]) {
+        const [one] = await sql`SELECT message_expiry_due(${message.id}) AS at`;
+        const row = dues.find((r) => r.message_id === message.id);
+        expect(row?.due_at ?? null).toEqual(one.at);
+      }
+    });
+
+    it('returns nothing for another user’s message', async () => {
+      const mine = await arrive();
+      const stranger = crypto.randomUUID();
+      await sql`INSERT INTO users (id) VALUES (${stranger})`;
+      try {
+        expect(await batch(stranger, [mine.id])).toHaveLength(0);
+        expect(await dueBatch(stranger, [mine.id])).toHaveLength(0);
+        expect(await batch(owner, [mine.id])).toHaveLength(1);
+      } finally {
+        await sql`DELETE FROM users WHERE id = ${stranger}`;
+      }
+    });
+
+    it('gives one row per message however often an id is repeated', async () => {
+      const one = await arrive();
+      const two = await arrive();
+      const rows = await batch(owner, [one.id, two.id, one.id, one.id, two.id]);
+      expect(rows.map((row) => row.message_id).sort()).toEqual([one.id, two.id].sort());
+    });
+
+    it('gives no rows for a NULL or empty array, or an unknown id', async () => {
+      await arrive();
+      expect(await batch(owner, null)).toHaveLength(0);
+      expect(await batch(owner, [])).toHaveLength(0);
+      expect(await batch(owner, [crypto.randomUUID()])).toHaveLength(0);
+    });
+
+    it('is not changed by a function planted in the caller’s search_path', async () => {
+      const target = await arrive();
+      const decoy = await arrive({ age: 2, armed: 2 });
+      const before = await batch(owner, [target.id]);
+      await sql.unsafe(`CREATE FUNCTION public.unnest(uuid[]) RETURNS SETOF uuid LANGUAGE sql
+        AS $f$ SELECT '${decoy.id}'::uuid $f$`);
+      try {
+        expect(await batch(owner, [target.id])).toEqual(before);
+        expect(await expiresAt(target)).toBe(daysAgo(6));
+      } finally {
+        await sql`DROP FUNCTION public.unnest(uuid[])`;
+      }
+    });
+
+    it('shows its date in the inbox list, and only for mail that will expire', async () => {
+      await sql.unsafe(`
+        ALTER TABLE messages ADD COLUMN IF NOT EXISTS recipients jsonb NOT NULL DEFAULT '{}',
+          ADD COLUMN IF NOT EXISTS follow_up_at timestamptz, ADD COLUMN IF NOT EXISTS category_id uuid;
+        ALTER TABLE message_ai ADD COLUMN IF NOT EXISTS spam_score real,
+          ADD COLUMN IF NOT EXISTS priority text, ADD COLUMN IF NOT EXISTS status text,
+          ADD COLUMN IF NOT EXISTS enrichment_attempts smallint NOT NULL DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS preview text;
+        ALTER TABLE labels ADD COLUMN IF NOT EXISTS color text;
+        CREATE TABLE IF NOT EXISTS email_categories (id uuid PRIMARY KEY, user_id uuid,
+          name text, color text)`);
+      const expiring = await arrive({ age: 20 });
+      const starred = await arrive({ age: 21, is_starred: true });
+      const plain = await arrive({ age: 22, type: /** @type {any} */ (null) });
+      await sql`UPDATE message_ai SET status = 'completed'`;
+
+      const rows = await fetchEmails(sql, owner, 50, null, 'inbox');
+      /** @param {{id: string}} message */
+      const row = (message) => rows.find((r) => r.id === message.id);
+      expect(row(expiring)?.expires_at).toBeInstanceOf(Date);
+      expect(Math.round(row(expiring)?.expires_at.getTime() / 1000)).toBe(
+        await expiresAt(expiring),
+      );
+      expect(row(starred)?.expires_at).toBeNull();
+      expect(row(plain)?.expires_at).toBeNull();
+    });
   });
 
   /** A client that runs `between` before the given statement of its transaction. */
