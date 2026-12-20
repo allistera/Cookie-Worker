@@ -4,6 +4,8 @@
 // links. Workers have no DOM (and HTMLRewriter is a streaming Response API),
 // so this is one linear pass over the string with no regex backtracking.
 
+import { decodeEntities, parseCookieLink } from '../../../shared/documentLinks.js';
+
 const ALLOWED_TAGS = new Set(['b', 'strong', 'i', 'em', 'u', 's', 'del', 'code', 'a', 'br']);
 // Elements whose content is dropped along with the tag, as DOMPurify does.
 const DROP_CONTENT_TAGS = new Set([
@@ -22,21 +24,6 @@ const DROP_CONTENT_TAGS = new Set([
   'math',
 ]);
 const SAFE_SCHEMES = new Set(['http', 'https', 'mailto']);
-// Enough named references to read a URL scheme; anything else stays encoded
-// and so cannot pass the scheme check below.
-/** @type {Record<string, string>} */
-const NAMED_ENTITIES = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  colon: ':',
-  tab: '\t',
-  newline: '\n',
-  nbsp: ' ',
-};
-
 /** @param {string | undefined} char */
 function isSpace(char) {
   return char === ' ' || char === '\t' || char === '\n' || char === '\r' || char === '\f';
@@ -64,22 +51,11 @@ function escapeAttribute(value) {
     .replaceAll('>', '&gt;');
 }
 
-/** @param {string} value */
-function decodeEntities(value) {
-  return value.replace(
-    /&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z][a-z0-9]*));?/gi,
-    (match, hex, decimal, name) => {
-      if (name) return NAMED_ENTITIES[name.toLowerCase()] ?? match;
-      const code = hex ? Number.parseInt(hex, 16) : Number.parseInt(decimal, 10);
-      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '�';
-    },
-  );
-}
-
 // The href as the browser would read it, or null unless it is http, https or
 // mailto. Browsers drop tabs and newlines anywhere in a URL and control
 // characters or spaces at either end, so the same is done before the scheme
-// is read. A relative URL has no scheme and is dropped too.
+// is read. A relative URL has no scheme and is dropped, except for the exact
+// Cookie in-app link shapes that parseCookieLink accepts.
 /** @param {string} raw */
 function safeHref(raw) {
   const url = decodeEntities(raw).replace(/[\t\n\r]/g, '');
@@ -88,6 +64,7 @@ function safeHref(raw) {
   while (start < end && url.charCodeAt(start) <= 0x20) start += 1;
   while (end > start && url.charCodeAt(end - 1) <= 0x20) end -= 1;
   const clean = url.slice(start, end);
+  if (parseCookieLink(clean) !== null) return clean;
   const colon = clean.indexOf(':');
   if (colon === -1 || !SAFE_SCHEMES.has(clean.slice(0, colon).toLowerCase())) return null;
   return clean;
