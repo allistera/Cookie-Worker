@@ -12,6 +12,9 @@
 
 import { internalCaller } from '../../../shared/internal-identity.js';
 import { validId } from '../../../shared/pagination.js';
+// documents.js imports this module too. The cycle is safe: neither side uses
+// the other's exports while the modules load, only inside handlers.
+import { normalizeBlocks, updateDocument } from './documents.js';
 
 /** @typedef {'you' | 'ai' | 'connector' | 'restore'} VersionSource */
 
@@ -253,4 +256,45 @@ export async function renameDocumentVersion(sql, userId, body) {
   `;
   if (!version) return versionNotFound();
   return Response.json({ version });
+}
+
+/**
+ * POST /documents/versions/restore {id} — writes the version's title, emoji,
+ * colour and blocks back through updateDocument with source `restore`, so the
+ * current state is snapshotted first (whatever the gap) and the normal write
+ * path runs: normalizeBlocks, content_text, the Daily note event sync, the
+ * link index, Meilisearch and the workspace revision trigger. No updatedAt
+ * guard: anything another tab wrote is itself in the pre-restore snapshot.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {any} body
+ * @param {import('./documents.js').DocumentsDeps} deps
+ * @param {any} env
+ */
+export async function restoreDocumentVersion(sql, userId, body, deps, env) {
+  if (!validId(body?.id)) return fail('A valid id is required', 400);
+  const [version] = await sql`
+    SELECT v.document_id, v.title, v.emoji, v.color, v.blocks
+    FROM document_versions v
+    WHERE v.id = ${body.id} AND v.user_id = ${userId}
+  `;
+  if (!version) return versionNotFound();
+  const response = await updateDocument(
+    sql,
+    userId,
+    {
+      id: version.document_id,
+      title: version.title,
+      emoji: version.emoji,
+      color: version.color,
+      blocks: version.blocks,
+    },
+    deps,
+    env,
+    { source: 'restore' },
+  );
+  if (!response.ok) return response;
+  const { document } = await response.json();
+  return Response.json({ document: { ...document, blocks: normalizeBlocks(version.blocks) } });
 }

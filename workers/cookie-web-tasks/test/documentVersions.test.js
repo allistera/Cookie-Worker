@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runAsInternalCaller } from '../../../shared/internal-identity.js';
 import {
   VERSION_SOURCES,
@@ -8,6 +8,7 @@ import {
   pruneDocumentVersions,
   renameDocumentVersion,
   resolveWriteSource,
+  restoreDocumentVersion,
   shouldCaptureVersion,
 } from '../src/documentVersions.js';
 import { createMockSql } from './helpers.js';
@@ -273,5 +274,115 @@ describe('PATCH /documents/versions (rename)', () => {
     const bad = createMockSql();
     expect((await renameDocumentVersion(bad, USER_ID, { id: 'nope', name: 'x' })).status).toBe(404);
     expect(bad).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /documents/versions/restore', () => {
+  const OTHER_DOC = '88888888-8888-4888-8888-888888888888';
+  const blocks = [
+    { id: 'b1', type: 'paragraph', data: { text: `See <a href="/documents/${OTHER_DOC}">x</a>` } },
+  ];
+  const version = {
+    document_id: DOC_ID,
+    title: 'Old title',
+    emoji: '📄',
+    color: '#1a73e8',
+    blocks,
+  };
+  const deps = {
+    env: {},
+    hybridSearch: vi.fn(async () => {
+      throw new Error('not used');
+    }),
+  };
+  const saved = {
+    id: DOC_ID,
+    folder_id: null,
+    title: 'Old title',
+    emoji: '📄',
+    starred: false,
+    tags: [],
+    color: '#1a73e8',
+    properties: [],
+    created_at: '2026-12-01T00:00:00.000Z',
+    updated_at: '2026-12-20T12:00:00.000Z',
+  };
+  const current = {
+    title: 'New title',
+    folder_id: null,
+    blocks: [],
+    content_source: 'you',
+    session_ended: false,
+  };
+  const restoreQueue = () =>
+    createMockSql([[version], [current], [{ id: VERSION_ID }], [], [saved], []]);
+  /** @param {any} sql */
+  const updateCall = (sql) =>
+    sql.calls.find((/** @type {any} */ call) => call.text.includes('UPDATE documents'));
+
+  it('restore snapshots the current state, then writes title, emoji, colour and blocks with source restore', async () => {
+    const sql = restoreQueue();
+    const response = await restoreDocumentVersion(sql, USER_ID, { id: VERSION_ID }, deps, {});
+
+    expect(response.status).toBe(200);
+    const t = texts(sql);
+    expect(t[0]).toContain('FROM document_versions v');
+    expect(sql.calls[0].values).toEqual([VERSION_ID, USER_ID]);
+    expect(t[1]).toContain('FOR UPDATE');
+    expect(t[2]).toContain('INSERT INTO document_versions'); // pre-restore snapshot, no gap needed
+    expect(t.indexOf(updateCall(sql).text)).toBeGreaterThan(2);
+    const set = sql.mock.calls.find((/** @type {any[]} */ call) => !Array.isArray(call[0]))[0];
+    expect(set).toMatchObject({
+      title: 'Old title',
+      emoji: '📄',
+      color: '#1a73e8',
+      content_source: 'restore',
+    });
+    expect(set.blocks).toEqual({ __json: blocks });
+    expect(set.content_text).toContain('Old title');
+    expect(t.some((/** @type {string} */ text) => text.includes('document_links'))).toBe(true); // replaceDocumentLinks ran
+  });
+
+  it('returns the restored document with its blocks', async () => {
+    const sql = restoreQueue();
+    const response = await restoreDocumentVersion(sql, USER_ID, { id: VERSION_ID }, deps, {});
+    const body = await response.json();
+    expect(body.document).toEqual({ ...saved, blocks });
+  });
+
+  it("404 for another user's version and for a missing id; 400 for a non-uuid", async () => {
+    const sql = createMockSql([[]]);
+    const response = await restoreDocumentVersion(sql, USER_ID, { id: VERSION_ID }, deps, {});
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Version not found' });
+    expect(sql.calls).toHaveLength(1);
+    expect(sql.calls[0].text).toContain('v.user_id = ?');
+
+    for (const body of [{ id: 'nope' }, {}]) {
+      const bad = createMockSql();
+      expect((await restoreDocumentVersion(bad, USER_ID, body, deps, {})).status).toBe(400);
+      expect(bad).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does not send an updatedAt guard', async () => {
+    const sql = restoreQueue();
+    await restoreDocumentVersion(
+      sql,
+      USER_ID,
+      { id: VERSION_ID, updatedAt: '2026-12-20T12:00:00.000Z' },
+      deps,
+      {},
+    );
+    const call = updateCall(sql);
+    expect(call.values).toContain(null); // expectedUpdatedAt
+    expect(call.values).not.toContain('2026-12-20T12:00:00.000Z');
+  });
+
+  it('passes a failure of the update path through', async () => {
+    // The document vanished between reading the version and locking the row.
+    const sql = createMockSql([[version], []]);
+    const response = await restoreDocumentVersion(sql, USER_ID, { id: VERSION_ID }, deps, {});
+    expect(response.status).toBe(404);
   });
 });

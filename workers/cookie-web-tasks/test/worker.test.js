@@ -537,6 +537,26 @@ describe('routing — /documents', () => {
 
     const nested = await worker.fetch(request('/documents/versions/other'), env, ctx);
     expect(nested.status).toBe(404);
+    const deeper = await worker.fetch(request('/documents/versions/restore/x'), env, ctx);
+    expect(deeper.status).toBe(404);
+  });
+
+  test('routes POST /documents/versions/restore and 405s anything else with Allow: POST', async () => {
+    const VERSION_ID = '33333333-3333-4333-8333-333333333333';
+    const restored = await worker.fetch(
+      request('/documents/versions/restore', {
+        method: 'POST',
+        body: JSON.stringify({ id: VERSION_ID }),
+      }),
+      env,
+      ctx,
+    );
+    expect(restored.status).toBe(404);
+    expect(await restored.json()).toEqual({ error: 'Version not found' });
+
+    const get = await worker.fetch(request('/documents/versions/restore'), env, ctx);
+    expect(get.status).toBe(405);
+    expect(get.headers.get('Allow')).toBe('POST');
   });
 
   test('a nested /documents path returns 404', async () => {

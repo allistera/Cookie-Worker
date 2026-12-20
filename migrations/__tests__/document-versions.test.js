@@ -9,6 +9,7 @@ import {
   nameDocumentVersion,
   pruneDocumentVersions,
   renameDocumentVersion,
+  restoreDocumentVersion,
 } from '../../workers/cookie-web-tasks/src/documentVersions.js';
 
 const databaseUrl = process.env.DOCUMENT_VERSIONS_TEST_DATABASE_URL;
@@ -389,9 +390,74 @@ describe.skipIf(!databaseUrl)('0139 document versions on PostgreSQL', () => {
     expect(
       await expect404(await renameDocumentVersion(sql, OTHER, { id: versionId, name: 'Mine' })),
     ).toEqual({ error: 'Version not found' });
+    expect(
+      await expect404(await restoreDocumentVersion(sql, OTHER, { id: versionId }, deps, {})),
+    ).toEqual({ error: 'Version not found' });
+    const [untouched] = await sql`SELECT title, content_source FROM documents WHERE id = ${doc}`;
+    expect(untouched).toEqual({ title: 'Secret plans', content_source: 'you' });
 
     const rows = await versionsOf(doc);
     expect(rows).toHaveLength(1);
     expect(rows[0].name).toBeNull();
+  });
+
+  it('restore snapshots the current state first, then writes through the normal path', async () => {
+    const target = await insertDocument({ title: 'Linked' });
+    const linked = [
+      { id: 'l1', type: 'paragraph', data: { text: `See <a href="/documents/${target}">it</a>` } },
+      ...imageBlocks,
+    ];
+    const doc = await insertDocument({ title: 'Plan v1' });
+    // Version 1: the linked, illustrated state, written the normal way.
+    await updateDocument(sql, USER, { id: doc, blocks: linked }, deps);
+    await endSession(doc);
+    await updateDocument(
+      sql,
+      USER,
+      { id: doc, title: 'Plan v2', blocks: paragraph('Rewrite') },
+      deps,
+    );
+    const [old] = await versionsOf(doc);
+    expect(old).toMatchObject({ title: 'Plan v1', source: 'you' });
+    const [{ id: oldId }] = await sql`SELECT id FROM document_versions WHERE document_id = ${doc}`;
+
+    // The old version is now the only thing referencing the image.
+    expect(
+      await sql`SELECT source_kind FROM document_image_references WHERE pathname = ${PATH}`,
+    ).toEqual([{ source_kind: 'version' }]);
+    expect(
+      await sql`SELECT target_id FROM document_links WHERE source_document_id = ${doc}`,
+    ).toEqual([]);
+
+    // Restore inside the same session: no gap needed for the snapshot.
+    const response = await restoreDocumentVersion(sql, USER, { id: oldId }, deps, {});
+    expect(response.status).toBe(200);
+    const { document } = await response.json();
+    expect(document).toMatchObject({ id: doc, title: 'Plan v1', blocks: linked });
+
+    const rows = await versionsOf(doc);
+    expect(rows.map((/** @type {any} */ v) => [v.title, v.source])).toEqual([
+      ['Plan v2', 'you'], // the pre-restore state
+      ['Plan v1', 'you'],
+    ]);
+    const [current] = await sql`SELECT title, blocks, content_text, content_source
+      FROM documents WHERE id = ${doc}`;
+    expect(current).toMatchObject({ title: 'Plan v1', blocks: linked, content_source: 'restore' });
+    expect(current.content_text).toContain('See it');
+    expect(
+      await sql`SELECT target_id FROM document_links WHERE source_document_id = ${doc}`,
+    ).toEqual([{ target_id: target }]);
+    expect(
+      await sql`SELECT source_kind FROM document_image_references WHERE pathname = ${PATH}
+        ORDER BY source_kind`,
+    ).toEqual([{ source_kind: 'document' }, { source_kind: 'version' }]);
+    expect(
+      (await sql`SELECT unreferenced_at FROM document_images WHERE pathname = ${PATH}`)[0]
+        .unreferenced_at,
+    ).toBeNull();
+
+    // The next edit by the owner keeps the restored state as its own version.
+    await updateDocument(sql, USER, { id: doc, title: 'Plan v3' }, deps);
+    expect((await versionsOf(doc))[0]).toMatchObject({ title: 'Plan v1', source: 'restore' });
   });
 });
