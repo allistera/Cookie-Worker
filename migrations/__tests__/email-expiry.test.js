@@ -77,6 +77,11 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
     created = true;
     await sql`INSERT INTO users (id) VALUES (${owner})`;
     await sql.unsafe(await readFile(new URL('../0132_email_expiry.sql', import.meta.url), 'utf8'));
+    // 0138 moves the rules into batch functions the per-message ones delegate
+    // to, so every case below also covers the batch path.
+    await sql.unsafe(
+      await readFile(new URL('../0138_message_expires_at_batch.sql', import.meta.url), 'utf8'),
+    );
     // The inbox ping the migration regenerates, wired as 0090 wires it.
     await sql.unsafe(`
       CREATE SCHEMA IF NOT EXISTS realtime;
@@ -90,7 +95,8 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
   });
   afterAll(async () => {
     if (created)
-      await sql.unsafe(`DROP FUNCTION IF EXISTS message_expires_at(uuid), message_expiry_due(uuid);
+      await sql.unsafe(`DROP FUNCTION IF EXISTS message_expires_at(uuid), message_expiry_due(uuid),
+          message_expires_at_batch(uuid, uuid[]), message_expiry_due_batch(uuid, uuid[]);
         DROP SCHEMA IF EXISTS realtime CASCADE;
         DROP TABLE IF EXISTS attachments, commitments, calendar_invitations, scheduled_sends, drafts, private_notes, message_labels, labels,
           message_ai, messages, threads, users;
