@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { insertUser } from '../../../test/database/fixtures.js';
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { createDelivery } from '../src/deliveryLedger.js';
-import { refundOutboundEmailQuota } from '../src/outbound.js';
+import { claimOutboundEmailQuota, refundOutboundEmailQuota } from '../src/outbound.js';
 import {
   cancelScheduledSend,
   createScheduledSend,
@@ -270,20 +270,54 @@ describe.skipIf(!hasTestDatabase())('scheduled-send claims on PostgreSQL', () =>
     });
   });
 
-  // outbound_email_quotas.send_count is CHECK (send_count BETWEEN 1 AND 10)
-  // (migration 0028), and refundOutboundEmailQuota sets
-  // GREATEST(send_count - 1, 0): refunding a minute's only send violates the
-  // CHECK, the error is logged and swallowed, and the slot stays spent.
-  it.fails('gives back the only quota slot claimed in a minute [production bug]', async () => {
+  // Refunding a minute's only send leaves the window at zero (migration 0141
+  // widened the 1..10 CHECK that made this refund fail), and the next claim in
+  // the same minute counts up from there.
+  it('gives back the only quota slot claimed in a minute', async () => {
     await inOneMinute(async () => {
       await sql`INSERT INTO outbound_email_quotas (user_id, window_start, send_count)
         VALUES (${ALICE}, date_trunc('minute', now()), 1)`;
       const error = vi.spyOn(console, 'error').mockImplementation(() => {});
       await refundOutboundEmailQuota(sql, ALICE);
       expect(error).not.toHaveBeenCalled();
-      const rows = await sql`SELECT send_count FROM outbound_email_quotas WHERE user_id = ${ALICE}`;
-      expect(rows.map((row) => row.send_count)).not.toContain(1);
+      const [refunded] =
+        await sql`SELECT send_count FROM outbound_email_quotas WHERE user_id = ${ALICE}`;
+      expect(refunded.send_count).toBe(0);
+      // A refund never goes below zero.
+      await refundOutboundEmailQuota(sql, ALICE);
+      expect(error).not.toHaveBeenCalled();
+      expect(await claimOutboundEmailQuota(sql, ALICE)).toEqual({
+        authorized: true,
+        quota_claimed: true,
+      });
+      const [claimed] =
+        await sql`SELECT send_count FROM outbound_email_quotas WHERE user_id = ${ALICE}`;
+      expect(claimed.send_count).toBe(1);
     });
+  });
+
+  it("refunds a rejected scheduled send that was the minute's only send", async () => {
+    await inOneMinute(async () => {
+      await due(ALICE, 'Only send');
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const send = vi.fn(async () => ({ status: 'rejected', providerId: null }));
+      expect(await flushDueScheduledSends(sql, services(send))).toMatchObject({ failed: 1 });
+      expect(
+        error.mock.calls.some((call) => String(call[0]).includes('refund outbound email quota')),
+      ).toBe(false);
+      const [quota] =
+        await sql`SELECT send_count FROM outbound_email_quotas WHERE user_id = ${ALICE}`;
+      expect(quota.send_count).toBe(0);
+    });
+  });
+
+  it('still refuses a count outside 0..10', async () => {
+    for (const count of [-1, 11]) {
+      await expect(
+        sql`INSERT INTO outbound_email_quotas (user_id, window_start, send_count)
+          VALUES (${ALICE}, now(), ${count})`,
+      ).rejects.toMatchObject({ code: '23514' });
+    }
   });
 
   it('puts a rate-limited row back for the next minute without spending an attempt', async () => {
