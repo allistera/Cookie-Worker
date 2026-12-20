@@ -1,5 +1,7 @@
 // Availability treats stored Cookie times as floating wall times. A caller
 // must choose their interpretation zone; no original timezone is implied.
+import { zoneFormatter } from '../../../shared/wallClock.js';
+
 export const DAY_MS = 86_400_000;
 
 /** @param {unknown} zone */
@@ -35,16 +37,7 @@ export function addDays(date, days) {
 
 /** @param {string} zone */
 export function wallClock(zone) {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: zone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
+  const formatter = zoneFormatter(zone);
   return (/** @type {number | Date} */ instant) => {
     const parts = formatter.formatToParts(instant);
     const part = (/** @type {string} */ type) => parts.find((p) => p.type === type)?.value;

@@ -58,6 +58,7 @@ import { parseTaskRecurrence } from '../tasks/taskRecurrence.js';
 import { TodoistApiError, TodoistAuthError, fetchSnapshot } from './todoistApi.js';
 import { pushPendingCompletions } from './todoistPush.js';
 import { cleanText } from '../../../../shared/text.js';
+import { wallClockParts } from '../../../../shared/wallClock.js';
 
 const DEFAULT_TIME_ZONE = 'Europe/London';
 export const SECTION_PREFIX = 'section:';
@@ -128,27 +129,6 @@ export function mapLabels(labels) {
   return names;
 }
 
-/** @type {Map<string, Intl.DateTimeFormat>} */
-const zoneFormats = new Map();
-
-/** @param {string} timeZone */
-function zoneFormat(timeZone) {
-  let format = zoneFormats.get(timeZone);
-  if (!format) {
-    format = new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    });
-    zoneFormats.set(timeZone, format);
-  }
-  return format;
-}
-
 /**
  * A Todoist due object as Cookie's date-only due date, optional time in a
  * zone, and repeat rule. Todoist writes `date` as `YYYY-MM-DD`, a floating
@@ -182,12 +162,7 @@ export function mapDue(due, fallbackZone) {
     if (/(?:Z|[+-]\d\d:?\d\d)$/i.test(raw)) {
       const instant = new Date(raw);
       if (Number.isNaN(instant.getTime())) return none;
-      const parts = Object.fromEntries(
-        zoneFormat(zone)
-          .formatToParts(instant)
-          .filter(({ type }) => type !== 'literal')
-          .map(({ type, value }) => [type, value]),
-      );
+      const parts = wallClockParts(instant, zone);
       dueDate = `${parts.year}-${parts.month}-${parts.day}`;
       dueTime = `${parts.hour}:${parts.minute}`;
     } else {

@@ -17,6 +17,8 @@
 //   {type: 'schedule', time: 'HH:MM', days, timeZone}
 //   {type: 'interval', intervalHours, startHour, endHour, days, timeZone}
 
+import { zoneFormatter } from '../../../shared/wallClock.js';
+
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const MAX_EXPRESSION_LENGTH = 100;
@@ -32,27 +34,6 @@ const MAX_EXPRESSION_LENGTH = 100;
 /** A trigger the API cannot accept; the message is shown to the person. */
 export class TriggerError extends Error {}
 
-/** @type {Map<string, Intl.DateTimeFormat>} */
-const formats = new Map();
-
-/** @param {string} timeZone */
-function zoneFormat(timeZone) {
-  let format = formats.get(timeZone);
-  if (!format) {
-    format = new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    });
-    formats.set(timeZone, format);
-  }
-  return format;
-}
-
 /**
  * The wall clock in a zone at an instant.
  *
@@ -62,7 +43,7 @@ function zoneFormat(timeZone) {
 function wallClock(timeZone, instant) {
   /** @type {Record<string, number>} */
   const parts = {};
-  for (const part of zoneFormat(timeZone).formatToParts(instant)) {
+  for (const part of zoneFormatter(timeZone).formatToParts(instant)) {
     if (part.type !== 'literal') parts[part.type] = Number(part.value);
   }
   return parts;
@@ -249,7 +230,7 @@ export function normalizeTrigger(input) {
   const timeZone = typeof input.timeZone === 'string' ? input.timeZone.trim() : '';
   try {
     if (!timeZone || timeZone.length > 100) throw new RangeError('timeZone');
-    zoneFormat(timeZone);
+    zoneFormatter(timeZone);
   } catch {
     throw new TriggerError('trigger.timeZone must be an IANA time zone such as Europe/London');
   }

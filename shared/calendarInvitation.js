@@ -6,6 +6,7 @@
 // invitation_id + event_date backs that up in the database).
 
 import { normaliseAddress, senderIdentity } from './outOfOffice.js';
+import { wallClockParts } from './wallClock.js';
 
 export const INVITATION_RESPONSES = ['accepted', 'tentative', 'declined'];
 
@@ -56,19 +57,10 @@ const utcDateKey = (date) =>
  * @param {string} timeZone
  */
 function wallClock(date, timeZone) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date);
-  const value = (/** @type {string} */ type) => parts.find((part) => part.type === type)?.value;
+  const parts = wallClockParts(date, timeZone);
   return {
-    date: `${value('year')}-${value('month')}-${value('day')}`,
-    time: `${value('hour')}:${value('minute')}`,
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    time: `${parts.hour}:${parts.minute}`,
   };
 }
 

@@ -18,6 +18,7 @@ import {
   isGoogleConfigured,
   loadConnection,
 } from './googleAuth.js';
+import { wallClockParts } from '../../../shared/wallClock.js';
 
 export const GOOGLE_API_URL = 'https://www.googleapis.com/calendar/v3';
 const GOOGLE_ID_PREFIX = 'google:';
@@ -126,41 +127,18 @@ export function validTimeZone(value) {
   }
 }
 
-/** @type {Map<string, Intl.DateTimeFormat>} */
-const formatters = new Map();
-
-/** @param {string} timeZone */
-function formatterFor(timeZone) {
-  let formatter = formatters.get(timeZone);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    });
-    formatters.set(timeZone, formatter);
-  }
-  return formatter;
-}
-
 /**
  * @param {Date | number} instant
  * @param {string} timeZone
  */
 export function wallClock(instant, timeZone) {
-  const parts = formatterFor(timeZone).formatToParts(new Date(instant));
-  const value = (/** @type {string} */ type) => parts.find((part) => part.type === type)?.value;
+  const parts = wallClockParts(new Date(instant), timeZone);
   // Intl can print "24" for midnight in some runtimes despite h23.
-  const hour = value('hour') === '24' ? '00' : value('hour');
+  const hour = parts.hour === '24' ? '00' : parts.hour;
   return {
-    date: `${value('year')}-${value('month')}-${value('day')}`,
-    time: `${hour}:${value('minute')}`,
-    seconds: Number(value('second') ?? 0),
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    time: `${hour}:${parts.minute}`,
+    seconds: Number(parts.second ?? 0),
   };
 }
 
