@@ -2,6 +2,11 @@ import { readFile } from 'node:fs/promises';
 import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { updateDocument } from '../../workers/cookie-web-tasks/src/documents.js';
+import {
+  captureDocumentVersion,
+  pruneDocumentVersions,
+} from '../../workers/cookie-web-tasks/src/documentVersions.js';
 
 const databaseUrl = process.env.DOCUMENT_VERSIONS_TEST_DATABASE_URL;
 if (process.env.CI && !databaseUrl)
@@ -23,6 +28,13 @@ const OTHER = '22222222-2222-4222-8222-222222222222';
 const PATH = `documents/${USER}/version-image-XYZ.png`;
 const IMAGE_URL = `https://store.private.blob.vercel-storage.com/${PATH}`;
 const imageBlocks = [{ type: 'image', data: { file: { url: IMAGE_URL }, caption: '' } }];
+const paragraph = (/** @type {string} */ text) => [{ id: 'b1', type: 'paragraph', data: { text } }];
+const deps = {
+  env: {},
+  hybridSearch: async () => {
+    throw new Error('not used');
+  },
+};
 
 /** @param {string} name */
 async function migration(name) {
@@ -169,5 +181,148 @@ describe.skipIf(!databaseUrl)('0139 document versions on PostgreSQL', () => {
              relrowsecurity AS rls
       FROM pg_class WHERE relname = 'document_versions'`;
     expect(grants).toEqual({ anon: false, authed: false, rls: true });
+  });
+
+  /** @param {string} doc */
+  const versionsOf = (doc) =>
+    sql`SELECT title, source, name, edited_at FROM document_versions
+        WHERE document_id = ${doc} ORDER BY edited_at DESC, id DESC`;
+
+  /** @param {string} doc */
+  const endSession = (doc) =>
+    sql`UPDATE documents SET content_updated_at = now() - interval '11 minutes' WHERE id = ${doc}`;
+
+  it('skips a snapshot identical to the latest version and a blank document', async () => {
+    const doc = await insertDocument({ blocks: sql.json(paragraph('Hello')) });
+    const blankDoc = await insertDocument({ title: '' });
+    expect(await captureDocumentVersion(sql, USER, doc)).not.toBeNull();
+    expect(await captureDocumentVersion(sql, USER, doc)).toBeNull(); // identical
+    expect(await captureDocumentVersion(sql, USER, blankDoc)).toBeNull();
+    // A colour-only change is a different state.
+    await sql`UPDATE documents SET color = '#1a73e8' WHERE id = ${doc}`;
+    expect(await captureDocumentVersion(sql, USER, doc)).not.toBeNull();
+    // Naming forces a row even when identical.
+    const named = await captureDocumentVersion(sql, USER, doc, { name: 'Kept', force: true });
+    expect(named).toMatchObject({ name: 'Kept', title: 'Notes', document_id: doc });
+    expect(await versionsOf(doc)).toHaveLength(3);
+  });
+
+  it('uses content_updated_at, or updated_at when NULL, as edited_at, and content_source as source', async () => {
+    const doc = await insertDocument({ blocks: sql.json(paragraph('A')) });
+    await sql`UPDATE documents SET content_updated_at = '2026-12-01T10:00:00Z',
+      updated_at = '2026-12-10T10:00:00Z', content_source = 'ai' WHERE id = ${doc}`;
+    await captureDocumentVersion(sql, USER, doc);
+    await sql`UPDATE documents SET content_updated_at = NULL, blocks = ${sql.json(paragraph('B'))},
+      updated_at = '2026-12-05T10:00:00Z', content_source = 'connector' WHERE id = ${doc}`;
+    await captureDocumentVersion(sql, USER, doc);
+    const rows = await versionsOf(doc);
+    expect(rows.map((/** @type {any} */ v) => [v.source, v.edited_at.toISOString()])).toEqual([
+      ['connector', '2026-12-05T10:00:00.000Z'],
+      ['ai', '2026-12-01T10:00:00.000Z'],
+    ]);
+  });
+
+  it('prune keeps <30 days, the latest per UTC day to 1 year, named ones always, and drops >1 year', async () => {
+    const doc = await insertDocument();
+    const day = (/** @type {number} */ ago, /** @type {string} */ time) =>
+      sql`((now() AT TIME ZONE 'UTC')::date - ${ago}::int + ${time}::time) AT TIME ZONE 'UTC'`;
+    /** @param {string} label @param {any} at @param {string | null} [name] */
+    const seed = (label, at, name = null) =>
+      sql`INSERT INTO document_versions (user_id, document_id, title, emoji, blocks, source, name, edited_at)
+        VALUES (${USER}, ${doc}, ${label}, '🔹', '[]', 'you', ${name}, ${at})`;
+    await seed('1d-a', sql`now() - interval '1 day'`);
+    await seed('1d-b', sql`now() - interval '1 day 1 minute'`);
+    await seed('40d-0900', day(40, '09:00'));
+    await seed('40d-2330', day(40, '23:30'));
+    await seed('40d-named', day(40, '22:00'), 'Before rewrite');
+    await seed('400d', day(400, '12:00'));
+    await seed('400d-named', day(400, '13:00'), 'Old but named');
+    await pruneDocumentVersions(sql, doc);
+    const remaining = await versionsOf(doc);
+    expect(remaining.map((/** @type {any} */ v) => v.title)).toEqual([
+      '1d-a',
+      '1d-b',
+      '40d-2330',
+      '40d-named',
+      '400d-named',
+    ]);
+  });
+
+  it('buckets older versions by the UTC day whatever the session time zone', async () => {
+    const doc = await insertDocument();
+    /** @param {string} label @param {string} time */
+    const seed = (label, time) =>
+      sql`INSERT INTO document_versions (user_id, document_id, title, emoji, blocks, source, edited_at)
+        VALUES (${USER}, ${doc}, ${label}, '🔹', '[]', 'you',
+          ((now() AT TIME ZONE 'UTC')::date - 45 + ${time}::time) AT TIME ZONE 'UTC')`;
+    // 23:30 and 00:30 on different local days at UTC+12, the same UTC day.
+    await seed('1130Z', '11:30');
+    await seed('1230Z', '12:30');
+    await sql.begin(async (/** @type {any} */ tx) => {
+      await tx`SET LOCAL TimeZone = 'Etc/GMT-12'`;
+      await pruneDocumentVersions(tx, doc);
+    });
+    expect((await versionsOf(doc)).map((/** @type {any} */ v) => v.title)).toEqual(['1230Z']);
+  });
+
+  it("captures nothing for another user's document", async () => {
+    const doc = await insertDocument({ blocks: sql.json(paragraph('Mine')) });
+    expect(await captureDocumentVersion(sql, OTHER, doc)).toBeNull();
+    expect(await versionsOf(doc)).toEqual([]);
+  });
+
+  it('a save rejected by the updatedAt guard (409) leaves no version row behind', async () => {
+    const doc = await insertDocument({ blocks: sql.json(paragraph('Before')) });
+    await endSession(doc);
+    const response = await updateDocument(
+      sql,
+      USER,
+      { id: doc, blocks: paragraph('After'), updatedAt: '2000-01-01T00:00:00.000Z' },
+      deps,
+    );
+    expect(response.status).toBe(409);
+    expect(await versionsOf(doc)).toEqual([]);
+    const [row] = await sql`SELECT blocks FROM documents WHERE id = ${doc}`;
+    expect(row.blocks).toEqual(paragraph('Before'));
+
+    // The same save with the right updatedAt snapshots the previous state.
+    const [{ updated_at: current }] = await sql`SELECT updated_at FROM documents WHERE id = ${doc}`;
+    const ok = await updateDocument(
+      sql,
+      USER,
+      { id: doc, blocks: paragraph('After'), updatedAt: current.toISOString() },
+      deps,
+    );
+    expect(ok.status).toBe(200);
+    expect((await versionsOf(doc)).map((/** @type {any} */ v) => v.source)).toEqual(['you']);
+  });
+
+  it('captures at a session boundary and before AI or connector writes, not mid-session', async () => {
+    const doc = await insertDocument({ blocks: sql.json(paragraph('One')) });
+    const save = (/** @type {any} */ patch) =>
+      updateDocument(sql, USER, { id: doc, ...patch }, deps);
+
+    expect((await save({ blocks: paragraph('Two') })).status).toBe(200);
+    expect(await versionsOf(doc)).toHaveLength(0); // same session
+
+    await endSession(doc);
+    await save({ blocks: paragraph('Three') });
+    expect(await versionsOf(doc)).toHaveLength(1); // 'Two', the end of a session
+
+    await save({ blocks: paragraph('AI'), source: 'ai' });
+    await save({ blocks: paragraph('Four') });
+    const rows = await versionsOf(doc);
+    // 'Three' before the AI write, then the AI's result as its own version.
+    expect(rows.map((/** @type {any} */ v) => v.source)).toEqual(['ai', 'you', 'you']);
+    const [current] = await sql`SELECT content_source, content_updated_at FROM documents
+      WHERE id = ${doc}`;
+    expect(current.content_source).toBe('you');
+
+    // A tags-only save is not a content write.
+    await sql`UPDATE documents SET content_updated_at = '2026-01-01T00:00:00Z' WHERE id = ${doc}`;
+    await save({ tags: ['home'] });
+    const [after] = await sql`SELECT content_updated_at FROM documents WHERE id = ${doc}`;
+    expect(after.content_updated_at.toISOString()).toBe('2026-01-01T00:00:00.000Z');
+    expect(await versionsOf(doc)).toHaveLength(3);
   });
 });
