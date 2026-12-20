@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { insertThread, insertUser } from '../../test/database/fixtures.js';
+import { deliverPendingNtfy } from '../../workers/cookie-web-notifications/src/ntfy.js';
 import { createMigratedDatabase, hasTestDatabase } from '../../test/database/index.js';
 
 const OWNER = '11111111-1111-4111-8111-111111111111';
@@ -245,10 +246,9 @@ describe.skipIf(!hasTestDatabase())(
       expect(await sql`SELECT count(*)::int AS count FROM realtime.pings`).toEqual([{ count: 1 }]);
     });
     // 0090 dropped the resolver's SET search_path so the planner could inline
-    // it. 0109 deliberately re-added SET search_path = pg_catalog, public
-    // (security hardening), undoing that inlining; this pins what production
-    // has. Whether to restore inlining is left to a follow-up.
-    it('drops the unused search columns and trigram indexes, and pins the resolver search path', async () => {
+    // it; 0109 pinned it again as hardening, undoing that; 0140 drops it again
+    // with every name in the body qualified instead (tests below).
+    it('drops the unused search columns and trigram indexes, and leaves the resolver unpinned', async () => {
       const [state] = await sql`SELECT
       (SELECT count(*)::int FROM information_schema.columns
         WHERE table_schema = 'public' AND table_name IN ('messages', 'documents')
@@ -263,7 +263,7 @@ describe.skipIf(!hasTestDatabase())(
         trgm: 0,
         prefix_index_gone: true,
         folder_index: true,
-        config: ['search_path=pg_catalog, public'],
+        config: null,
       });
     });
     it('pings for a body change alongside an indexing stamp, but skips stamp-only writes', async () => {
@@ -278,6 +278,101 @@ describe.skipIf(!hasTestDatabase())(
       await sql`UPDATE messages SET body_html = '<b>changed</b>', search_indexed_at = now() + interval '2 seconds' WHERE id = ${message.id}`;
       expect(await sql`SELECT * FROM realtime.pings`).toHaveLength(1);
       expect((await sql`SELECT private FROM realtime.pings`)[0].private).toBe(true);
+    });
+    // The plan of the first statement run(tag) sends: tag explains it instead
+    // of running it, then stops run there.
+    /** @param {(tag: any) => Promise<unknown>} run */
+    async function planOf(run, db = sql) {
+      const stop = new Error('explained');
+      let plan = '';
+      /** @param {TemplateStringsArray} strings @param {unknown[]} values */
+      const tag = async (strings, ...values) => {
+        const head = [`EXPLAIN (VERBOSE) ${strings[0]}`, ...strings.slice(1)];
+        const rows = await db(Object.assign(head, { raw: head }), ...values);
+        plan = rows.map((row) => row['QUERY PLAN']).join('\n');
+        throw stop;
+      };
+      await expect(run(tag)).rejects.toBe(stop);
+      return plan;
+    }
+    // Inlined, the body's scan of sender_decisions is part of the caller's
+    // plan, and no Function Scan or call of the resolver is left.
+    /** @param {string} plan */
+    function expectInlined(plan) {
+      expect(plan).toContain('public.sender_decisions');
+      expect(plan).not.toMatch(/Function Scan|effective_sender_decision\(/);
+    }
+    it('is inlined into the ntfy dispatch claim and a LATERAL caller', async () => {
+      await decide('@badco.example', 'blocked');
+      expectInlined(await planOf((tag) => deliverPendingNtfy(tag)));
+      // cookie-web-emails applyDisposition's shape.
+      expectInlined(
+        await planOf(
+          (tag) => tag`SELECT m.id FROM messages m
+            CROSS JOIN LATERAL effective_sender_decision(m.user_id, m.from_address) d
+            WHERE m.user_id = ${OWNER} AND NOT m.is_sent AND d.decision = 'blocked'`,
+        ),
+      );
+    });
+    it('resolves the same with operators and functions planted in public, whatever the path order', async () => {
+      await decide('vip@badco.example', 'accepted');
+      await decide('@badco.example', 'blocked');
+      await decide('@help.badco.example', 'accepted');
+      /** @type {[string, object[]][]} */
+      const cases = [
+        [' VIP@badco.example ', [{ address: 'vip@badco.example', decision: 'accepted' }]],
+        ['spam@mail.badco.example', [{ address: '@badco.example', decision: 'blocked' }]],
+        ['desk@help.badco.example', [{ address: '@help.badco.example', decision: 'accepted' }]],
+        ['someone@elsewhere.example', []],
+      ];
+      const rollback = new Error('rollback');
+      await expect(
+        sql.begin(async (tx) => {
+          /** @param {string} from */
+          const resolve = (from) =>
+            tx`SELECT address, decision FROM effective_sender_decision(${OWNER}, ${from})`;
+          // A role that can create in public and nothing more plants an
+          // exact-type shadow of every operator and function the body uses.
+          const planter = `planter_${crypto.randomUUID().replaceAll('-', '')}`;
+          await tx.unsafe(`CREATE ROLE ${planter} NOLOGIN`);
+          await tx.unsafe(`GRANT CREATE ON SCHEMA public TO ${planter}`);
+          await tx.unsafe(`SET LOCAL ROLE ${planter}`);
+          await tx.unsafe(`
+            CREATE FUNCTION public.always(text, text) RETURNS boolean LANGUAGE sql AS 'SELECT true';
+            CREATE FUNCTION public.always(uuid, uuid) RETURNS boolean LANGUAGE sql AS 'SELECT true';
+            CREATE FUNCTION public.always(integer, integer) RETURNS boolean LANGUAGE sql AS 'SELECT true';
+            CREATE FUNCTION public.glue(text, text) RETURNS text LANGUAGE sql AS 'SELECT ''x''';
+            CREATE OPERATOR public.= (LEFTARG = text, RIGHTARG = text, FUNCTION = public.always);
+            CREATE OPERATOR public.= (LEFTARG = uuid, RIGHTARG = uuid, FUNCTION = public.always);
+            CREATE OPERATOR public.> (LEFTARG = integer, RIGHTARG = integer, FUNCTION = public.always);
+            CREATE OPERATOR public.|| (LEFTARG = text, RIGHTARG = text, FUNCTION = public.glue);
+            CREATE FUNCTION public.lower(text) RETURNS text LANGUAGE sql AS 'SELECT ''x''';
+            CREATE FUNCTION public.btrim(text) RETURNS text LANGUAGE sql AS 'SELECT ''x''';
+            CREATE FUNCTION public.regexp_replace(text, text, text) RETURNS text
+              LANGUAGE sql AS 'SELECT ''x''';
+            CREATE FUNCTION public.left(text, integer) RETURNS text LANGUAGE sql AS 'SELECT ''@''';
+            CREATE FUNCTION public.right(text, integer) RETURNS text LANGUAGE sql AS 'SELECT ''x''';
+            CREATE FUNCTION public.substr(text, integer) RETURNS text LANGUAGE sql AS 'SELECT ''x''';
+            CREATE FUNCTION public.length(text) RETURNS integer LANGUAGE sql AS 'SELECT 1';
+            CREATE FUNCTION public.strpos(text, text) RETURNS integer LANGUAGE sql AS 'SELECT 0';`);
+          await tx.unsafe('RESET ROLE');
+          // The most exposed caller lists public before pg_catalog. The plants
+          // take effect there, so the resolver is what is being tested.
+          await tx.unsafe('SET LOCAL search_path = public, pg_catalog');
+          expect(await tx`SELECT 'a' = 'b' AS planted`).toEqual([{ planted: true }]);
+          for (const [from, expected] of cases) expect(await resolve(from)).toEqual(expected);
+          expectInlined(
+            await planOf(
+              (tag) => tag`SELECT 1 FROM messages m
+                CROSS JOIN LATERAL effective_sender_decision(m.user_id, m.from_address) d`,
+              tx,
+            ),
+          );
+          await tx.unsafe('SET LOCAL search_path = "$user", public');
+          for (const [from, expected] of cases) expect(await resolve(from)).toEqual(expected);
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
     });
     it('keeps new decision data private from browser roles', async () => {
       const [privacy] = await sql`SELECT relrowsecurity AS rls,
