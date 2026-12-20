@@ -53,9 +53,13 @@ export function shouldCaptureVersion({ source, previousSource, sessionEnded }) {
 /**
  * Copies the document's current row into document_versions and prunes. Must
  * run inside the caller's transaction, after the row is locked FOR UPDATE.
- * A blank document (no title, no blocks: the create-then-PATCH flows) and a
- * state identical to the latest version are skipped unless `force` is set,
- * which only naming does.
+ * A blank state is skipped: no blocks and either no title or a body never
+ * edited since creation (content written in the same statement as created_at,
+ * as createDocument does). That is the create-then-PATCH flows of the AI
+ * document, the Cookie connector and Daily note seeding, which create a titled
+ * empty document and fill it at once; restoring that would blank the
+ * document. A state identical to the latest version is skipped too. `force`,
+ * which only naming uses, drops both guards.
  *
  * @param {import('postgres').Sql | import('postgres').TransactionSql<any>} sql
  * @param {string} userId
@@ -77,7 +81,10 @@ export async function captureDocumentVersion(
     FROM documents d
     WHERE d.id = ${documentId} AND d.user_id = ${userId}
       AND (${force}::boolean OR (
-        NOT (d.blocks = '[]'::jsonb AND d.title = '')
+        NOT (d.blocks = '[]'::jsonb AND (
+          d.title = ''
+          OR COALESCE(d.content_updated_at, d.updated_at) = d.created_at
+        ))
         AND NOT EXISTS (
           SELECT 1 FROM (
             SELECT v.title, v.emoji, v.color, v.blocks
@@ -140,7 +147,8 @@ const nameRequired = () => fail('A name of 1 to 100 characters is required', 400
 function cleanName(value) {
   if (typeof value !== 'string') return null;
   const name = value.trim();
-  return name.length > MAX_NAME_LENGTH ? null : name;
+  // Code points, like the char_length CHECK on document_versions.name.
+  return [...name].length > MAX_NAME_LENGTH ? null : name;
 }
 
 /**

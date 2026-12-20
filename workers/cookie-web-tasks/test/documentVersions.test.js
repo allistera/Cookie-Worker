@@ -217,7 +217,7 @@ describe('POST /documents/versions (name the current state)', () => {
   });
 
   it('rejects an empty, blank, missing or 101-character name with 400', async () => {
-    for (const name of ['', '   ', undefined, null, 42, 'x'.repeat(101)]) {
+    for (const name of ['', '   ', undefined, null, 42, 'x'.repeat(101), '😀'.repeat(101)]) {
       const sql = createMockSql();
       const response = await nameDocumentVersion(sql, USER_ID, { document: DOC_ID, name });
       expect(response.status).toBe(400);
@@ -226,6 +226,16 @@ describe('POST /documents/versions (name the current state)', () => {
       });
       expect(sql).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('version names', () => {
+  it('counts code points like the database, so 100 emoji are a valid name', async () => {
+    const name = '😀'.repeat(100);
+    const sql = createMockSql([[{ ...versionRow, name }]]);
+    const response = await renameDocumentVersion(sql, USER_ID, { id: VERSION_ID, name });
+    expect(response.status).toBe(200);
+    expect(sql.calls[0].values[0]).toBe(name);
   });
 });
 

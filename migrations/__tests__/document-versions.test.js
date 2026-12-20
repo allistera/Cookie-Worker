@@ -2,7 +2,8 @@ import { readFile } from 'node:fs/promises';
 import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { updateDocument } from '../../workers/cookie-web-tasks/src/documents.js';
+import { createDocument, updateDocument } from '../../workers/cookie-web-tasks/src/documents.js';
+import { runAsInternalCaller } from '../../shared/internal-identity.js';
 import {
   captureDocumentVersion,
   getDocumentVersions,
@@ -492,5 +493,70 @@ describe.skipIf(!databaseUrl)('0139 document versions on PostgreSQL', () => {
         DROP FUNCTION public.unnest(text[]);
       `);
     }
+  });
+
+  it('a titled document created and filled at once by the AI or the connector gets no empty first version', async () => {
+    /** @param {() => Promise<Response>} create */
+    const createThenFill = async (create, patch) => {
+      const created = await create();
+      expect(created.status).toBe(201);
+      const { document } = await created.json();
+      const [row] = await sql`SELECT content_updated_at = created_at AS same, content_source
+        FROM documents WHERE id = ${document.id}`;
+      return { id: document.id, row, filled: await patch(document.id) };
+    };
+    const ai = await createThenFill(
+      () => createDocument(sql, USER, { kind: 'document', title: 'Kitchen plan' }, deps),
+      (/** @type {string} */ id) =>
+        updateDocument(sql, USER, { id, blocks: paragraph('Cupboards'), source: 'ai' }, deps),
+    );
+    expect(ai.row).toEqual({ same: true, content_source: 'you' });
+    expect(ai.filled.status).toBe(200);
+    expect(await versionsOf(ai.id)).toEqual([]);
+
+    const identity = { userId: USER, email: 'a@b.c' };
+    const connector = await createThenFill(
+      () =>
+        runAsInternalCaller(identity, () =>
+          createDocument(sql, USER, { kind: 'document', title: 'Meeting notes' }, deps),
+        ),
+      (/** @type {string} */ id) =>
+        runAsInternalCaller(identity, () =>
+          updateDocument(sql, USER, { id, blocks: paragraph('Agenda') }, deps),
+        ),
+    );
+    expect(connector.row).toEqual({ same: true, content_source: 'connector' });
+    expect(connector.filled.status).toBe(200);
+    expect(await versionsOf(connector.id)).toEqual([]);
+
+    // The filled result is kept when the owner edits next.
+    await updateDocument(sql, USER, { id: ai.id, blocks: paragraph('Cupboards, sink') }, deps);
+    expect((await versionsOf(ai.id)).map((/** @type {any} */ v) => v.source)).toEqual(['ai']);
+  });
+
+  it('a titled document that was edited and then emptied still gets a version', async () => {
+    const created = await createDocument(sql, USER, { kind: 'document', title: 'Draft' }, deps);
+    const { document } = await created.json();
+    await updateDocument(sql, USER, { id: document.id, blocks: paragraph('Text') }, deps);
+    await updateDocument(sql, USER, { id: document.id, blocks: [] }, deps);
+    const filled = await updateDocument(
+      sql,
+      USER,
+      { id: document.id, blocks: paragraph('AI text'), source: 'ai' },
+      deps,
+    );
+    expect(filled.status).toBe(200);
+    const [version] = await sql`SELECT title, blocks, source FROM document_versions
+      WHERE document_id = ${document.id}`;
+    expect(version).toEqual({ title: 'Draft', blocks: [], source: 'you' });
+  });
+
+  it('a pre-0139 titled empty document counts as edited once updated_at moved past created_at', async () => {
+    const never = await insertDocument({ title: 'Old empty' });
+    const edited = await insertDocument({ title: 'Old emptied' });
+    await sql`UPDATE documents SET content_updated_at = NULL WHERE id IN (${never}, ${edited})`;
+    await sql`UPDATE documents SET updated_at = created_at + interval '1 day' WHERE id = ${edited}`;
+    expect(await captureDocumentVersion(sql, USER, never)).toBeNull();
+    expect(await captureDocumentVersion(sql, USER, edited)).not.toBeNull();
   });
 });
