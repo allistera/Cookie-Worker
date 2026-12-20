@@ -883,32 +883,6 @@ describe('GET/DELETE /send/scheduled', () => {
     expect(mockQuery.mock.calls[0][0].join(' ')).toContain('scheduled_send_attachments');
   });
 
-  test('keeps attachment-free cancellation working before migration 0059 is applied', async () => {
-    const missingTable = Object.assign(
-      new Error('relation "scheduled_send_attachments" does not exist'),
-      { code: '42P01' },
-    );
-    const row = {
-      id: 'sched-1',
-      toAddresses: 'a@b.com',
-      subject: 'Hi',
-      text: 'Body',
-      html: null,
-      replyToMessageId: null,
-      attachments: [],
-    };
-    responses = [missingTable, [row], []];
-    const response = await worker.fetch(
-      request('/send/scheduled', { method: 'DELETE', body: JSON.stringify({ id: USER_ID }) }),
-      env,
-      ctx,
-    );
-
-    expect(response.status).toBe(200);
-    expect((await response.json()).scheduledSend).toEqual(row);
-    expect(mockQuery.mock.calls[1][0].join(' ')).toContain("'[]'::jsonb AS attachments");
-  });
-
   test('404s canceling an id that is no longer pending', async () => {
     responses = [[]];
     const response = await worker.fetch(

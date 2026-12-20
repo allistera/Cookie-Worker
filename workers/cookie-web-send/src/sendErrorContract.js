@@ -30,7 +30,6 @@ export const SEND_ERROR_CONTRACT = Object.freeze({
     client: 'release',
   },
   SEND_CONFIRMATION_REQUIRED: { status: 403, retryAfter: null, sent: 'no', client: 'release' },
-  SEND_CONFIRMATION_UNAVAILABLE: { status: 503, retryAfter: null, sent: 'no', client: 'retry' },
 });
 
 /**

@@ -15,7 +15,6 @@ import {
   getAccessToken,
   isGoogleConfigured,
   loadConnection,
-  loadConnectionIfAvailable,
   stageAuthorizationCode,
 } from '../src/googleAuth.js';
 import { createMockSql } from './helpers.js';
@@ -265,7 +264,7 @@ describe('completeAuthorization', () => {
 });
 
 describe('loadConnection', () => {
-  it('maps the row and treats a missing table as not connected', async () => {
+  it('maps the row and reads no row as not connected', async () => {
     const sql = createMockSql([
       [
         {
@@ -287,14 +286,10 @@ describe('loadConnection', () => {
     expect(loaded?.selectedCalendars).toHaveLength(1);
     expect(await loadConnection(createMockSql([[]]), USER_ID)).toBeNull();
 
-    const missing = vi.fn(() =>
-      Promise.reject(Object.assign(new Error('relation does not exist'), { code: '42P01' })),
-    );
-    expect(await loadConnectionIfAvailable(/** @type {any} */ (missing), USER_ID)).toBeNull();
-    const other = vi.fn(() => Promise.reject(new Error('boom')));
-    await expect(loadConnectionIfAvailable(/** @type {any} */ (other), USER_ID)).rejects.toThrow(
-      'boom',
-    );
+    const missing = Object.assign(new Error('relation does not exist'), { code: '42P01' });
+    await expect(
+      loadConnection(/** @type {any} */ (vi.fn(() => Promise.reject(missing))), USER_ID),
+    ).rejects.toBe(missing);
   });
 });
 

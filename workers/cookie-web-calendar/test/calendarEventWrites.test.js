@@ -15,7 +15,7 @@ function database() {
   const sql = vi.fn();
   return sql;
 }
-const missing = (code) => Object.assign(new Error('migration pending'), { code });
+const missing = (code) => Object.assign(new Error('schema error'), { code });
 
 describe('calendar event writes', () => {
   test('creates an owned event with normalized fields and recurrence', async () => {
@@ -77,41 +77,17 @@ describe('calendar event writes', () => {
     expect(await response.json()).toEqual({ error: 'Event not found' });
   });
 
-  test.each([{ rows: [] }, { rows: [{ id }] }])(
-    'retries calendar resolution without subscription columns: %j',
-    async ({ rows }) => {
-      const sql = database()
-        .mockRejectedValueOnce(missing('42703'))
-        .mockResolvedValueOnce(rows)
-        .mockResolvedValueOnce([{ id }]);
-      const response = await createEvent(sql, 'owner', fields);
-      expect(response.status).toBe(rows.length ? 201 : 404);
-      expect(sql.mock.calls[1][0].join('')).not.toContain('subscription_url');
-    },
-  );
-
-  test.each(['work', id])(
-    'accepts only legacy calendars before the calendars table exists: %s',
-    async (calendar) => {
-      const sql = database()
-        .mockRejectedValueOnce(missing('42P01'))
-        .mockResolvedValueOnce([{ id }]);
-      const response = await createEvent(sql, 'owner', { ...fields, calendar });
-      expect(response.status).toBe(calendar === 'work' ? 201 : 404);
-    },
-  );
+  test('propagates a schema error from calendar resolution instead of degrading', async () => {
+    const error = missing('42703');
+    const sql = database().mockRejectedValueOnce(error);
+    await expect(createEvent(sql, 'owner', fields)).rejects.toBe(error);
+    expect(sql).toHaveBeenCalledOnce();
+  });
 
   test('propagates unexpected calendar lookup failures', async () => {
     const error = new Error('connection lost');
     const sql = database().mockRejectedValue(error);
     await expect(createEvent(sql, 'owner', fields)).rejects.toBe(error);
-  });
-
-  test('deletes an owned event during the subscription-column migration', async () => {
-    const sql = database().mockRejectedValueOnce(missing('42703')).mockResolvedValueOnce([{ id }]);
-    const response = await deleteEvent(sql, 'owner', { id });
-    expect(await response.json()).toEqual({ ok: true });
-    expect(sql.mock.calls[1].slice(1)).toEqual([id, 'owner']);
   });
 
   test('does not delete after an unexpected subscription-check failure', async () => {

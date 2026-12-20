@@ -80,11 +80,6 @@ async function setCookieAccess(tx, id, userId, enabled) {
   `;
 }
 
-/** @param {unknown} error */
-function cookiePreferenceUnavailable(error) {
-  return /** @type {{code?: string}} */ (error)?.code === '42703';
-}
-
 /**
  * A row as the API answers it: its schedule as the cron trigger it is,
  * whichever shape it was stored in.
@@ -157,36 +152,28 @@ export async function createAutomation(sql, userId, body, now) {
   // the account: two saves at once cannot both see room for the last one.
   // (Seeds 1 and 2 of this per-user lock belong to cookie-web-tasks.)
   /** @type {any} */
-  let automation;
-  try {
-    automation = await sql.begin(async (tx) => {
-      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 3))`;
-      const [{ count }] = await tx`
-      SELECT count(*)::int AS count FROM automations WHERE user_id = ${userId} AND NOT system
-    `;
-      if (count >= MAX_AUTOMATIONS) return null;
-      const [created] = await tx`
-      INSERT INTO automations (user_id, name, handler, instruction, trigger, next_run_at,
-                               mcp_servers)
-      VALUES (${userId}, ${name}, 'agent', ${instruction}, ${sql.json(trigger)},
-              ${nextRunAt(trigger, now)}, ${sql.json(mcpServers)})
-      RETURNING id, name, handler, instruction, trigger, enabled, next_run_at AS "nextRunAt",
-           created_at AS "createdAt", system,
-           mcp_servers AS "mcpServers",
-           COALESCE((to_jsonb(automations)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
-    `;
-      if (body.useCookieMcp === false) {
-        await setCookieAccess(tx, String(created.id), userId, false);
-        return { ...created, useCookieMcp: false };
-      }
-      return created;
-    });
-  } catch (error) {
-    if (body.useCookieMcp === false && cookiePreferenceUnavailable(error)) {
-      return refuse('Cookie connection settings are temporarily unavailable', 503);
+  const automation = await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 3))`;
+    const [{ count }] = await tx`
+    SELECT count(*)::int AS count FROM automations WHERE user_id = ${userId} AND NOT system
+  `;
+    if (count >= MAX_AUTOMATIONS) return null;
+    const [created] = await tx`
+    INSERT INTO automations (user_id, name, handler, instruction, trigger, next_run_at,
+                             mcp_servers)
+    VALUES (${userId}, ${name}, 'agent', ${instruction}, ${sql.json(trigger)},
+            ${nextRunAt(trigger, now)}, ${sql.json(mcpServers)})
+    RETURNING id, name, handler, instruction, trigger, enabled, next_run_at AS "nextRunAt",
+         created_at AS "createdAt", system,
+         mcp_servers AS "mcpServers",
+         COALESCE((to_jsonb(automations)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
+  `;
+    if (body.useCookieMcp === false) {
+      await setCookieAccess(tx, String(created.id), userId, false);
+      return { ...created, useCookieMcp: false };
     }
-    throw error;
-  }
+    return created;
+  });
   if (!automation) return refuse(`An account can have ${MAX_AUTOMATIONS} automations`, 409);
   return Response.json({ automation: present(automation) }, { status: 201 });
 }
@@ -281,9 +268,6 @@ export async function updateAutomation(sql, userId, body, now) {
     });
   } catch (error) {
     if (error instanceof TriggerError) return refuse(error.message);
-    if (hasUseCookieMcp && cookiePreferenceUnavailable(error)) {
-      return refuse('Cookie connection settings are temporarily unavailable', 503);
-    }
     throw error;
   }
   if (!automation) return refuse('Automation not found', 404);

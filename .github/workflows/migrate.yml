@@ -1,10 +1,16 @@
 name: Migrate Database
 
+# Production migrations run only after `Lint and Test` (ci.yml) has passed for
+# the main commit that carries them, so a migration whose tests fail never
+# reaches the database. Every successful main push triggers a run, not only
+# ones touching migrations/: CI cancels a superseded run, so the commit that
+# finally passes may not be the one that added the file. pending.sh makes a
+# run with nothing to apply a single read-only query.
 on:
-  push:
+  workflow_run:
+    workflows: [Lint and Test]
+    types: [completed]
     branches: [main]
-    paths:
-      - 'migrations/**'
   workflow_dispatch:
 
 permissions:
@@ -16,16 +22,44 @@ concurrency:
 
 jobs:
   migrate:
+    # A pull request's CI run can report head_branch main (a fork's main), so
+    # only a passing push run of this repository counts.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
 
     steps:
+      # The commit CI tested, not whatever main points at now.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       # DATABASE_URL must be an IPv4-reachable Supabase string (the pooler,
       # aws-0-<region>.pooler.supabase.com — GitHub runners have no IPv6
       # route to the direct db.<ref> host).
+      - name: List pending migrations
+        id: pending
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          # A fresh database has no schema_migrations yet: everything is
+          # pending, and migrate.sh creates the table.
+          pending="$(./migrations/pending.sh --allow-missing-table)"
+          if [ -z "$pending" ]; then
+            echo "No pending migrations."
+            echo "any=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Pending migrations:"
+            echo "$pending"
+            echo "any=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Run migrations
+        if: steps.pending.outputs.any == 'true'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: ./migrations/migrate.sh

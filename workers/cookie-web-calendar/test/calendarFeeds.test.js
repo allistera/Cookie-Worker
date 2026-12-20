@@ -100,14 +100,6 @@ describe('private feed management', () => {
     expect(response.headers.get('Retry-After')).toBe('60');
     expect(sql).not.toHaveBeenCalled();
   });
-
-  it('handles rollout before the new migration without affecting other calendar APIs', async () => {
-    const sql = vi
-      .fn()
-      .mockRejectedValue(Object.assign(new Error('not migrated'), { code: '42P01' }));
-    const response = await manageCalendarFeeds(sql, userId, request());
-    expect(response.status).toBe(503);
-  });
 });
 
 describe('iCalendar export', () => {

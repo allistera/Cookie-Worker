@@ -171,21 +171,6 @@ describe('GET /calendars', () => {
     expect((await response.json()).calendars).toHaveLength(1);
   });
 
-  test('answers 503 while the calendars table is still being created', async () => {
-    verifyAccessToken.mockResolvedValue({ userId: 'user-1' });
-    mockQuery.mockRejectedValue(Object.assign(new Error('missing table'), { code: '42P01' }));
-    const response = await worker.fetch(
-      request('/calendars', {
-        method: 'PATCH',
-        body: JSON.stringify({ id: '11111111-1111-1111-1111-111111111111', name: 'Renamed' }),
-      }),
-      env,
-      ctx,
-    );
-    expect(response.status).toBe(503);
-    expect((await response.json()).error).toContain('upgraded');
-  });
-
   test('PATCH with defaultCalendarId saves the default instead of renaming', async () => {
     const id = '11111111-1111-1111-1111-111111111111';
     mockQuery.mockResolvedValueOnce([{ id }]).mockResolvedValueOnce([]);

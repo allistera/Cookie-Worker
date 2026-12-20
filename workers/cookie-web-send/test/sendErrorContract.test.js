@@ -16,11 +16,8 @@ const token = 'ab'.repeat(32);
  * @returns {Promise<{status: number, retryAfter: string | null, code: unknown}>}
  */
 async function answerFor(code) {
-  if (code === 'SEND_CONFIRMATION_REQUIRED' || code === 'SEND_CONFIRMATION_UNAVAILABLE') {
+  if (code === 'SEND_CONFIRMATION_REQUIRED') {
     const sql = createMockSql([[]]);
-    if (code === 'SEND_CONFIRMATION_UNAVAILABLE') {
-      sql.mockRejectedValueOnce(Object.assign(new Error('missing table'), { code: '42P01' }));
-    }
     const permit = await consumeSendConfirmation(sql, 'owner', token, 'request-1');
     if (permit.ok) throw new Error('expected a refused permit');
     return { status: permit.status, retryAfter: null, code: permit.code };

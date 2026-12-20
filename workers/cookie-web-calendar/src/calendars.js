@@ -11,7 +11,7 @@ import {
   validSubscriptionUrl,
 } from './calendarSync.js';
 import { validId } from '../../../shared/pagination.js';
-import { isGoogleConfigured, loadConnectionIfAvailable } from './googleAuth.js';
+import { isGoogleConfigured, loadConnection } from './googleAuth.js';
 import { googleCalendarEntries, googleCalendarKey } from './googleCalendar.js';
 
 const COLOR_RE = /^#[0-9a-f]{6}$/i;
@@ -26,48 +26,25 @@ const SYNC_RATE_LIMIT = { limit: 5, windowMs: 60_000 };
 const SUBSCRIPTION_REFRESH_MS = 12 * 60 * 60 * 1000;
 const MAX_LAZY_REFRESHES = 2;
 
-const DEFAULT_CALENDARS = [
-  { id: 'work', name: 'Work', color: '#4f7c6b' },
-  { id: 'personal', name: 'Personal', color: '#2db985' },
-  { id: 'focus', name: 'Focus time', color: '#795da8' },
-  { id: 'birthdays', name: 'Birthdays', color: '#d8953b' },
-  { id: 'holidays', name: 'Holidays', color: '#d15c4e' },
-];
-
-/** @param {unknown} error */
-export const isUndefinedTable = (error) => /** @type {{code?: string}} */ (error)?.code === '42P01';
-
 /**
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  */
 export async function fetchCalendars(sql, userId) {
-  try {
-    return await sql`
-      SELECT c.id, c.name, c.color, c.subscription_url AS "subscriptionUrl",
-             c.subscription_synced_at AS "subscriptionSyncedAt", c.subscription_error AS "subscriptionError"
-      FROM calendars c
-      WHERE c.user_id = ${userId}
-      ORDER BY c.created_at, c.id
-    `;
-  } catch (error) {
-    // During the rollout window before migration 0026 lands, fall back to a
-    // read that doesn't reference the new subscription columns.
-    if (/** @type {{code?: string}} */ (error)?.code !== '42703') throw error;
-    return sql`
-      SELECT c.id, c.name, c.color
-      FROM calendars c
-      WHERE c.user_id = ${userId}
-      ORDER BY c.created_at, c.id
-    `;
-  }
+  return sql`
+    SELECT c.id, c.name, c.color, c.subscription_url AS "subscriptionUrl",
+           c.subscription_synced_at AS "subscriptionSyncedAt", c.subscription_error AS "subscriptionError"
+    FROM calendars c
+    WHERE c.user_id = ${userId}
+    ORDER BY c.created_at, c.id
+  `;
 }
 
-// fetchCalendars' rows together with the saved default calendar id
-// (users.prefs, see readDefaultCalendarId), which GET /calendars reports
-// beside them: one read instead of two. Anchored on the user so the id comes
-// back even when there are no calendars yet. `defaultId` is null when none is
-// saved.
+// fetchCalendars' rows together with the saved default calendar id (the
+// person's chosen destination for new events, kept in users.prefs), which
+// GET /calendars reports beside them: one read instead of two. Anchored on
+// the user so the id comes back even when there are no calendars yet.
+// `defaultId` is null when none is saved.
 /**
  * @param {import('postgres').Sql} sql
  * @param {string} userId
@@ -187,29 +164,8 @@ export async function refreshSubscriptions(
  *   client; without it, stale subscriptions are left alone.
  */
 export async function listCalendars(sql, userId, env = /** @type {any} */ ({}), options = {}) {
-  let calendars;
-  // Stays undefined when the one read below could not run, and the saved
-  // default is then read on its own, as it always used to be.
-  /** @type {string | null | undefined} */
-  let defaultId;
-  try {
-    let existing;
-    try {
-      ({ calendars: existing, defaultId } = await fetchCalendarsAndDefault(sql, userId));
-    } catch (error) {
-      // Before migration 0026 the subscription columns are missing;
-      // fetchCalendars knows how to read without them.
-      if (/** @type {{code?: string}} */ (error)?.code !== '42703') throw error;
-      existing = await fetchCalendars(sql, userId);
-    }
-    calendars = await ensureDefaultCalendars(sql, userId, existing);
-  } catch (error) {
-    // The Workers and migration pipelines deploy independently. Keep the new
-    // client usable if it arrives first; mutations become available as soon
-    // as the expand migration creates the table.
-    if (!isUndefinedTable(error)) throw error;
-    calendars = DEFAULT_CALENDARS;
-  }
+  const { calendars: existing, defaultId } = await fetchCalendarsAndDefault(sql, userId);
+  let calendars = await ensureDefaultCalendars(sql, userId, existing);
   const stale = options.defer ? staleSubscriptions(calendars, (options.now ?? Date.now)()) : [];
   if (stale.length) {
     options.defer?.((background) =>
@@ -217,32 +173,12 @@ export async function listCalendars(sql, userId, env = /** @type {any} */ ({}), 
     );
   }
   if (isGoogleConfigured(env)) {
-    calendars = [
-      ...calendars,
-      ...googleCalendarEntries(await loadConnectionIfAvailable(sql, userId)),
-    ];
+    calendars = [...calendars, ...googleCalendarEntries(await loadConnection(sql, userId))];
   }
-  if (defaultId === undefined) defaultId = await readDefaultCalendarId(sql, userId);
   return Response.json({
     calendars,
     defaultCalendarId: writableDefaultCalendarId(defaultId, calendars),
   });
-}
-
-// The person's chosen destination for new events, kept in users.prefs like
-// the other per-user settings. GET /calendars normally reads it with the
-// calendars (fetchCalendarsAndDefault); this is the read on its own, for when
-// that one could not run.
-/**
- * @param {import('postgres').Sql} sql
- * @param {string} userId
- * @returns {Promise<string | null>}
- */
-async function readDefaultCalendarId(sql, userId) {
-  const [row] = await sql`
-    SELECT prefs ->> 'defaultCalendarId' AS id FROM users WHERE id = ${userId}
-  `;
-  return row?.id ?? null;
 }
 
 // The saved default is reported only while it still names one of the
@@ -328,7 +264,7 @@ async function ownCalendarId(sql, userId, id) {
  */
 async function isWritableGoogleCalendar(sql, userId, id, env) {
   if (!isGoogleConfigured(env)) return false;
-  const connection = await loadConnectionIfAvailable(sql, userId);
+  const connection = await loadConnection(sql, userId);
   return Boolean(
     connection?.selectedCalendars.some(
       (calendar) => googleCalendarKey(calendar.id) === id && !calendar.readOnly,
@@ -520,23 +456,11 @@ export async function deleteCalendar(sql, userId, body) {
     return Response.json({ error: 'id is required' }, { status: 400 });
   }
 
-  let owned;
-  try {
-    [owned] = await sql`
-      SELECT c.subscription_url IS NOT NULL AS "isSubscribed"
-      FROM calendars c
-      WHERE c.id = ${id} AND c.user_id = ${userId}
-    `;
-  } catch (error) {
-    if (/** @type {{code?: string}} */ (error)?.code !== '42703') throw error;
-    // Rollout window before migration 0026 lands: no calendar can be a
-    // subscription yet, so behave exactly like the pre-subscription check.
-    [owned] = await sql`
-      SELECT false AS "isSubscribed"
-      FROM calendars c
-      WHERE c.id = ${id} AND c.user_id = ${userId}
-    `;
-  }
+  const [owned] = await sql`
+    SELECT c.subscription_url IS NOT NULL AS "isSubscribed"
+    FROM calendars c
+    WHERE c.id = ${id} AND c.user_id = ${userId}
+  `;
   if (!owned) {
     return Response.json({ error: 'Calendar not found' }, { status: 404 });
   }

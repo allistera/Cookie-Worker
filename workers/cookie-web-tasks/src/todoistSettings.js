@@ -131,22 +131,6 @@ async function loadConnection(sql, userId) {
 }
 
 /**
- * A missing table (migration 0093 not applied yet) reads as "not connected"
- * so Settings keeps rendering through the rollout.
- *
- * @param {import('postgres').Sql} sql
- * @param {string} userId
- */
-async function loadConnectionIfAvailable(sql, userId) {
-  try {
-    return await loadConnection(sql, userId);
-  } catch (error) {
-    if (/** @type {{code?: string}} */ (error)?.code === '42P01') return null;
-    throw error;
-  }
-}
-
-/**
  * The wire shape Settings renders.
  *
  * @param {{TODOIST_TOKEN_ENCRYPTION_KEY?: string}} env
@@ -175,7 +159,7 @@ export function publicSettings(env, connection) {
  * @param {TodoistEnv} env
  */
 export async function getTodoistSettings(sql, userId, env) {
-  const connection = await loadConnectionIfAvailable(sql, userId);
+  const connection = await loadConnection(sql, userId);
   return Response.json({ todoist: publicSettings(env, connection) }, { headers: NO_STORE });
 }
 

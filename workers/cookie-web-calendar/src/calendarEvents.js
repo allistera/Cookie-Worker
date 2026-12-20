@@ -106,34 +106,14 @@ function validEventFields(body, { maxDescription = MAX_DESCRIPTION } = {}) {
  */
 async function resolveCalendarId(sql, userId, calendarId) {
   const legacyName = LEGACY_CALENDAR_NAMES.get(calendarId) ?? null;
-  try {
-    const [row] = await sql`
-      SELECT c.id, c.subscription_url AS "subscriptionUrl"
-      FROM calendars c
-      WHERE c.user_id = ${userId}
-        AND (c.id::text = ${calendarId} OR c.name = ${legacyName})
-      LIMIT 1
-    `;
-    return row ? { id: row.id, subscriptionUrl: row.subscriptionUrl } : null;
-  } catch (error) {
-    if (/** @type {{code?: string}} */ (error)?.code === '42703') {
-      // Migration 0026 (subscription columns) hasn't landed yet; the table
-      // itself is fine, so retry without referencing them.
-      const [row] = await sql`
-        SELECT c.id
-        FROM calendars c
-        WHERE c.user_id = ${userId}
-          AND (c.id::text = ${calendarId} OR c.name = ${legacyName})
-        LIMIT 1
-      `;
-      return row ? { id: row.id, subscriptionUrl: null } : null;
-    }
-    // During the expand rollout, the new API may be live briefly before the
-    // calendars table exists. Legacy slugs remain valid until migration 0024.
-    if (/** @type {{code?: string}} */ (error)?.code === '42P01')
-      return legacyName ? { id: calendarId, subscriptionUrl: null } : null;
-    throw error;
-  }
+  const [row] = await sql`
+    SELECT c.id, c.subscription_url AS "subscriptionUrl"
+    FROM calendars c
+    WHERE c.user_id = ${userId}
+      AND (c.id::text = ${calendarId} OR c.name = ${legacyName})
+    LIMIT 1
+  `;
+  return row ? { id: row.id, subscriptionUrl: row.subscriptionUrl } : null;
 }
 
 // The range filter keeps recurring masters unconditionally: a series row's
@@ -178,40 +158,6 @@ async function fetchNormalizedEvents(sql, userId, range, calendar) {
   `;
 }
 
-// Same as fetchNormalizedEvents, minus recurrence_rule and all_day — used
-// while migrations 0025/0027 haven't landed yet on a database this deploy is
-// already talking to.
-/**
- * @param {import('postgres').Sql} sql
- * @param {string} userId
- * @param {{from: string, to: string} | null} range
- * @param {string | null} calendar
- */
-async function fetchNormalizedEventsWithoutRecurrence(sql, userId, range, calendar) {
-  return sql`
-    SELECT ce.id, ce.title, ce.description, ce.location, ce.event_date AS date,
-           ce.start_time AS start, ce.duration_minutes AS duration,
-           COALESCE(c.id::text, ce.calendar::text) AS calendar, ce.tone
-    FROM calendar_events ce
-    LEFT JOIN calendars c
-      ON c.user_id = ce.user_id
-     AND (
-       c.id::text = ce.calendar::text
-       OR c.name = CASE ce.calendar::text
-         WHEN 'work' THEN 'Work'
-         WHEN 'personal' THEN 'Personal'
-         WHEN 'focus' THEN 'Focus time'
-         WHEN 'birthdays' THEN 'Birthdays'
-         WHEN 'holidays' THEN 'Holidays'
-       END
-     )
-    WHERE ce.user_id = ${userId}
-      AND ce.event_date BETWEEN ${range?.from ?? RANGE_MIN} AND ${range?.to ?? RANGE_MAX}
-      AND (${calendar}::text IS NULL OR COALESCE(c.id::text, ce.calendar::text) = ${calendar})
-    ORDER BY ce.event_date, ce.start_time
-  `;
-}
-
 // The optional calendar filter matches the same normalized id the rows
 // report as `calendar`, and runs in SQL so it applies before expansion: a
 // busy calendar can no longer spend the shared occurrence cap (and set
@@ -225,23 +171,7 @@ async function fetchNormalizedEventsWithoutRecurrence(sql, userId, range, calend
  * @param {string | null} [calendar]
  */
 export async function fetchEvents(sql, userId, range = null, calendar = null) {
-  try {
-    return await fetchNormalizedEvents(sql, userId, range, calendar);
-  } catch (error) {
-    const code = /** @type {{code?: string}} */ (error)?.code;
-    if (code === '42703')
-      return fetchNormalizedEventsWithoutRecurrence(sql, userId, range, calendar);
-    if (code !== '42P01') throw error;
-    return sql`
-      SELECT ce.id, ce.title, ce.description, ce.location, ce.event_date AS date,
-             ce.start_time AS start, ce.duration_minutes AS duration, ce.calendar, ce.tone
-      FROM calendar_events ce
-      WHERE ce.user_id = ${userId}
-        AND ce.event_date BETWEEN ${range?.from ?? RANGE_MIN} AND ${range?.to ?? RANGE_MAX}
-        AND (${calendar}::text IS NULL OR ce.calendar::text = ${calendar})
-      ORDER BY ce.event_date, ce.start_time
-    `;
-  }
+  return fetchNormalizedEvents(sql, userId, range, calendar);
 }
 
 const READ_ONLY_ERROR = 'This calendar is read-only — its events sync automatically.';
@@ -252,18 +182,13 @@ const READ_ONLY_ERROR = 'This calendar is read-only — its events sync automati
  * @param {string} eventId
  */
 async function isEventInSubscribedCalendar(sql, userId, eventId) {
-  try {
-    const [row] = await sql`
-      SELECT c.subscription_url IS NOT NULL AS "isSubscribed"
-      FROM calendar_events ce
-      LEFT JOIN calendars c ON c.id = ce.calendar
-      WHERE ce.id = ${eventId} AND ce.user_id = ${userId}
-    `;
-    return row?.isSubscribed ?? false;
-  } catch (error) {
-    if (/** @type {{code?: string}} */ (error)?.code === '42703') return false; // migration 0026 hasn't landed yet
-    throw error;
-  }
+  const [row] = await sql`
+    SELECT c.subscription_url IS NOT NULL AS "isSubscribed"
+    FROM calendar_events ce
+    LEFT JOIN calendars c ON c.id = ce.calendar
+    WHERE ce.id = ${eventId} AND ce.user_id = ${userId}
+  `;
+  return row?.isSubscribed ?? false;
 }
 
 /**

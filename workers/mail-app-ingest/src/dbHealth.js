@@ -38,8 +38,9 @@ export const CONNECTION_USAGE_MAX = 0.8;
 
 const REPORT_LIMIT = 5;
 
-// undefined_table and invalid_schema_name: the snapshot table's migration is
-// not applied yet, or the database has no pg_stat_statements.
+// undefined_table and invalid_schema_name: the database has no
+// pg_stat_statements (an optional extension; a local or CI database may lack
+// it, or the `extensions` schema it lives in).
 const NOT_INSTALLED = new Set(['42P01', '3F000']);
 
 // Said once per isolate rather than on every cron tick, like the skipped

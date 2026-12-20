@@ -76,9 +76,6 @@ export async function manageCalendarFeeds(sql, userId, request) {
     if (invalidBody) {
       return json({ error: (await invalidBody.json()).error }, invalidBody.status);
     }
-    if (/** @type {{code?: string}} */ (error)?.code === '42P01') {
-      return json({ error: 'Calendar feeds are being upgraded. Try again shortly.' }, 503);
-    }
     throw error;
   }
 }

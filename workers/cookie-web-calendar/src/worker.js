@@ -18,7 +18,6 @@ import {
   claimSyncQuota,
   createCalendar,
   deleteCalendar,
-  isUndefinedTable,
   listCalendars,
   updateCalendar,
   setDefaultCalendar,
@@ -243,19 +242,6 @@ const worker = {
       );
       return withCors(response, origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
     } catch (error) {
-      // /calendars kept working through the original table-creation rollout by
-      // answering 503 while the migration was still landing; preserved here.
-      if (url.pathname === '/calendars' && isUndefinedTable(error)) {
-        return withCors(
-          Response.json(
-            { error: 'Calendar management is being upgraded. Try again shortly.' },
-            { status: 503 },
-          ),
-          origin,
-          env.ALLOWED_ORIGIN,
-          env.SENTRY_ENVIRONMENT,
-        );
-      }
       console.log(
         JSON.stringify({ event: 'request_failed', path: url.pathname, method: request.method }),
       );

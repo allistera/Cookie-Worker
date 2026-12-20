@@ -44,20 +44,10 @@ export async function createSendConfirmation(sql, userId) {
   const token = newToken();
   const tokenHash = await hashSendConfirmation(token);
   const expiresAt = new Date(Date.now() + CONFIRMATION_TTL_MS).toISOString();
-  try {
-    await sql`
-      INSERT INTO mcp_send_confirmations (token_hash, user_id, expires_at)
-      VALUES (${tokenHash}, ${userId}, ${expiresAt}::timestamptz)
-    `;
-  } catch (error) {
-    if (/** @type {{code?: string}} */ (error).code === '42P01') {
-      return Response.json(
-        { error: 'Send confirmations are being upgraded. Try again shortly.' },
-        { status: 503 },
-      );
-    }
-    throw error;
-  }
+  await sql`
+    INSERT INTO mcp_send_confirmations (token_hash, user_id, expires_at)
+    VALUES (${tokenHash}, ${userId}, ${expiresAt}::timestamptz)
+  `;
   return Response.json(
     { confirmation: token, expiresAt },
     { headers: { 'Cache-Control': 'no-store' } },
@@ -85,35 +75,23 @@ export async function consumeSendConfirmation(sql, userId, token, requestId) {
     };
   }
   const tokenHash = await hashSendConfirmation(confirmation);
-  try {
-    const [row] = await sql`
-      UPDATE mcp_send_confirmations
-      SET used_at = COALESCE(used_at, now()),
-          request_id = COALESCE(request_id, ${requestId})
-      WHERE token_hash = ${tokenHash}
-        AND user_id = ${userId}
-        AND expires_at > now()
-        AND (request_id IS NULL OR request_id = ${requestId})
-      RETURNING token_hash
-    `;
-    if (!row) {
-      return {
-        ok: false,
-        status: SEND_ERROR_CONTRACT.SEND_CONFIRMATION_REQUIRED.status,
-        error: 'A send confirmation from Cookie is required',
-        code: 'SEND_CONFIRMATION_REQUIRED',
-      };
-    }
-  } catch (error) {
-    if (/** @type {{code?: string}} */ (error).code === '42P01') {
-      return {
-        ok: false,
-        status: SEND_ERROR_CONTRACT.SEND_CONFIRMATION_UNAVAILABLE.status,
-        error: 'Send confirmations are being upgraded. Try again shortly.',
-        code: 'SEND_CONFIRMATION_UNAVAILABLE',
-      };
-    }
-    throw error;
+  const [row] = await sql`
+    UPDATE mcp_send_confirmations
+    SET used_at = COALESCE(used_at, now()),
+        request_id = COALESCE(request_id, ${requestId})
+    WHERE token_hash = ${tokenHash}
+      AND user_id = ${userId}
+      AND expires_at > now()
+      AND (request_id IS NULL OR request_id = ${requestId})
+    RETURNING token_hash
+  `;
+  if (!row) {
+    return {
+      ok: false,
+      status: SEND_ERROR_CONTRACT.SEND_CONFIRMATION_REQUIRED.status,
+      error: 'A send confirmation from Cookie is required',
+      code: 'SEND_CONFIRMATION_REQUIRED',
+    };
   }
   return { ok: true };
 }

@@ -24,7 +24,7 @@ import {
   disconnect,
   getAccessToken,
   isGoogleConfigured,
-  loadConnectionIfAvailable,
+  loadConnection,
   replaceSelectedCalendars,
   saveSelectedCalendars,
   stageAuthorizationCode,
@@ -467,7 +467,7 @@ export async function listGoogleEvents(sql, userId, range, timeZone, env, overri
   if (overrides.calendar && !only) return NO_GOOGLE_EVENTS;
   let connection;
   try {
-    connection = await loadConnectionIfAvailable(sql, userId);
+    connection = await loadConnection(sql, userId);
   } catch (error) {
     console.error(
       'Google Calendar connection lookup failed:',
@@ -584,7 +584,7 @@ async function writableTarget(sql, userId, calendarId, env) {
   if (!isGoogleConfigured(env)) {
     return Response.json({ error: 'Google Calendar is not configured' }, { status: 503 });
   }
-  const connection = await loadConnectionIfAvailable(sql, userId);
+  const connection = await loadConnection(sql, userId);
   const calendar = connection?.selectedCalendars.find((item) => item.id === calendarId);
   if (!connection || !calendar) {
     return Response.json({ error: 'Calendar not found' }, { status: 404 });
@@ -807,7 +807,7 @@ export async function getGoogleStatus(sql, userId, env, overrides = {}) {
   if (!isGoogleConfigured(env)) {
     return Response.json({ configured: false, connected: false });
   }
-  const connection = await loadConnectionIfAvailable(sql, userId);
+  const connection = await loadConnection(sql, userId);
   if (!connection) return Response.json({ configured: true, connected: false });
 
   const status = {
@@ -946,7 +946,7 @@ export async function handleGoogleCallback(sql, url, env) {
  */
 async function selectEveryCalendarByDefault(sql, userId, env, overrides) {
   try {
-    const connection = await loadConnectionIfAvailable(sql, userId);
+    const connection = await loadConnection(sql, userId);
     if (!connection || connection.selectedCalendars.length) return false;
     const available = await fetchCalendarList(createClient(sql, connection, env, overrides));
     const selected = available.slice(0, MAX_SELECTED_CALENDARS);
@@ -1034,7 +1034,7 @@ export async function updateGoogleSelection(sql, userId, body, env, overrides = 
   if (!isGoogleConfigured(env)) {
     return Response.json({ error: 'Google Calendar is not configured' }, { status: 503 });
   }
-  const connection = await loadConnectionIfAvailable(sql, userId);
+  const connection = await loadConnection(sql, userId);
   if (!connection) {
     return Response.json({ error: 'Google Calendar is not connected' }, { status: 404 });
   }
@@ -1096,7 +1096,7 @@ export async function updateGoogleCalendarColor(sql, userId, body, env) {
   if (!isGoogleConfigured(env)) {
     return Response.json({ error: 'Google Calendar is not configured' }, { status: 503 });
   }
-  const connection = await loadConnectionIfAvailable(sql, userId);
+  const connection = await loadConnection(sql, userId);
   if (!connection) {
     return Response.json({ error: 'Google Calendar is not connected' }, { status: 404 });
   }

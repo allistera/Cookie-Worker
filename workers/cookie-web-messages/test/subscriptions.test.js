@@ -95,19 +95,6 @@ describe('getSubscriptions', () => {
     ]);
   });
 
-  test('lists senders before the unsubscribe table exists', async () => {
-    const sql = createMockSql([[senderRow()]]);
-    sql
-      .mockImplementationOnce(sql.getMockImplementation())
-      .mockImplementationOnce(() =>
-        Promise.reject(Object.assign(new Error('relation does not exist'), { code: '42P01' })),
-      );
-    const { subscriptions } = await (await getSubscriptions(sql, USER_ID)).json();
-
-    expect(subscriptions).toHaveLength(1);
-    expect(subscriptions[0].unsubscribedAt).toBeNull();
-  });
-
   test('passes on any other failure to read the unsubscribe table', async () => {
     const sql = createMockSql([[senderRow()]]);
     sql

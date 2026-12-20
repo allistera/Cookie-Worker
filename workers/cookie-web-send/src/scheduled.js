@@ -252,44 +252,6 @@ export async function listScheduledSends(sql, userId) {
   `;
 }
 
-/** @param {unknown} err */
-function isUndefinedScheduledAttachmentsTable(err) {
-  const error = /** @type {{code?: string, message?: string}} */ (err);
-  // Either half of the join can be missing mid-rollout: scheduled_send_attachments
-  // arrives with 0059, outbound_attachments with 0060.
-  return (
-    error?.code === '42P01' &&
-    /scheduled_send_attachments|outbound_attachments/i.test(String(error.message ?? ''))
-  );
-}
-
-/**
- * @param {import('postgres').Sql} sql
- * @param {string} userId
- * @param {string} id
- */
-async function cancelScheduledSendWithoutAttachments(sql, userId, id) {
-  return sql.begin(async (tx) => {
-    const [row] = await tx`
-      SELECT s.id, s.to_addresses AS "toAddresses",
-             COALESCE(to_jsonb(s) ->> 'cc_addresses', '') AS "ccAddresses",
-             COALESCE(to_jsonb(s) ->> 'bcc_addresses', '') AS "bccAddresses", s.subject,
-             s.body_text AS "text", s.body_html AS "html",
-             s.follow_up_at AS "followUpAt", s.reply_to_message_id AS "replyToMessageId", '[]'::jsonb AS attachments
-      FROM scheduled_sends s
-      WHERE s.id = ${id} AND s.user_id = ${userId} AND s.status = 'pending'
-        AND NOT EXISTS (
-          SELECT 1 FROM outbound_deliveries d
-          WHERE d.user_id = s.user_id AND d.source_key = 'scheduled-send/' || s.id::text
-        )
-      FOR UPDATE
-    `;
-    if (!row) return null;
-    await tx`DELETE FROM scheduled_sends WHERE id = ${id}`;
-    return row;
-  });
-}
-
 // The Cc and Bcc lines are read through to_jsonb here and in the flush claim:
 // a column the row does not have yet reads as NULL instead of failing the
 // query, so this release also runs before migration 0114 adds them.
@@ -304,43 +266,38 @@ async function cancelScheduledSendWithoutAttachments(sql, userId, id) {
  * @param {string} id
  */
 export async function cancelScheduledSend(sql, userId, id) {
-  try {
-    return await sql.begin(async (tx) => {
-      const [row] = await tx`
-        SELECT s.id, s.to_addresses AS "toAddresses",
-               COALESCE(to_jsonb(s) ->> 'cc_addresses', '') AS "ccAddresses",
-               COALESCE(to_jsonb(s) ->> 'bcc_addresses', '') AS "bccAddresses", s.subject,
-               s.body_text AS "text", s.body_html AS "html",
-               s.follow_up_at AS "followUpAt", s.reply_to_message_id AS "replyToMessageId",
-               COALESCE((
-                 SELECT jsonb_agg(jsonb_build_object(
-                   'id', COALESCE(a.id, oa.id),
-                   'filename', COALESCE(a.filename, oa.filename),
-                   'content_type', COALESCE(a.content_type, oa.content_type),
-                   'size_bytes', COALESCE(a.size_bytes, oa.size_bytes),
-                   'downloadable', COALESCE(a.blob_url, oa.blob_url) IS NOT NULL
-                 ) ORDER BY ssa.position)
-                 FROM scheduled_send_attachments ssa
-                 LEFT JOIN attachments a ON a.id = ssa.attachment_id
-                 LEFT JOIN outbound_attachments oa ON oa.id = ssa.outbound_attachment_id
-                 WHERE ssa.scheduled_send_id = s.id
-               ), '[]'::jsonb) AS attachments
-        FROM scheduled_sends s
-        WHERE s.id = ${id} AND s.user_id = ${userId} AND s.status = 'pending'
-          AND NOT EXISTS (
-            SELECT 1 FROM outbound_deliveries d
-            WHERE d.user_id = s.user_id AND d.source_key = 'scheduled-send/' || s.id::text
-          )
-        FOR UPDATE
-      `;
-      if (!row) return null;
-      await tx`DELETE FROM scheduled_sends WHERE id = ${id}`;
-      return row;
-    });
-  } catch (err) {
-    if (!isUndefinedScheduledAttachmentsTable(err)) throw err;
-    return cancelScheduledSendWithoutAttachments(sql, userId, id);
-  }
+  return sql.begin(async (tx) => {
+    const [row] = await tx`
+      SELECT s.id, s.to_addresses AS "toAddresses",
+             COALESCE(to_jsonb(s) ->> 'cc_addresses', '') AS "ccAddresses",
+             COALESCE(to_jsonb(s) ->> 'bcc_addresses', '') AS "bccAddresses", s.subject,
+             s.body_text AS "text", s.body_html AS "html",
+             s.follow_up_at AS "followUpAt", s.reply_to_message_id AS "replyToMessageId",
+             COALESCE((
+               SELECT jsonb_agg(jsonb_build_object(
+                 'id', COALESCE(a.id, oa.id),
+                 'filename', COALESCE(a.filename, oa.filename),
+                 'content_type', COALESCE(a.content_type, oa.content_type),
+                 'size_bytes', COALESCE(a.size_bytes, oa.size_bytes),
+                 'downloadable', COALESCE(a.blob_url, oa.blob_url) IS NOT NULL
+               ) ORDER BY ssa.position)
+               FROM scheduled_send_attachments ssa
+               LEFT JOIN attachments a ON a.id = ssa.attachment_id
+               LEFT JOIN outbound_attachments oa ON oa.id = ssa.outbound_attachment_id
+               WHERE ssa.scheduled_send_id = s.id
+             ), '[]'::jsonb) AS attachments
+      FROM scheduled_sends s
+      WHERE s.id = ${id} AND s.user_id = ${userId} AND s.status = 'pending'
+        AND NOT EXISTS (
+          SELECT 1 FROM outbound_deliveries d
+          WHERE d.user_id = s.user_id AND d.source_key = 'scheduled-send/' || s.id::text
+        )
+      FOR UPDATE
+    `;
+    if (!row) return null;
+    await tx`DELETE FROM scheduled_sends WHERE id = ${id}`;
+    return row;
+  });
 }
 
 // Atomically claims up to `limit` due rows so two overlapping flush calls
@@ -359,85 +316,60 @@ export async function cancelScheduledSend(sql, userId, id) {
  * @param {number} limit
  */
 async function claimDueScheduledSends(sql, limit) {
-  try {
-    // Window functions cannot share a query level with FOR UPDATE, so the
-    // running cost is summed over the locked rows one level up. Rows locked
-    // here but over budget are simply not updated and stay due.
-    return await sql`
-      WITH ranked AS (
-        SELECT id AS send_id, row_number() OVER (
-          PARTITION BY user_id ORDER BY scheduled_for, id
-        ) AS turn
-        FROM scheduled_sends
-        WHERE (status = 'pending' AND GREATEST(scheduled_for, retry_at) <= now())
-           OR (status = 'sending'
-               AND claimed_at < now() - make_interval(mins => ${SCHEDULED_SEND_LEASE_MINUTES}))
-      ), locked AS (
-        SELECT id, turn, scheduled_for, status = 'sending' AS reclaimed,
-               1 + (SELECT count(*) FROM scheduled_send_attachments ssa
-                    WHERE ssa.scheduled_send_id = scheduled_sends.id) AS cost
-        FROM scheduled_sends JOIN ranked ON send_id = id
-        WHERE (status = 'pending' AND GREATEST(scheduled_for, retry_at) <= now())
-           OR (status = 'sending'
-               AND claimed_at < now() - make_interval(mins => ${SCHEDULED_SEND_LEASE_MINUTES}))
-        ORDER BY turn, scheduled_for, id
-        LIMIT ${limit}
-        FOR UPDATE OF scheduled_sends SKIP LOCKED
-      ), costed AS (
-        SELECT id, reclaimed, cost,
-               sum(cost) OVER (ORDER BY turn, scheduled_for, id) AS running_cost
-        FROM locked
-      )
-      UPDATE scheduled_sends s
-      SET status = 'sending', claimed_at = now(),
-          attempts = s.attempts + CASE WHEN s.status = 'sending' THEN 1 ELSE 0 END
-      FROM costed due
-      WHERE s.id = due.id
-        AND (due.running_cost = due.cost OR due.running_cost <= ${FLUSH_DELIVERY_SUBREQUEST_BUDGET})
-      RETURNING s.id, s.user_id, due.reclaimed, s.to_addresses AS "toAddresses",
-                COALESCE(to_jsonb(s) ->> 'cc_addresses', '') AS "ccAddresses",
-                COALESCE(to_jsonb(s) ->> 'bcc_addresses', '') AS "bccAddresses", s.subject,
-                s.body_text AS "text", s.body_html AS "html",
-                s.follow_up_at AS "followUpAt", s.reply_to_message_id AS "replyToMessageId", s.attempts,
-                COALESCE((
-                  SELECT jsonb_agg(jsonb_build_object(
-                    'id', COALESCE(a.id, oa.id),
-                    'filename', COALESCE(a.filename, oa.filename),
-                    'content_type', COALESCE(a.content_type, oa.content_type),
-                    'size_bytes', COALESCE(a.size_bytes, oa.size_bytes),
-                    'blob_url', COALESCE(a.blob_url, oa.blob_url),
-                    'source', CASE WHEN oa.id IS NOT NULL THEN 'upload' ELSE 'inbound' END
-                  ) ORDER BY ssa.position)
-                  FROM scheduled_send_attachments ssa
-                  LEFT JOIN attachments a ON a.id = ssa.attachment_id
-                  LEFT JOIN outbound_attachments oa ON oa.id = ssa.outbound_attachment_id
-                  WHERE ssa.scheduled_send_id = s.id
-                ), '[]'::jsonb) AS attachments
-    `;
-  } catch (err) {
-    if (!isUndefinedScheduledAttachmentsTable(err)) throw err;
-    return sql`
-      UPDATE scheduled_sends s
-      SET status = 'sending', claimed_at = now(),
-          attempts = s.attempts + CASE WHEN s.status = 'sending' THEN 1 ELSE 0 END
-      FROM (
-        SELECT id, status = 'sending' AS reclaimed FROM scheduled_sends
-        WHERE (status = 'pending' AND GREATEST(scheduled_for, retry_at) <= now())
-           OR (status = 'sending'
-               AND claimed_at < now() - make_interval(mins => ${SCHEDULED_SEND_LEASE_MINUTES}))
-        ORDER BY scheduled_for
-        LIMIT ${limit}
-        FOR UPDATE SKIP LOCKED
-      ) due
-      WHERE s.id = due.id
-      RETURNING s.id, s.user_id, due.reclaimed, s.to_addresses AS "toAddresses",
-                COALESCE(to_jsonb(s) ->> 'cc_addresses', '') AS "ccAddresses",
-                COALESCE(to_jsonb(s) ->> 'bcc_addresses', '') AS "bccAddresses", s.subject,
-                s.body_text AS "text", s.body_html AS "html",
-                s.follow_up_at AS "followUpAt", s.reply_to_message_id AS "replyToMessageId", s.attempts,
-                '[]'::jsonb AS attachments
-    `;
-  }
+  // Window functions cannot share a query level with FOR UPDATE, so the
+  // running cost is summed over the locked rows one level up. Rows locked
+  // here but over budget are simply not updated and stay due.
+  return sql`
+    WITH ranked AS (
+      SELECT id AS send_id, row_number() OVER (
+        PARTITION BY user_id ORDER BY scheduled_for, id
+      ) AS turn
+      FROM scheduled_sends
+      WHERE (status = 'pending' AND GREATEST(scheduled_for, retry_at) <= now())
+         OR (status = 'sending'
+             AND claimed_at < now() - make_interval(mins => ${SCHEDULED_SEND_LEASE_MINUTES}))
+    ), locked AS (
+      SELECT id, turn, scheduled_for, status = 'sending' AS reclaimed,
+             1 + (SELECT count(*) FROM scheduled_send_attachments ssa
+                  WHERE ssa.scheduled_send_id = scheduled_sends.id) AS cost
+      FROM scheduled_sends JOIN ranked ON send_id = id
+      WHERE (status = 'pending' AND GREATEST(scheduled_for, retry_at) <= now())
+         OR (status = 'sending'
+             AND claimed_at < now() - make_interval(mins => ${SCHEDULED_SEND_LEASE_MINUTES}))
+      ORDER BY turn, scheduled_for, id
+      LIMIT ${limit}
+      FOR UPDATE OF scheduled_sends SKIP LOCKED
+    ), costed AS (
+      SELECT id, reclaimed, cost,
+             sum(cost) OVER (ORDER BY turn, scheduled_for, id) AS running_cost
+      FROM locked
+    )
+    UPDATE scheduled_sends s
+    SET status = 'sending', claimed_at = now(),
+        attempts = s.attempts + CASE WHEN s.status = 'sending' THEN 1 ELSE 0 END
+    FROM costed due
+    WHERE s.id = due.id
+      AND (due.running_cost = due.cost OR due.running_cost <= ${FLUSH_DELIVERY_SUBREQUEST_BUDGET})
+    RETURNING s.id, s.user_id, due.reclaimed, s.to_addresses AS "toAddresses",
+              COALESCE(to_jsonb(s) ->> 'cc_addresses', '') AS "ccAddresses",
+              COALESCE(to_jsonb(s) ->> 'bcc_addresses', '') AS "bccAddresses", s.subject,
+              s.body_text AS "text", s.body_html AS "html",
+              s.follow_up_at AS "followUpAt", s.reply_to_message_id AS "replyToMessageId", s.attempts,
+              COALESCE((
+                SELECT jsonb_agg(jsonb_build_object(
+                  'id', COALESCE(a.id, oa.id),
+                  'filename', COALESCE(a.filename, oa.filename),
+                  'content_type', COALESCE(a.content_type, oa.content_type),
+                  'size_bytes', COALESCE(a.size_bytes, oa.size_bytes),
+                  'blob_url', COALESCE(a.blob_url, oa.blob_url),
+                  'source', CASE WHEN oa.id IS NOT NULL THEN 'upload' ELSE 'inbound' END
+                ) ORDER BY ssa.position)
+                FROM scheduled_send_attachments ssa
+                LEFT JOIN attachments a ON a.id = ssa.attachment_id
+                LEFT JOIN outbound_attachments oa ON oa.id = ssa.outbound_attachment_id
+                WHERE ssa.scheduled_send_id = s.id
+              ), '[]'::jsonb) AS attachments
+  `;
 }
 
 /** @param {unknown} err */

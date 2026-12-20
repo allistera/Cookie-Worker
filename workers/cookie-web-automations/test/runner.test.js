@@ -560,17 +560,4 @@ describe('executeRun', () => {
       'run-1',
     ]);
   });
-
-  test('settles the run with its summary when the run details migration is pending', async () => {
-    const sql = createMockSql();
-    sql.mockRejectedValueOnce(Object.assign(new Error('missing column'), { code: '42703' }));
-    const model = createResponsesApi();
-
-    await expect(
-      executeRun(sql, runnerEnv(createTasksService(), model), AUTOMATION, 'run-1', NOW, vi.fn()),
-    ).resolves.toEqual({ status: 'succeeded', summary: 'Done.' });
-
-    expect(sql).toHaveBeenLastCalledWith(expect.anything(), 'succeeded', 'Done.', 'run-1');
-    expect(model.requests).toHaveLength(1);
-  });
 });

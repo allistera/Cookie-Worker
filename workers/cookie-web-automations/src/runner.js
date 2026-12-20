@@ -119,22 +119,12 @@ export async function executeRun(sql, env, automation, runId, now, report) {
     .replaceAll('\0', '')
     .slice(0, MAX_SUMMARY_LENGTH)
     .toWellFormed();
-  try {
-    await sql`
-      UPDATE automation_runs
-      SET status = ${outcome.status}, summary = ${outcome.summary}, finished_at = now(),
-          details = ${sql.json({ output, logs })}
-      WHERE id = ${runId}
-    `;
-  } catch (error) {
-    // A Worker deployed before migration 0125 can still settle runs.
-    if (/** @type {{code?: string}} */ (error)?.code !== '42703') throw error;
-    await sql`
-      UPDATE automation_runs
-      SET status = ${outcome.status}, summary = ${outcome.summary}, finished_at = now()
-      WHERE id = ${runId}
-    `;
-  }
+  await sql`
+    UPDATE automation_runs
+    SET status = ${outcome.status}, summary = ${outcome.summary}, finished_at = now(),
+        details = ${sql.json({ output, logs })}
+    WHERE id = ${runId}
+  `;
   console.log(
     JSON.stringify({
       event: 'automation_run',

@@ -91,22 +91,6 @@ describe('GET calendar management', () => {
     expect(queriesRun[0].values).toEqual([USER_ID]);
   });
 
-  it('reads the saved default on its own before the subscription columns exist', async () => {
-    const missingColumn = () =>
-      Promise.reject(Object.assign(new Error('missing column'), { code: '42703' }));
-    sqlQueue = [
-      missingColumn(), // the one-statement read
-      missingColumn(), // fetchCalendars with the subscription columns
-      [{ id: CALENDAR_ID, name: 'Work', color: '#4f7c6b' }],
-      [{ id: CALENDAR_ID }],
-    ];
-    const response = await listCalendars(makeSql(), USER_ID);
-
-    expect((await response.json()).defaultCalendarId).toBe(CALENDAR_ID);
-    expect(queriesRun).toHaveLength(4);
-    expect(queriesRun[3].text).toContain("prefs ->> 'defaultCalendarId'");
-  });
-
   it('drops a default that no longer names a writable calendar', async () => {
     const subscribed = {
       id: CALENDAR_ID,
@@ -222,25 +206,6 @@ describe('GET calendar management', () => {
       'Birthdays',
       'Holidays',
     ]);
-  });
-
-  it('returns legacy defaults while the expand migration is still pending', async () => {
-    sqlQueue = [Promise.reject(Object.assign(new Error('missing table'), { code: '42P01' }))];
-    const response = await listCalendars(makeSql(), USER_ID);
-
-    expect(response.status).toBe(200);
-    const body = await response.json();
-    expect(body.calendars.map((/** @type {{id: string}} */ calendar) => calendar.id)).toEqual([
-      'work',
-      'personal',
-      'focus',
-      'birthdays',
-      'holidays',
-    ]);
-    // The saved default is still looked up, by the read of its own.
-    expect(queriesRun).toHaveLength(2);
-    expect(queriesRun[1].text).toContain("prefs ->> 'defaultCalendarId'");
-    expect(body.defaultCalendarId).toBeNull();
   });
 });
 

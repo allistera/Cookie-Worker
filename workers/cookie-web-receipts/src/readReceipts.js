@@ -130,10 +130,7 @@ async function trackOpen(openSql, token) {
     await recordReadReceipt(sql, token);
   } catch (err) {
     // Tracking must never affect delivery or leak failures to recipients.
-    // 42P01 (missing table during a rolling deploy) is expected noise.
-    if (/** @type {{code?: string}} */ (err)?.code !== '42P01') {
-      console.error('GET /read-receipts (pixel) failed:', err);
-    }
+    console.error('GET /read-receipts (pixel) failed:', err);
   } finally {
     await sql?.end({ timeout: 2 }).catch(() => undefined);
   }
@@ -156,16 +153,9 @@ export async function handleStatus(sql, userId, url) {
     return Response.json({ error: 'One to 100 valid messageIds are required' }, { status: 400 });
   }
 
-  try {
-    const receipts = await fetchOwnedReadReceipts(sql, userId, rawIds);
-    return Response.json({ receipts });
-  } catch (err) {
-    // During a rolling deploy the new table may not exist yet. Sent mail stays
-    // usable and simply shows the conservative, unopened state until it does.
-    // Anything else propagates: withUserSql retries a dropped connection on a
-    // fresh client, and a real failure must surface rather than read as
-    // "nothing opened".
-    if (/** @type {{code?: string}} */ (err)?.code !== '42P01') throw err;
-    return Response.json({ receipts: [] });
-  }
+  // A failure propagates: withUserSql retries a dropped connection on a fresh
+  // client, and a real failure must surface rather than read as "nothing
+  // opened".
+  const receipts = await fetchOwnedReadReceipts(sql, userId, rawIds);
+  return Response.json({ receipts });
 }
