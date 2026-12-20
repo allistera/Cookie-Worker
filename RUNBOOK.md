@@ -4,7 +4,10 @@ This runbook covers deployment, verification, recovery, and rollback for the ema
 
 ## Preconditions
 
-Apply pending migrations (`migrations/`, see the README's "Database migrations") before deploying Worker changes that depend on them. AI enrichment requires migrations `0010` and `0011`. The `Deploy` workflow enforces this: its first step fails, before any Worker is deployed, when a `migrations/*.sql` file in the deployed commit is not recorded in production's `schema_migrations`. Wait for `Migrate Database` to finish for that commit (it runs after `Lint and Test` passes on `main`), or run it by hand, then run `Deploy` again.
+Apply pending migrations (`migrations/`, see the README's "Database migrations") before deploying Worker changes that depend on them. AI enrichment requires migrations `0010` and `0011`. The `Deploy` workflow enforces this: its first step fails, before any Worker is deployed, when a `migrations/*.sql` file in the deployed commit is not recorded in production's `schema_migrations`. Wait for `Migrate Database` to finish for that commit (it runs after `Lint and Test` passes on `main`), then run `Deploy` again.
+
+- A failed or cancelled `Lint and Test` run on `main` leaves that commit's migrations unapplied: `Migrate Database` shows as skipped, and `Deploy` refuses until a later push passes or the failed run is re-run and passes.
+- Only a push run of `Lint and Test` triggers `Migrate Database`. Re-running the push run does; dispatching `Lint and Test` by hand on `main` does not. To apply migrations without a new push, dispatch `Migrate Database` on a `main` commit whose CI passed.
 
 ### Schema changes: expand, then contract
 

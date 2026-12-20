@@ -195,7 +195,7 @@ jobs:
             done <<<"$pending"
             echo "These migrations in this commit are not applied in production:"
             echo "$pending"
-            echo "Nothing was deployed. Wait for the Migrate Database workflow to finish for this commit (it runs after Lint and Test passes on main), or run it by hand, then run Deploy again."
+            echo "Nothing was deployed. Wait for Migrate Database to finish for this commit (it runs after Lint and Test passes on a push to main). If that CI run failed or was cancelled, re-run Lint and Test for the push on main, or dispatch Migrate Database on a main commit whose CI passed. Then run Deploy again."
             exit 1
           fi
           echo "Every migration in this commit is applied in production."

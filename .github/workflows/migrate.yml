@@ -46,7 +46,9 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
-          pending="$(./migrations/pending.sh)"
+          # A fresh database has no schema_migrations yet: everything is
+          # pending, and migrate.sh creates the table.
+          pending="$(./migrations/pending.sh --allow-missing-table)"
           if [ -z "$pending" ]; then
             echo "No pending migrations."
             echo "any=false" >> "$GITHUB_OUTPUT"
