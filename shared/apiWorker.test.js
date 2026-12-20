@@ -191,37 +191,6 @@ describe('errors', () => {
     const response = await worker.fetch(request('/calendars'), env, ctx);
     expect(await response.json()).toEqual({ error: '/calendars failed' });
   });
-
-  test('recoverError answers an expected failure with CORS and without reporting it', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const { worker } = build({
-      route: () => async () => {
-        throw Object.assign(new Error('missing'), { code: '42P01' });
-      },
-      recoverError: (error) =>
-        /** @type {any} */ (error).code === '42P01'
-          ? Response.json({ error: 'upgrading' }, { status: 503 })
-          : null,
-    });
-    const response = await worker.fetch(request('/things'), env, ctx);
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Access-Control-Allow-Origin')).toBe(PRODUCTION);
-    expect(captureHandledException).not.toHaveBeenCalled();
-    expect(log).not.toHaveBeenCalled();
-  });
-
-  test('a failure recoverError declines is still reported', async () => {
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const { worker } = build({
-      route: () => async () => {
-        throw new Error('other');
-      },
-      recoverError: () => null,
-    });
-    const response = await worker.fetch(request('/things'), env, ctx);
-    expect(response.status).toBe(500);
-    expect(captureHandledException).toHaveBeenCalledOnce();
-  });
 });
 
 describe('beforeAuth', () => {

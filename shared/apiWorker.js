@@ -63,8 +63,6 @@ function isRead(request) {
  *   Routes answered without a user token. A response it returns is sent as it
  *   is (wrap it with `cors` where the browser reads it); return nothing to go
  *   on to the authenticated route.
- * @property {(error: unknown, url: URL) => Response | null | undefined} [recoverError]
- *   An expected failure answered without logging or reporting it; CORS is added.
  * @property {(url: URL) => string} [errorMessage] Body text of the 500.
  * @property {H} [handlers] Other triggers (scheduled, queue), kept as they are
  *   and wrapped with the same instrumentation. Never `fetch`: the skeleton is
@@ -84,7 +82,6 @@ export function createApiWorker({
   retryable = isRead,
   onRequest,
   beforeAuth,
-  recoverError,
   errorMessage = () => 'Request failed',
   handlers = /** @type {H} */ ({}),
 }) {
@@ -128,8 +125,6 @@ export function createApiWorker({
         );
         return cors(response);
       } catch (error) {
-        const recovered = recoverError?.(error, url);
-        if (recovered) return cors(recovered);
         console.log(
           JSON.stringify({ event: 'request_failed', path: url.pathname, method: request.method }),
         );
