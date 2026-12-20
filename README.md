@@ -260,7 +260,7 @@ Python capsules (`main` ending in `.py`, with the `python_workers` compatibility
 
 ## Error reporting
 
-Every Worker reports uncaught failures to the same Sentry project through `Sentry.withSentry`, and the failures it catches on purpose through explicit captures. The shared policy lives in [`shared/sentry.js`](shared/sentry.js); each Worker adds a thin `src/sentry.js` naming itself and listing the secrets it holds.
+Every Worker reports uncaught failures to the same Sentry project through `Sentry.withSentry`, and the failures it catches on purpose through explicit captures. The shared policy lives in [`shared/sentry.js`](shared/sentry.js); each Worker adds a thin `src/sentry.js` that passes its name and the secrets it holds to `createWorkerSentry`. The SPA-facing API Workers share one fetch skeleton, [`shared/apiWorker.js`](shared/apiWorker.js): CORS preflight, `withUserSql`, CORS on every response, the reported 500, the instrumentation chain and the `Internal` entrypoint.
 
 - Events carry a `service` tag (the Worker name) and an `operation` tag on captured failures, so one project stays readable.
 - A failure that came from Postgres or its driver also carries `db.error_code`: the SQLSTATE (`57014` for a statement timeout, `40P01` for a deadlock) or the driver's connection code (`CONNECT_TIMEOUT`, `CONNECTION_CLOSED`). Filter or alert on it by class without opening the issue.

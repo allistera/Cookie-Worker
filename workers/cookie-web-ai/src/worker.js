@@ -1,11 +1,4 @@
-import { withApplicationMetrics } from '../../../shared/applicationMetrics.js';
-import { withSqlMetrics } from '../../../shared/sqlMetrics.js';
-import { withResponseMetrics } from '../../../shared/responseMetrics.js';
-import { withHealthCheck } from '../../../shared/health.js';
-import { withRequestMetrics } from '../../../shared/performance.js';
-import * as Sentry from '@sentry/cloudflare';
-import { withUserSql } from '../../../shared/db.js';
-import { preflightResponse, withCors } from '../../../shared/cors.js';
+import { createApiWorker } from '../../../shared/apiWorker.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import { RATE_LIMIT } from './openai.js';
@@ -165,57 +158,17 @@ async function route(url, request, sql, userId, env) {
   return config.handler(sql, userId, body, /** @type {any} */ (env), claimQuota);
 }
 
-const worker = {
-  /**
-   * @param {Request} request
-   * @param {import('./sentry.js').AiEnv} env
-   * @param {ExecutionContext} ctx
-   */
-  async fetch(request, env, ctx) {
-    configureOpenAi(env);
-    const origin = request.headers.get('Origin');
-
-    if (request.method === 'OPTIONS') {
-      return preflightResponse(origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
-    }
-
-    const url = new URL(request.url);
-    try {
-      // Every AI route is a POST that spends quota and OpenAI tokens, so in
-      // practice nothing here is retried; only reads would be.
-      const response = await withUserSql(
-        request,
-        env,
-        ctx,
-        { retryable: request.method === 'GET' || request.method === 'HEAD' },
-        (sql, userId) => route(url, request, sql, userId, env),
-      );
-      return withCors(response, origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
-    } catch (error) {
-      console.log(
-        JSON.stringify({ event: 'request_failed', path: url.pathname, method: request.method }),
-      );
-      captureHandledException('fetch', error, env, { path: url.pathname, method: request.method });
-      return withCors(
-        Response.json({ error: 'Request failed' }, { status: 500 }),
-        origin,
-        env.ALLOWED_ORIGIN,
-        env.SENTRY_ENVIRONMENT,
-      );
-    }
-  },
-};
-
-export default Sentry.withSentry(
+const { worker } = createApiWorker({
+  service: 'cookie-web-ai',
   createSentryOptions,
-  withApplicationMetrics(
-    withSqlMetrics(
-      withResponseMetrics(
-        withRequestMetrics(withHealthCheck(worker), 'cookie-web-ai'),
-        'cookie-web-ai',
-      ),
-      'cookie-web-ai',
-    ),
-    'cookie-web-ai',
-  ),
-);
+  captureHandledException,
+  onRequest: (_request, env) => configureOpenAi(env),
+  // Every AI route is a POST that spends quota and OpenAI tokens, so in
+  // practice nothing here is retried; only reads (the default) would be.
+  route:
+    ({ url, request, env }) =>
+    (sql, userId) =>
+      route(url, request, sql, userId, env),
+});
+
+export default worker;

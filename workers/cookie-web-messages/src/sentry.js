@@ -1,9 +1,4 @@
-import {
-  captureHandledException as captureShared,
-  createSentryOptions as createSharedOptions,
-} from '../../../shared/sentry.js';
-
-const SERVICE = 'cookie-web-messages';
+import { createWorkerSentry } from '../../../shared/sentry.js';
 
 /**
  * Every secret-bearing binding this Worker's handlers accept, in one place
@@ -22,37 +17,14 @@ const SERVICE = 'cookie-web-messages';
  * }} MessagesEnv
  */
 
-/**
- * @param {MessagesEnv} env
- * @returns {(string | undefined)[]}
- */
-function secrets(env) {
-  return [
+export const { createSentryOptions, captureHandledException } = createWorkerSentry({
+  service: 'cookie-web-messages',
+  /** @param {MessagesEnv} env */
+  secrets: (env) => [
     env.HYPERDRIVE.connectionString,
     env.BLOB_READ_WRITE_TOKEN,
     env.RESEND_API_KEY,
     env.MEILISEARCH_API_KEY,
     env.OPENAI_API_KEY,
-  ];
-}
-
-/**
- * @param {MessagesEnv} env
- * @returns {import('@sentry/cloudflare').CloudflareOptions}
- */
-export function createSentryOptions(env) {
-  return createSharedOptions({ service: SERVICE, env });
-}
-
-/**
- * Report a failure this Worker catches on purpose. Uncaught failures are
- * captured by the `withSentry` wrapper instead.
- *
- * @param {string} operation
- * @param {unknown} err
- * @param {MessagesEnv} env
- * @param {Record<string, unknown>} [extra]
- */
-export function captureHandledException(operation, err, env, extra = {}) {
-  captureShared(SERVICE, operation, err, secrets(env), extra);
-}
+  ],
+});
