@@ -475,6 +475,26 @@ describe('routing — /documents', () => {
     expect(response.status).toBe(400);
   });
 
+  test('GET /documents/links dispatches to the mentions and outgoing-link handlers', async () => {
+    mockQuery.mockResolvedValueOnce([]);
+    const mentions = await worker.fetch(request('/documents/links?type=task&id=t1'), env, ctx);
+    expect(mentions.status).toBe(200);
+    expect(await mentions.json()).toEqual({ mentions: [] });
+
+    const bad = await worker.fetch(request('/documents/links?type=nope&id=t1'), env, ctx);
+    expect(bad.status).toBe(400);
+  });
+
+  test('non-GET /documents/links returns 405 with Allow: GET', async () => {
+    const response = await worker.fetch(
+      request('/documents/links', { method: 'POST', body: '{}' }),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(405);
+    expect(response.headers.get('Allow')).toBe('GET');
+  });
+
   test('a nested /documents path returns 404', async () => {
     const response = await worker.fetch(request('/documents/extra'), env, ctx);
     expect(response.status).toBe(404);
