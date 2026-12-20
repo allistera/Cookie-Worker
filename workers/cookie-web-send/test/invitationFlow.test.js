@@ -2,37 +2,21 @@
 // each revision a mail carries, cookie-web-send answers the organiser through
 // the real delivery ledger, and both keep the calendar in step. Only the mail
 // provider is a stand-in.
-import process from 'node:process';
 import ical from 'node-ical';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { insertThread, insertUser } from '../../../test/database/fixtures.js';
+import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { parseCalendarInvitation } from '../../cookie-web-messages/src/calendarInvite.js';
 import { invitationView, syncInvitation } from '../../cookie-web-messages/src/invitations.js';
 import { handleInvitationReply } from '../src/invitationReply.js';
-
-const databaseUrl = process.env.SCREENING_RETENTION_TEST_DATABASE_URL;
-if (process.env.CI && !databaseUrl) {
-  throw new Error('CI requires the disposable invitation database');
-}
-if (databaseUrl) {
-  const url = new URL(databaseUrl);
-  if (
-    !['postgres:', 'postgresql:'].includes(url.protocol) ||
-    !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
-    url.pathname !== '/cookie_screening_retention_test' ||
-    url.search ||
-    url.hash
-  )
-    throw new Error('Invitation tests require the isolated loopback test database');
-}
 
 const OWNER = '11111111-1111-4111-8111-111111111111';
 const CALENDAR = '22222222-2222-4222-8222-222222222222';
 const SENDER = 'me@cookie.test';
 const ORGANISER = 'olive@example.com';
 const EMAIL_FROM = `Cookie <${SENDER}>`;
-const SCHEMA = 'calendar_invitation_fixture';
 
 /**
  * An invitation as Google Calendar writes it, trimmed to what matters here.
@@ -72,91 +56,41 @@ function invitationIcs({
   ].join('\r\n');
 }
 
-describe.skipIf(!databaseUrl)('calendar invitations on PostgreSQL', () => {
+describe.skipIf(!hasTestDatabase())('calendar invitations on PostgreSQL', () => {
+  /** @type {Awaited<ReturnType<typeof createMigratedDatabase>>} */
+  let db;
   /** @type {import('postgres').Sql} */
   let sql;
   let providerCalls = 0;
 
   beforeAll(async () => {
-    sql = postgres(/** @type {string} */ (databaseUrl), {
+    db = await createMigratedDatabase('invitation flow');
+    sql = postgres(db.url, {
       max: 1,
-      connection: { search_path: SCHEMA, statement_timeout: 10000 },
+      connection: { statement_timeout: 10000 },
       onnotice: () => {},
     });
-    // The tables the two handlers touch. calendar_invitations and the
-    // calendar_events link follow migration 0113.
-    await sql.unsafe(`
-      DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE;
-      CREATE SCHEMA ${SCHEMA};
-      CREATE TABLE users(id uuid PRIMARY KEY, email text, prefs jsonb NOT NULL DEFAULT '{}');
-      CREATE TABLE threads(id uuid PRIMARY KEY, user_id uuid, subject text, last_message_at timestamptz, message_count int DEFAULT 1);
-      CREATE TABLE messages(id uuid PRIMARY KEY, thread_id uuid, user_id uuid, from_name text, from_address text,
-        recipients jsonb, subject text, snippet text, body_text text, body_html text, sent_at timestamptz,
-        message_id text, headers jsonb, envelope_to text, is_unread boolean, is_sent boolean DEFAULT false,
-        is_deleted boolean NOT NULL DEFAULT false, follow_up_at timestamptz);
-      CREATE UNIQUE INDEX message_provider_id ON messages(user_id, message_id) WHERE message_id IS NOT NULL;
-      CREATE TABLE attachments(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), message_id uuid, filename text, content_type text, size_bytes bigint, blob_url text);
-      CREATE TABLE message_read_receipts(message_id uuid PRIMARY KEY, user_id uuid, token uuid);
-      CREATE TABLE outbound_attachments(id uuid PRIMARY KEY, user_id uuid, blob_url text);
-      CREATE TABLE scheduled_sends(id uuid PRIMARY KEY, user_id uuid, status text, sent_message_id uuid, sent_at timestamptz, claimed_at timestamptz, last_error text);
-      CREATE TABLE outbound_email_quotas(user_id uuid PRIMARY KEY, window_start timestamptz NOT NULL, send_count smallint NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());
-      CREATE TABLE outbound_deliveries(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid REFERENCES users(id) ON DELETE CASCADE,
-        source_key text NOT NULL, request_id text, provider_payload jsonb NOT NULL, copy_payload jsonb NOT NULL, status text DEFAULT 'pending',
-        attempts int DEFAULT 0, first_attempt_at timestamptz, retry_until timestamptz, claimed_at timestamptz, claim_token uuid,
-        provider_id text, accepted_at timestamptz, sent_message_id uuid REFERENCES messages(id) ON DELETE SET NULL,
-        last_error text, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(), UNIQUE(user_id, source_key));
-      CREATE UNIQUE INDEX delivery_request ON outbound_deliveries(user_id, request_id) WHERE request_id IS NOT NULL;
-      CREATE TABLE outbound_delivery_uploads(delivery_id uuid REFERENCES outbound_deliveries(id) ON DELETE CASCADE,
-        outbound_attachment_id uuid REFERENCES outbound_attachments(id), PRIMARY KEY(delivery_id, outbound_attachment_id));
-      CREATE TABLE calendars(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, name text NOT NULL,
-        color text NOT NULL DEFAULT '#2db985', subscription_url text, created_at timestamptz NOT NULL DEFAULT now());
-      CREATE TABLE calendar_invitations(
-        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        uid text NOT NULL CHECK (length(uid) BETWEEN 1 AND 500),
-        recurrence_id text NOT NULL DEFAULT '' CHECK (recurrence_id ~ '^(\\d{8}(T\\d{6}Z)?)?$'),
-        sequence integer NOT NULL DEFAULT 0 CHECK (sequence >= 0),
-        dtstamp timestamptz,
-        status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled')),
-        organizer_address text NOT NULL, organizer_name text, attendee_address text, attendee_name text,
-        title text NOT NULL, description text, location text,
-        start_at timestamptz NOT NULL, end_at timestamptz NOT NULL, all_day boolean NOT NULL DEFAULT false,
-        recurrence_rule text, time_zone text,
-        response text CHECK (response IS NULL OR response IN ('accepted', 'tentative', 'declined')),
-        responded_at timestamptz, reply_revision integer NOT NULL DEFAULT 0, event_time_zone text,
-        message_id uuid REFERENCES messages(id) ON DELETE SET NULL,
-        created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
-        CHECK (end_at > start_at), UNIQUE (user_id, uid, recurrence_id));
-      CREATE TABLE calendar_events(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, title text NOT NULL,
-        description text, location text, event_date text NOT NULL, start_time text NOT NULL, duration_minutes integer NOT NULL,
-        calendar uuid NOT NULL REFERENCES calendars(id), tone text, recurrence_rule text, all_day boolean NOT NULL DEFAULT false,
-        invitation_id uuid REFERENCES calendar_invitations(id) ON DELETE SET NULL);
-      CREATE UNIQUE INDEX calendar_events_invitation_day_idx ON calendar_events(invitation_id, event_date) WHERE invitation_id IS NOT NULL;
-    `);
   });
 
   beforeEach(async () => {
     providerCalls = 0;
-    await sql.unsafe(
-      'TRUNCATE users, threads, messages, attachments, message_read_receipts, outbound_attachments, scheduled_sends, outbound_email_quotas, outbound_deliveries, outbound_delivery_uploads, calendars, calendar_invitations, calendar_events CASCADE',
-    );
-    await sql`INSERT INTO users(id, email) VALUES (${OWNER}, 'alex@personal.example')`;
-    await sql`INSERT INTO calendars(id, user_id, name) VALUES (${CALENDAR}, ${OWNER}, 'Personal')`;
+    await sql`TRUNCATE users CASCADE`;
+    await insertUser(sql, { id: OWNER, email: 'alex@personal.example' });
+    await sql`INSERT INTO calendars(id, user_id, name, color) VALUES (${CALENDAR}, ${OWNER}, 'Personal', '#2db985')`;
   });
 
   afterAll(async () => {
-    if (sql) {
-      await sql.unsafe(`DROP SCHEMA ${SCHEMA} CASCADE`);
-      await sql.end();
-    }
+    await sql?.end();
+    await db?.drop();
   });
 
   /** Stores the mail an invitation arrived in and reads it, as the reader does. */
   async function readInvitationMail(ics, { envelopeTo = SENDER } = {}) {
     const id = crypto.randomUUID();
+    const thread = await insertThread(sql, { user_id: OWNER });
     await sql`
       INSERT INTO messages(id, thread_id, user_id, from_address, subject, message_id, headers, envelope_to, sent_at)
-      VALUES (${id}, ${crypto.randomUUID()}, ${OWNER}, ${ORGANISER}, 'Invitation',
+      VALUES (${id}, ${thread}, ${OWNER}, ${ORGANISER}, 'Invitation',
               ${`<${id}@calendar.example>`}, '[]'::jsonb, ${envelopeTo}, now())
     `;
     return readStoredMail(id, ics, envelopeTo);
@@ -605,7 +539,7 @@ describe.skipIf(!databaseUrl)('calendar invitations on PostgreSQL', () => {
 
   it('keeps an entry in the calendar the person moved it to', async () => {
     const other = '33333333-3333-4333-8333-333333333333';
-    await sql`INSERT INTO calendars(id, user_id, name) VALUES (${other}, ${OWNER}, 'Work')`;
+    await sql`INSERT INTO calendars(id, user_id, name, color) VALUES (${other}, ${OWNER}, 'Work', '#2db985')`;
     const { view } = await readInvitationMail(invitationIcs());
     await reply(sendServices().services, view.id, 'accepted');
     await sql`UPDATE calendar_events SET calendar = ${other}`;

@@ -11,6 +11,8 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    // Builds the migrated template database the database suites clone.
+    globalSetup: ['./test/database/globalSetup.js'],
     coverage: {
       provider: 'v8',
       reportOnFailure: true,

@@ -152,9 +152,8 @@ The scan and its changes commit together, so failed requests can be retried.
 A promise stays on file past the scan window and later replies can close it.
 Hard-deleting its source removes the record.
 
-To run the PostgreSQL tests, set `COMMITMENTS_TEST_DATABASE_URL` to an empty,
-disposable localhost database named `cookie_commitments_test` and run
-`npm test -- commitment`. The tests use simulated model responses.
+To run the PostgreSQL tests, run `npm run test:db -- commitment` (see
+[Database tests](#database-tests)). The tests use simulated model responses.
 
 ## Private notes
 
@@ -173,9 +172,8 @@ A note is plain text of 1 to 10,000 characters. Notes have their own table, whic
 sending, quoting, search, AI features and `cookie-mcp` do not read. Permanently
 deleting a message or conversation deletes its notes.
 
-To run the PostgreSQL tests, set `PRIVATE_NOTES_TEST_DATABASE_URL` to an empty,
-disposable localhost database named `cookie_private_notes_test` and run
-`npm test -- private-notes`.
+To run the PostgreSQL tests, run `npm run test:db -- private-notes` (see
+[Database tests](#database-tests)).
 
 ## Thread changes
 
@@ -196,9 +194,8 @@ A conversation over the 50-message limit keeps unread arrivals first.
 `id` and `read_through`. The mark never moves back or past the current time.
 Reading a message does not move it; the client says what it showed.
 
-To run the PostgreSQL tests, set `THREAD_READ_TEST_DATABASE_URL` to an empty,
-disposable localhost database named `cookie_thread_read_test` and run
-`npm test -- thread-read`.
+To run the PostgreSQL tests, run `npm run test:db -- thread-read` (see
+[Database tests](#database-tests)).
 
 ## HTTP health checks
 
@@ -1127,7 +1124,7 @@ npm run lint
 npm run knip
 npm run types -- --all --check
 npm run typecheck
-npm run test:coverage
+npm run test:db -- --coverage
 npm run dry-run -- --all
 ```
 
@@ -1137,8 +1134,45 @@ reported without a minimum percentage requirement. The GitHub Actions job summar
 shows overall line, statement, function, and branch coverage. Download the
 `unit-coverage` artifact and open `lcov-report/index.html` to browse coverage by
 file; detailed JSON, JSON summary, and LCOV data are also included. Reports are
-generated and published even when tests fail. `npm test` runs the same suite
-without collecting coverage.
+generated and published even when tests fail. `npm run test:db` runs the same
+suite without collecting coverage.
+
+### Database tests
+
+The suites that need PostgreSQL run against the real schema: every migration,
+applied in order. Run the whole test suite with them, the way CI does, with:
+
+```sh
+npm run test:db
+```
+
+It needs Docker. It starts (or reuses) one disposable `pgvector/pgvector:pg17`
+container named `cookie-test-postgres` on `127.0.0.1:54329`, sets
+`TEST_DATABASE_URL` to it and runs Vitest; arguments go to Vitest, so
+`npm run test:db -- document-versions` runs one suite. Remove the container with
+`docker rm -f cookie-test-postgres`. With `psql` installed the migrations apply
+in seconds; without it the script uses the container's `psql`, which is slower.
+
+Before any test runs, the Vitest global setup
+([`test/database/globalSetup.js`](test/database/globalSetup.js)) creates a
+template database holding what Supabase provides before migration 0001 (the
+`anon`, `authenticated` and `service_role` roles, the `extensions` schema with
+`vector`, and stand-ins for `auth.jwt()` and Realtime, in
+[`test/database/supabase-stand-ins.sql`](test/database/supabase-stand-ins.sql)),
+then runs `migrations/migrate.sh` over it. A migration that fails to apply on
+top of the ones before it fails the run, and
+`migrations/__tests__/migration-chain.test.js` checks every file was recorded,
+in order. Each suite then gets its own copy with `CREATE DATABASE ... TEMPLATE`
+(`createMigratedDatabase` in [`test/database/index.js`](test/database/index.js)),
+so suites run in parallel and never share rows. A test of what a migration does
+to rows written before it uses `createDatabaseBefore`, which migrates a new
+database up to that migration and applies the rest when the test says so.
+[`test/database/fixtures.js`](test/database/fixtures.js) inserts the users,
+threads and messages the schema requires.
+
+`npm test` without `TEST_DATABASE_URL` skips the database suites; in CI their
+absence is an error. `TEST_DATABASE_URL` must point at a loopback server: the
+setup creates and drops `cookie_test_*` databases on it.
 
 `npm run knip` fails on unused files, dependencies and exports. It runs
 twice: once with tests counted as importers, and once in production mode,

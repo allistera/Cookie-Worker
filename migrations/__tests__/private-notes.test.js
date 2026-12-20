@@ -1,59 +1,36 @@
-import { readFile } from 'node:fs/promises';
-import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { insertMessage, insertThread, insertUser } from '../../test/database/fixtures.js';
+import { createMigratedDatabase, hasTestDatabase } from '../../test/database/index.js';
 import { handlePrivateNotes } from '../../workers/cookie-web-messages/src/privateNotes.js';
 
-const database = process.env.PRIVATE_NOTES_TEST_DATABASE_URL;
-if (process.env.CI && !database) throw new Error('CI must provide the private notes test database');
-if (database) {
-  const url = new URL(database);
-  if (
-    !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
-    url.pathname !== '/cookie_private_notes_test'
-  )
-    throw new Error('Use an isolated local cookie_private_notes_test database');
-}
 const owner = crypto.randomUUID();
 const other = crypto.randomUUID();
 
-describe.skipIf(!database)('private notes on PostgreSQL', () => {
+describe.skipIf(!hasTestDatabase())('private notes on PostgreSQL', () => {
+  let db;
   let sql;
-  let created = false;
   let thread;
   let first;
   let second;
   let elsewhere;
 
   beforeAll(async () => {
-    sql = postgres(database, { max: 1 });
-    await sql.unsafe(`
-      DO $$ BEGIN
-        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF;
-        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated; END IF;
-      END $$;
-      CREATE TABLE users (id uuid PRIMARY KEY);
-      CREATE TABLE threads (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid REFERENCES users(id));
-      CREATE TABLE messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid REFERENCES users(id),
-        thread_id uuid NOT NULL REFERENCES threads(id) ON DELETE CASCADE);
-    `);
-    created = true;
-    await sql`INSERT INTO users (id) VALUES (${owner}), (${other})`;
-    await sql.unsafe(await readFile(new URL('../0129_private_notes.sql', import.meta.url), 'utf8'));
+    db = await createMigratedDatabase('private notes');
+    sql = postgres(db.url, { max: 1 });
+    await insertUser(sql, { id: owner });
+    await insertUser(sql, { id: other });
   });
   afterAll(async () => {
-    if (created) await sql.unsafe('DROP TABLE IF EXISTS private_notes, messages, threads, users');
     await sql?.end();
+    await db?.drop();
   });
   beforeEach(async () => {
-    const threads = await sql`
-      INSERT INTO threads (user_id) VALUES (${owner}), (${owner}) RETURNING id`;
-    thread = threads[0].id;
-    const messages = await sql`
-      INSERT INTO messages (user_id, thread_id)
-      VALUES (${owner}, ${thread}), (${owner}, ${thread}), (${owner}, ${threads[1].id})
-      RETURNING id`;
-    [first, second, elsewhere] = messages.map(({ id }) => id);
+    thread = await insertThread(sql, { user_id: owner });
+    const another = await insertThread(sql, { user_id: owner });
+    first = await insertMessage(sql, { user_id: owner, thread_id: thread });
+    second = await insertMessage(sql, { user_id: owner, thread_id: thread });
+    elsewhere = await insertMessage(sql, { user_id: owner, thread_id: another });
   });
   afterEach(() => sql`TRUNCATE threads CASCADE`);
 

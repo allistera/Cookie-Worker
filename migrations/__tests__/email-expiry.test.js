@@ -1,7 +1,7 @@
-import { readFile } from 'node:fs/promises';
-import process from 'node:process';
 import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { insertMessage, insertThread, insertUser } from '../../test/database/fixtures.js';
+import { createMigratedDatabase, hasTestDatabase } from '../../test/database/index.js';
 import {
   getMessage,
   getMessageExpiry,
@@ -13,17 +13,6 @@ import {
   purgeExpiredMail,
 } from '../../workers/mail-app-ingest/src/emailExpirySweep.js';
 
-const database = process.env.EMAIL_EXPIRY_TEST_DATABASE_URL;
-if (process.env.CI && !database) throw new Error('CI must provide the email expiry test database');
-if (database) {
-  const url = new URL(database);
-  if (
-    !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
-    url.pathname !== '/cookie_email_expiry_test'
-  )
-    throw new Error('Use an isolated local cookie_email_expiry_test database');
-}
-
 const owner = crypto.randomUUID();
 const DAY = 86_400;
 const now = Math.floor(Date.now() / 1000);
@@ -32,77 +21,23 @@ const daysAgo = (days) => now - days * DAY;
 const at = (/** @type {number} */ seconds) => new Date(seconds * 1000).toISOString();
 const ON = { enabled: true, days: 14, enabledAt: daysAgo(100), daysChangedAt: daysAgo(100) };
 
-describe.skipIf(!database)('email expiry on PostgreSQL', () => {
+describe.skipIf(!hasTestDatabase())('email expiry on PostgreSQL', () => {
+  /** @type {Awaited<ReturnType<typeof createMigratedDatabase>>} */
+  let db;
   /** @type {import('postgres').Sql} */
   let sql;
-  let created = false;
+  /** @type {string} */
+  let database;
 
   beforeAll(async () => {
-    sql = postgres(String(database), { max: 1, onnotice: () => undefined });
-    await sql.unsafe(`
-      DO $$ BEGIN
-        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF;
-        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated; END IF;
-        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role; END IF;
-      END $$;
-      CREATE TABLE users (id uuid PRIMARY KEY, prefs jsonb NOT NULL DEFAULT '{}');
-      CREATE TABLE threads (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid DEFAULT '${owner}',
-        is_muted boolean NOT NULL DEFAULT false, read_through_at timestamptz,
-        ai_summary text, ai_summary_message_id uuid);
-      CREATE TABLE messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        user_id uuid NOT NULL REFERENCES users(id), thread_id uuid NOT NULL REFERENCES threads(id),
-        from_name text, from_address text, subject text, snippet text, body_html text, body_text text,
-        headers jsonb, sent_at timestamptz NOT NULL DEFAULT now(), is_unread boolean NOT NULL DEFAULT true,
-        created_at timestamptz NOT NULL DEFAULT now(), released_at timestamptz,
-        scheduled_for timestamptz, screening_status text NOT NULL DEFAULT 'allowed',
-        is_starred boolean NOT NULL DEFAULT false, is_archived boolean NOT NULL DEFAULT false,
-        is_sent boolean NOT NULL DEFAULT false, is_deleted boolean NOT NULL DEFAULT false,
-        search_indexed_at timestamptz DEFAULT now());
-      CREATE TABLE attachments (id uuid, message_id uuid, filename text, content_type text,
-        size_bytes bigint, blob_url text);
-      CREATE TABLE message_ai (message_id uuid PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-        spam_verdict text, processed_at timestamptz);
-      CREATE TABLE labels (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, name text, kind text);
-      CREATE TABLE message_labels (message_id uuid REFERENCES messages(id) ON DELETE CASCADE,
-        label_id uuid REFERENCES labels(id));
-      CREATE TABLE private_notes (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        thread_id uuid, message_id uuid);
-      CREATE TABLE drafts (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        reply_to_message_id uuid REFERENCES messages(id) ON DELETE SET NULL);
-      CREATE TABLE scheduled_sends (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        reply_to_message_id uuid REFERENCES messages(id) ON DELETE SET NULL);
-      CREATE TABLE commitments (message_id uuid REFERENCES messages(id) ON DELETE CASCADE,
-        status text NOT NULL DEFAULT 'open');
-      CREATE TABLE calendar_invitations (message_id uuid REFERENCES messages(id) ON DELETE SET NULL);
-    `);
-    created = true;
-    await sql`INSERT INTO users (id) VALUES (${owner})`;
-    await sql.unsafe(await readFile(new URL('../0132_email_expiry.sql', import.meta.url), 'utf8'));
-    // 0138 moves the rules into batch functions the per-message ones delegate
-    // to, so every case below also covers the batch path.
-    await sql.unsafe(
-      await readFile(new URL('../0138_message_expires_at_batch.sql', import.meta.url), 'utf8'),
-    );
-    // The inbox ping the migration regenerates, wired as 0090 wires it.
-    await sql.unsafe(`
-      CREATE SCHEMA IF NOT EXISTS realtime;
-      CREATE TABLE IF NOT EXISTS realtime.pings (topic text);
-      CREATE OR REPLACE FUNCTION realtime.send(jsonb, text, text, boolean) RETURNS void
-        LANGUAGE sql AS 'INSERT INTO realtime.pings (topic) VALUES ($3)';
-      CREATE TRIGGER messages_notify_update AFTER UPDATE ON messages
-        REFERENCING NEW TABLE AS changed_new OLD TABLE AS changed_old
-        FOR EACH STATEMENT EXECUTE FUNCTION notify_inbox_updated_statement();
-    `);
+    db = await createMigratedDatabase('email expiry');
+    database = db.url;
+    sql = postgres(database, { max: 1, onnotice: () => undefined });
+    await insertUser(sql, { id: owner });
   });
   afterAll(async () => {
-    if (created)
-      await sql.unsafe(`DROP FUNCTION IF EXISTS message_expires_at(uuid), message_expiry_due(uuid),
-          message_expires_at_batch(uuid, uuid[]), message_expiry_due_batch(uuid, uuid[]);
-        DROP SCHEMA IF EXISTS realtime CASCADE;
-        DROP TABLE IF EXISTS email_categories, attachments, commitments, calendar_invitations, scheduled_sends, drafts, private_notes, message_labels, labels,
-          message_ai, messages, threads, users;
-        DROP FUNCTION IF EXISTS notify_inbox_updated_statement(), clear_message_expired_at()`);
     await sql?.end();
+    await db?.drop();
   });
   beforeEach(async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -110,7 +45,7 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
   });
   afterEach(async () => {
     vi.restoreAllMocks();
-    await sql`TRUNCATE threads, labels, private_notes CASCADE`;
+    await sql`TRUNCATE threads, labels, private_notes, drafts, scheduled_sends, calendar_invitations CASCADE`;
   });
 
   /** @param {any} emailExpiry */
@@ -129,26 +64,28 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
     armed = age,
     ...values
   } = {}) {
-    const [thread] = await sql`INSERT INTO threads DEFAULT VALUES RETURNING id`;
-    const [message] = await sql`
-      INSERT INTO messages ${sql({
-        user_id: owner,
-        thread_id: thread.id,
-        created_at: at(daysAgo(age)),
-        expiry_armed_at: armed === null ? null : at(daysAgo(armed)),
-        ...values,
-      })}
-      RETURNING id, thread_id`;
+    const thread = await insertThread(sql, { user_id: owner });
+    const id = await insertMessage(sql, {
+      user_id: owner,
+      thread_id: thread,
+      created_at: at(daysAgo(age)),
+      expiry_armed_at: armed === null ? null : at(daysAgo(armed)),
+      ...values,
+    });
     await sql`INSERT INTO message_ai (message_id, spam_verdict, processed_at, expiry_type)
-      VALUES (${message.id}, ${verdict}, ${at(daysAgo(processed))}, ${type})`;
-    return { id: String(message.id), thread: String(message.thread_id) };
+      VALUES (${id}, ${verdict}, ${at(daysAgo(processed))}, ${type})`;
+    return { id: String(id), thread: String(thread) };
   }
   async function expiresAt(/** @type {{id: string}} */ { id }) {
     const [row] = await sql`SELECT message_expires_at(${id}) AS at`;
     return row.at && Math.round(row.at.getTime() / 1000);
   }
-  const sweep = (createSql = () => postgres(String(database), { max: 1 })) =>
-    purgeExpiredMail({ HYPERDRIVE: { connectionString: String(database) } }, { createSql });
+  const sweep = (createSql = () => postgres(database, { max: 1 })) =>
+    purgeExpiredMail({ HYPERDRIVE: { connectionString: database } }, { createSql });
+  const note = (/** @type {Record<string, string>} */ about) =>
+    sql`INSERT INTO private_notes ${sql({ user_id: owner, body: 'Note', ...about })}`;
+  const draftReplyTo = (/** @type {string} */ id) =>
+    sql`INSERT INTO drafts (user_id, reply_to_message_id) VALUES (${owner}, ${id})`;
   async function isDeleted(/** @type {{id: string}} */ { id }) {
     const [row] = await sql`SELECT is_deleted FROM messages WHERE id = ${id}`;
     return row.is_deleted;
@@ -209,38 +146,42 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
   it.each([
     [
       'in a conversation the owner wrote in',
-      (m) =>
-        sql`INSERT INTO messages (user_id, thread_id, is_sent) VALUES (${owner}, ${m.thread}, true)`,
+      (m) => insertMessage(sql, { user_id: owner, thread_id: m.thread, is_sent: true }),
     ],
-    ['with a note', (m) => sql`INSERT INTO private_notes (message_id) VALUES (${m.id})`],
-    [
-      'in a conversation with a note',
-      (m) => sql`INSERT INTO private_notes (thread_id) VALUES (${m.thread})`,
-    ],
+    ['with a note', (m) => note({ message_id: m.id })],
+    ['in a conversation with a note', (m) => note({ thread_id: m.thread })],
     [
       'with a note on another email of its conversation',
       async (m) => {
-        const [sibling] = await sql`
-          INSERT INTO messages (user_id, thread_id) VALUES (${owner}, ${m.thread}) RETURNING id`;
-        await sql`INSERT INTO private_notes (message_id) VALUES (${sibling.id})`;
+        const sibling = await insertMessage(sql, { user_id: owner, thread_id: m.thread });
+        await note({ message_id: sibling });
       },
     ],
-    ['with a draft reply', (m) => sql`INSERT INTO drafts (reply_to_message_id) VALUES (${m.id})`],
+    ['with a draft reply', (m) => draftReplyTo(m.id)],
     [
       'with a scheduled reply',
-      (m) => sql`INSERT INTO scheduled_sends (reply_to_message_id) VALUES (${m.id})`,
+      (m) => sql`INSERT INTO scheduled_sends
+        (user_id, to_addresses, subject, body_text, scheduled_for, reply_to_message_id)
+        VALUES (${owner}, 'to@example.com', 'Re', '', now() + interval '1 day', ${m.id})`,
     ],
-    ['with an open commitment', (m) => sql`INSERT INTO commitments (message_id) VALUES (${m.id})`],
+    [
+      'with an open commitment',
+      (m) => sql`INSERT INTO commitments (user_id, message_id, quote)
+        VALUES (${owner}, ${m.id}, 'I will')`,
+    ],
     [
       'carrying a calendar invitation',
-      (m) => sql`INSERT INTO calendar_invitations (message_id) VALUES (${m.id})`,
+      (m) => sql`INSERT INTO calendar_invitations
+        (user_id, uid, organizer_address, title, start_at, end_at, message_id)
+        VALUES (${owner}, ${crypto.randomUUID()}, 'olive@example.com', 'Meeting',
+          now() + interval '1 day', now() + interval '25 hours', ${m.id})`,
     ],
     [
       'in Paper Trail',
       async (m) => {
         const [label] = await sql`INSERT INTO labels (user_id, name, kind)
           VALUES (${owner}, 'Paper Trail', 'system') RETURNING id`;
-        await sql`INSERT INTO message_labels VALUES (${m.id}, ${label.id})`;
+        await sql`INSERT INTO message_labels (message_id, label_id) VALUES (${m.id}, ${label.id})`;
       },
     ],
   ])('never expires mail %s', async (_name, /** @type {(m: any) => any} */ protect) => {
@@ -276,9 +217,10 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
 
   it('deletes at most one batch per tick', async () => {
     await sql`
-      WITH t AS (INSERT INTO threads (id) SELECT gen_random_uuid() FROM generate_series(1, ${PURGE_LIMIT + 1}) RETURNING id),
-        m AS (INSERT INTO messages (user_id, thread_id, created_at, expiry_armed_at)
-          SELECT ${owner}, id, ${at(daysAgo(20))}, ${at(daysAgo(20))} FROM t RETURNING id)
+      WITH t AS (INSERT INTO threads (user_id, last_message_at)
+          SELECT ${owner}, now() FROM generate_series(1, ${PURGE_LIMIT + 1}) RETURNING id),
+        m AS (INSERT INTO messages (user_id, thread_id, from_address, sent_at, created_at, expiry_armed_at)
+          SELECT ${owner}, id, 'sender@example.com', now(), ${at(daysAgo(20))}, ${at(daysAgo(20))} FROM t RETURNING id)
       INSERT INTO message_ai (message_id, expiry_type, processed_at)
       SELECT id, 'promotion', ${at(daysAgo(20))} FROM m`;
     const left = async () =>
@@ -293,15 +235,17 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
   // note cannot land between choosing and deleting: it waits its turn.
   it('holds off a reply to mail it is deleting', async () => {
     const message = await arrive();
-    const other = postgres(String(database), { max: 1 });
+    const other = postgres(database, { max: 1 });
     /** @type {Promise<any> | undefined} */
     let reply;
     let landedEarly = true;
     try {
       await sweep(() =>
         interrupted(4, async () => {
-          reply = other`INSERT INTO messages (user_id, thread_id, is_sent)
-            VALUES (${owner}, ${message.thread}, true)`.then(() => 'landed');
+          reply = other`INSERT INTO messages (user_id, thread_id, from_address, sent_at, is_sent)
+            VALUES (${owner}, ${message.thread}, 'me@example.com', now(), true)`.then(
+            () => 'landed',
+          );
           landedEarly =
             (await Promise.race([reply, new Promise((r) => setTimeout(r, 300, 'waiting'))])) ===
             'landed';
@@ -346,16 +290,8 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
         (m) => sql`UPDATE messages SET scheduled_for = now() + interval '1 day' WHERE id = ${m.id}`,
         (m) => sql`UPDATE messages SET scheduled_for = NULL WHERE id = ${m.id}`,
       ],
-      [
-        'a draft reply',
-        (m) => sql`INSERT INTO drafts (reply_to_message_id) VALUES (${m.id})`,
-        () => sql`TRUNCATE drafts`,
-      ],
-      [
-        'a note',
-        (m) => sql`INSERT INTO private_notes (message_id) VALUES (${m.id})`,
-        () => sql`TRUNCATE private_notes`,
-      ],
+      ['a draft reply', (m) => draftReplyTo(m.id), () => sql`TRUNCATE drafts CASCADE`],
+      ['a note', (m) => note({ message_id: m.id }), () => sql`TRUNCATE private_notes`],
     ])(
       'starts again when old mail loses %s',
       async (
@@ -508,7 +444,7 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
     it('returns nothing for another user’s message', async () => {
       const mine = await arrive();
       const stranger = crypto.randomUUID();
-      await sql`INSERT INTO users (id) VALUES (${stranger})`;
+      await insertUser(sql, { id: stranger });
       try {
         expect(await batch(stranger, [mine.id])).toHaveLength(0);
         expect(await dueBatch(stranger, [mine.id])).toHaveLength(0);
@@ -547,16 +483,6 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
     });
 
     it('shows its date in the inbox list, and only for mail that will expire', async () => {
-      await sql.unsafe(`
-        ALTER TABLE messages ADD COLUMN IF NOT EXISTS recipients jsonb NOT NULL DEFAULT '{}',
-          ADD COLUMN IF NOT EXISTS follow_up_at timestamptz, ADD COLUMN IF NOT EXISTS category_id uuid;
-        ALTER TABLE message_ai ADD COLUMN IF NOT EXISTS spam_score real,
-          ADD COLUMN IF NOT EXISTS priority text, ADD COLUMN IF NOT EXISTS status text,
-          ADD COLUMN IF NOT EXISTS enrichment_attempts smallint NOT NULL DEFAULT 0,
-          ADD COLUMN IF NOT EXISTS preview text;
-        ALTER TABLE labels ADD COLUMN IF NOT EXISTS color text;
-        CREATE TABLE IF NOT EXISTS email_categories (id uuid PRIMARY KEY, user_id uuid,
-          name text, color text)`);
       const expiring = await arrive({ age: 20 });
       const starred = await arrive({ age: 21, is_starred: true });
       const plain = await arrive({ age: 22, type: /** @type {any} */ (null) });
@@ -576,7 +502,7 @@ describe.skipIf(!database)('email expiry on PostgreSQL', () => {
 
   /** A client that runs `between` before the given statement of its transaction. */
   function interrupted(/** @type {number} */ statement, /** @type {() => any} */ between) {
-    const client = postgres(String(database), { max: 1 });
+    const client = postgres(database, { max: 1 });
     const begin = client.begin.bind(client);
     client.begin = /** @type {any} */ (
       (/** @type {any} */ work) =>

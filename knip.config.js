@@ -14,7 +14,4 @@ export default ({ production }) => ({
     'shared/test/**/*.js',
   ],
   ignoreExportsUsedInFile: Boolean(production),
-  // A test reads import.meta.env through a vite/client type reference; vite
-  // ships with vitest and is never imported at run time.
-  ignoreDependencies: ['vite'],
 });
