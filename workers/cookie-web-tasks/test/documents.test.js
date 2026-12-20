@@ -451,10 +451,12 @@ describe('document link index', () => {
     expect(response.status).toBe(201);
     const texts = sql.calls.map((/** @type {any} */ call) => call.text);
     expect(texts[2]).toContain('INSERT INTO documents');
-    expect(texts[3]).toContain('DELETE FROM document_links');
-    expect(texts[4]).toContain('INSERT INTO document_links');
-    expect(sql.calls[4].values.slice(0, 2)).toEqual([USER_ID, DOC_ID]);
-    expect(insideBegin).toEqual([3]);
+    expect(texts[3]).toContain('INSERT INTO document_links');
+    expect(texts.some((/** @type {string} */ t) => t.includes('DELETE FROM document_links'))).toBe(
+      false,
+    );
+    expect(sql.calls[3].values.slice(0, 2)).toEqual([USER_ID, DOC_ID]);
+    expect(insideBegin).toEqual([2]);
   });
 
   it('writes no link rows for a blank document', async () => {
@@ -480,9 +482,33 @@ describe('document link index', () => {
     expect(response.status).toBe(200);
     const texts = sql.calls.map((/** @type {any} */ call) => call.text);
     expect(texts[2]).toContain('UPDATE documents');
-    expect(texts[3]).toContain('DELETE FROM document_links');
-    expect(texts[4]).toContain('INSERT INTO document_links');
-    expect(sql.calls[4].values[2].__array).toEqual(['task', 'document']);
+    expect(texts[3]).toContain('SELECT target_type');
+    expect(texts[4]).toContain('DELETE FROM document_links');
+    expect(texts[5]).toContain('INSERT INTO document_links');
+    expect(sql.calls[5].values[2].__array).toEqual(['task', 'document']);
+  });
+
+  it('skips the link writes when a save leaves the links unchanged', async () => {
+    const sql = createMockSql([
+      [{ title: 'Notes', blocks: [] }],
+      [{ id: DOC_ID, title: 'Notes', folder_id: null }],
+      [
+        { target_type: 'task', target_id: 't1', target_date: null },
+        { target_type: 'document', target_id: TEMPLATE_ID, target_date: null },
+      ],
+    ]);
+    const response = await updateDocument(
+      sql,
+      USER_ID,
+      { id: DOC_ID, blocks: [linkBlock] },
+      deps(),
+    );
+    expect(response.status).toBe(200);
+    const linkTexts = sql.calls
+      .map((/** @type {any} */ call) => call.text)
+      .filter((/** @type {string} */ t) => t.includes('document_links'));
+    expect(linkTexts).toHaveLength(1);
+    expect(linkTexts[0]).toContain('SELECT');
   });
 
   it('does not index a link the sanitiser stripped', async () => {
