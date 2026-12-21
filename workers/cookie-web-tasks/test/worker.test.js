@@ -475,6 +475,18 @@ describe('routing — /documents', () => {
     expect(response.status).toBe(400);
   });
 
+  test('GET /documents/related requires a valid, owned document', async () => {
+    const invalid = await worker.fetch(request('/documents/related?document=nope'), env, ctx);
+    expect(invalid.status).toBe(400);
+    mockQuery.mockResolvedValueOnce([]);
+    const missing = await worker.fetch(
+      request('/documents/related?document=33333333-3333-4333-8333-333333333333'),
+      env,
+      ctx,
+    );
+    expect(missing.status).toBe(404);
+  });
+
   test('GET /documents/links dispatches to the mentions and outgoing-link handlers', async () => {
     mockQuery.mockResolvedValueOnce([]);
     const mentions = await worker.fetch(request('/documents/links?type=task&id=t1'), env, ctx);

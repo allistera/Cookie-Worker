@@ -5,6 +5,7 @@ import { reportPlain } from '../routeContext.js';
 import { captureHandledException } from '../sentry.js';
 import { getDailyNoteSeed, putDailyNoteSeed } from './dailyNoteSeed.js';
 import { getDocumentMentions, getDocumentOutgoingLinks } from './documentLinksApi.js';
+import { getRelatedDocuments } from './relatedDocuments.js';
 import { createDocument, deleteDocument, getDocuments, updateDocument } from './documents.js';
 import { updateTagStyle } from './documentTagStyles.js';
 import {
@@ -29,6 +30,8 @@ const documentDeps = ({ env }) => ({ env, hybridSearch, captureHandledException 
  * @type {import('../routeContext.js').TasksRouteTable}
  */
 export const documentRoutes = {
+  'GET /documents/related': ({ sql, userId, url, env }) =>
+    getRelatedDocuments(sql, userId, url, env),
   'GET /documents/links': ({ sql, userId, url }) =>
     url.searchParams.has('document')
       ? getDocumentOutgoingLinks(sql, userId, url)
