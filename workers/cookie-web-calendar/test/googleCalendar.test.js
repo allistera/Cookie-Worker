@@ -25,6 +25,7 @@ import {
   connectionRow,
   googleFetch,
 } from './googleFixtures.js';
+import { expectContract } from '../../../shared/test/contracts.js';
 
 describe('ids', () => {
   it('splits event ids on the last colon and rejects malformed ones', () => {
@@ -113,6 +114,7 @@ describe('mapGoogleEvent', () => {
       readOnly: false,
       htmlLink: 'https://www.google.com/calendar/event?eid=x',
     });
+    expectContract('calendarEvents.list', { events: [event], truncated: false });
   });
 
   it('expands a multi-day all-day event into one row per day inside the range', () => {
@@ -138,6 +140,7 @@ describe('mapGoogleEvent', () => {
       duration: 1440,
       allDay: true,
     });
+    expectContract('calendarEvents.list', { events: rows, truncated: false });
     const [single] = mapGoogleEvent(
       { id: 'day', summary: 'Holiday', start: { date: '2026-10-10' }, end: { date: '2026-10-11' } },
       PRIMARY,

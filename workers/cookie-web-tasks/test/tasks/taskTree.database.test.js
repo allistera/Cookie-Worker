@@ -14,6 +14,7 @@ import {
   reorderTaskItems,
   updateTaskItem,
 } from '../../src/tasks/taskItems.js';
+import { expectContract } from '../../../../shared/test/contracts.js';
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -56,7 +57,7 @@ describe.skipIf(!hasTestDatabase())('task trees and ordering on PostgreSQL', () 
   async function task(fields, userId = USER) {
     const response = await createTaskItem(sql, userId, fields, ENV);
     expect(response.status).toBe(201);
-    return (await body(response)).item;
+    return expectContract('taskItems.create', await body(response)).item;
   }
 
   /** @param {string} id */
@@ -69,7 +70,9 @@ describe.skipIf(!hasTestDatabase())('task trees and ordering on PostgreSQL', () 
   /** @param {string} query */
   async function listed(query) {
     const response = await getTaskItems(sql, USER, new URL(`https://x/task-items?${query}`));
-    return (await body(response)).items.map((/** @type {any} */ item) => item.content);
+    return expectContract('taskItems.list', await body(response)).items.map(
+      (/** @type {any} */ item) => item.content,
+    );
   }
 
   describe('createTaskTree', () => {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { fetchEmails, fetchMailboxCounts, handleList, handleState } from '../src/emails.js';
+import { expectContract } from '../../../shared/test/contracts.js';
 
 // Ported from Cookie-Web's api/__tests__/emails.test.js — same scripted
 // results, same expected statuses and payloads, plus the validation branches
@@ -25,7 +26,7 @@ describe('handleList', () => {
     const response = await handleList(stubSql(), USER_ID, listUrl('?limit=50'));
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
+    expect(expectContract('emails.list', await response.json())).toMatchObject({
       emails: [],
       nextCursor: null,
       readReceiptsAvailable: false,
@@ -139,7 +140,11 @@ describe('handleState', () => {
   test('reports how many messages Starred, New senders and Blocked hold', async () => {
     const rows = [{ unread: 1, presence: { starred: 2, screening: 3, blocked: 4 } }];
     const body = await (await handleState(stubSql(rows), USER_ID)).json();
-    expect(body).toMatchObject({ starredCount: 2, screeningCount: 3, blockedCount: 4 });
+    expect(expectContract('emails.state', body)).toMatchObject({
+      starredCount: 2,
+      screeningCount: 3,
+      blockedCount: 4,
+    });
   });
 
   test('returns lightweight inbox state without a message list', async () => {

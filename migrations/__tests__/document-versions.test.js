@@ -15,6 +15,7 @@ import {
   renameDocumentVersion,
   restoreDocumentVersion,
 } from '../../workers/cookie-web-tasks/src/documents/documentVersions.js';
+import { expectContract } from '../../shared/test/contracts.js';
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -280,7 +281,7 @@ describe.skipIf(!hasTestDatabase())('0139 document versions on PostgreSQL', () =
     const doc = await insertDocument({ blocks: sql.json(paragraph('Draft')) });
     const first = await nameDocumentVersion(sql, USER, { document: doc, name: 'Draft 1' });
     expect(first.status).toBe(201);
-    const { version } = await first.json();
+    const { version } = expectContract('documents.versions.name', await first.json());
     expect(version).toMatchObject({ document_id: doc, name: 'Draft 1', source: 'you' });
     expect(version).not.toHaveProperty('blocks');
 
@@ -298,16 +299,20 @@ describe.skipIf(!hasTestDatabase())('0139 document versions on PostgreSQL', () =
     ]);
 
     const renamed = await renameDocumentVersion(sql, USER, { id: version.id, name: 'Final' });
-    expect((await renamed.json()).version.name).toBe('Final');
+    expect(expectContract('documents.versions.rename', await renamed.json()).version.name).toBe(
+      'Final',
+    );
     const cleared = await renameDocumentVersion(sql, USER, { id: version.id, name: null });
     expect((await cleared.json()).version.name).toBeNull();
 
     const list = await getDocumentVersions(sql, USER, versionsUrl(`document=${doc}`));
-    const { versions } = await list.json();
+    const { versions } = expectContract('documents.versions.list', await list.json());
     expect(versions).toHaveLength(2);
     expect(versions[0]).not.toHaveProperty('blocks');
     const one = await getDocumentVersions(sql, USER, versionsUrl(`id=${version.id}`));
-    expect((await one.json()).version.blocks).toEqual(paragraph('Draft'));
+    expect(expectContract('documents.versions.get', await one.json()).version.blocks).toEqual(
+      paragraph('Draft'),
+    );
   });
 
   it("answers 404 on every endpoint for another user's document or version, leaking nothing", async () => {
@@ -375,7 +380,7 @@ describe.skipIf(!hasTestDatabase())('0139 document versions on PostgreSQL', () =
     // Restore inside the same session: no gap needed for the snapshot.
     const response = await restoreDocumentVersion(sql, USER, { id: oldId }, deps, {});
     expect(response.status).toBe(200);
-    const { document } = await response.json();
+    const { document } = expectContract('documents.versions.restore', await response.json());
     expect(document).toMatchObject({ id: doc, title: 'Plan v1', blocks: linked });
 
     const rows = await versionsOf(doc);

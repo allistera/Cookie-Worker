@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { buildRecurrenceRule, expandEventsPage, parseRangeParams } from '../src/recurrence.js';
 import { fetchEvents, listEvents } from '../src/calendarEvents.js';
+import { expectContract } from '../../../shared/test/contracts.js';
 
 /** Only the occurrences, for the cases that do not look at truncation. */
 const expandEvents = (/** @type {Parameters<typeof expandEventsPage>} */ ...args) =>
@@ -367,7 +368,10 @@ describe('listEvents', () => {
     const response = await listEvents(sql, USER_ID, url);
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ events: [], truncated: false });
+    expect(expectContract('calendarEvents.list', await response.json())).toEqual({
+      events: [],
+      truncated: false,
+    });
     expect(values).toEqual([USER_ID, '2026-08-01', '2026-08-31', CALENDAR_ID, CALENDAR_ID]);
   });
 
