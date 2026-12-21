@@ -6,6 +6,7 @@ import { invitationSender } from '../../../shared/calendarInvitation.js';
 import { getContacts } from './contacts.js';
 import { getContactInsights, patchContactInsights } from './contactInsights.js';
 import { handleCommitments } from './commitments.js';
+import { listReadLater, removeReadLater, saveReadLater } from './readLater.js';
 import { handlePrivateNotes } from './privateNotes.js';
 import { getSubscriptions } from './subscriptions.js';
 import { getAttachmentLibrary } from './attachmentLibrary.js';
@@ -123,6 +124,12 @@ const router = createRouter(
   /** @type {import('../../../shared/router.js').RouteTable<MessagesContext>} */ ({
     '* /messages/commitments': ({ request, sql, userId, env }) =>
       handleCommitments(request, sql, userId, env.OPENAI_API_KEY),
+    'GET /messages/read-later': ({ sql, userId, url }) =>
+      listReadLater(sql, userId, url.searchParams),
+    'POST /messages/read-later': async ({ sql, userId, body }) =>
+      saveReadLater(sql, userId, await body()),
+    'DELETE /messages/read-later': ({ sql, userId, url }) =>
+      removeReadLater(sql, userId, url.searchParams.get('id')),
     '* /messages/notes': ({ request, sql, userId }) => handlePrivateNotes(request, sql, userId),
     'GET /messages/contacts': ({ sql, userId }) => getContacts(sql, userId),
     'GET /messages/subscriptions': ({ sql, userId }) => getSubscriptions(sql, userId),

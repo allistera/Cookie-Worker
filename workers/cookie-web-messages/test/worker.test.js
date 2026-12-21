@@ -122,6 +122,62 @@ describe('commitments', () => {
   });
 });
 
+describe('Read Later', () => {
+  const path = '/messages/read-later';
+  test('uses the signed-in owner for private, uncached lists and removal', async () => {
+    const response = await worker.fetch(request(path + '?userId=other'), env, ctx);
+    expect(response.headers.get('Cache-Control')).toContain('no-store');
+    expect(await response.json()).toEqual({ items: [], nextCursor: null });
+    expect(mockQuery.mock.calls.flat()).toContain('user-1');
+    const remove = await worker.fetch(
+      request(path + '?id=' + MESSAGE_ID, { method: 'DELETE' }),
+      env,
+      ctx,
+    );
+    expect(remove.status).toBe(204);
+    expect(mockQuery.mock.calls.at(-1)).toContain('user-1');
+  });
+  test('saves through the authenticated route and rejects a missing source', async () => {
+    const save = () =>
+      worker.fetch(
+        request(path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messageId: MESSAGE_ID, userId: 'other' }),
+        }),
+        env,
+        ctx,
+      );
+    expect((await save()).status).toBe(404);
+    const item = { id: 'saved', messageId: MESSAGE_ID, url: '', title: '' };
+    mockQuery.mockResolvedValueOnce([]).mockResolvedValueOnce([item]);
+    expect(await (await save()).json()).toEqual({ item });
+    expect(mockQuery.mock.calls.flat()).not.toContain('other');
+  });
+  test('rejects invalid pages, ids and non-web URLs before querying', async () => {
+    for (const suffix of ['?cursor=no', '?messages=bad', '?messages=']) {
+      expect((await worker.fetch(request(path + suffix), env, ctx)).status).toBe(400);
+    }
+    for (const url of [
+      'javascript:alert(1)',
+      'data:text/html,test',
+      'https://a:b@host.test',
+      'relative',
+      '',
+      null,
+    ]) {
+      const req = request(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messageId: MESSAGE_ID, url, title: 'Article' }),
+      });
+      expect((await worker.fetch(req, env, ctx)).status).toBe(400);
+    }
+    expect((await worker.fetch(request(path, { method: 'DELETE' }), env, ctx)).status).toBe(400);
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+});
+
 describe('private notes', () => {
   const path = '/messages/notes';
   const send = (/** @type {string} */ method, /** @type {unknown} */ body) =>
