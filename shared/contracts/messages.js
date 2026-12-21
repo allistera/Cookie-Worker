@@ -1,6 +1,7 @@
-// cookie-web-messages: GET /messages?id=, GET /messages/expiry and PATCH /messages.
+// cookie-web-messages: GET /messages?id=, GET /messages/expiry,
+// GET /messages/calendar-invite and PATCH /messages.
 import { z } from 'zod';
-import { id, object, timestamp } from './common.js';
+import { date, id, object, timestamp } from './common.js';
 
 const expiryType = z.enum(['code', 'promotion', 'other']).nullable();
 
@@ -30,6 +31,40 @@ const unsubscribe = object({
   mailto: object({ address: z.string(), subject: z.string().nullable() }).nullable(),
 }).nullable();
 
+/** The event "Add to calendar" offers, read from the message's .ics attachment. */
+const calendarInvite = object({
+  title: z.string(),
+  description: z.string().nullable(),
+  location: z.string().nullable(),
+  start_at: timestamp,
+  end_at: timestamp,
+}).nullable();
+
+/** Where an invitation to the owner stands (an iTIP REQUEST or CANCEL). */
+const calendarInvitation = object({
+  id,
+  status: z.enum(['active', 'cancelled']),
+  // False once a later message revised the invitation.
+  current: z.boolean(),
+  latest_message_id: id.nullable(),
+  title: z.string(),
+  location: z.string().nullable(),
+  start_at: timestamp.nullable(),
+  end_at: timestamp.nullable(),
+  all_day: z.boolean(),
+  recurring: z.boolean(),
+  occurrence: z.boolean(),
+  organizer: object({ name: z.string().nullable(), address: z.string() }),
+  attendee: z.string().nullable(),
+  sender: z.string().nullable(),
+  can_reply: z.boolean(),
+  reply_blocked: z.enum(['cancelled', 'not_configured', 'alias', 'not_invited']).nullable(),
+  response: z.enum(['accepted', 'tentative', 'declined']).nullable(),
+  responded_at: timestamp.nullable(),
+  // The calendar event the invitation was added as.
+  event: object({ id: z.string(), date }).nullable(),
+}).nullable();
+
 /** GET /messages?id= — the reader's full message. */
 export const messageDetail = object({
   id,
@@ -46,11 +81,17 @@ export const messageDetail = object({
   thread_read_through: timestamp.nullable(),
   unsubscribe,
   thread: z.array(threadMessage),
-  // The event "Add to calendar" offers; null when deferred or absent.
-  calendar_invite: object({}).nullable(),
+  // Null when absent, and always null with calendar=deferred.
+  calendar_invite: calendarInvite,
   // Only with calendar=deferred.
   calendar_invite_pending: z.boolean().optional(),
   attachments: z.array(attachment),
+});
+
+/** GET /messages/calendar-invite?id= — the deferred half of GET /messages. */
+export const messageCalendarInvite = object({
+  calendar_invite: calendarInvite,
+  calendar_invitation: calendarInvitation,
 });
 
 /** GET /messages/expiry?id= */

@@ -43,8 +43,15 @@ import {
   emailsList,
   emailsState,
   searchEmails,
+  searchResults,
 } from './emails.js';
-import { messageDetail, messageExpiry, messagePatch, messagePatchRequest } from './messages.js';
+import {
+  messageCalendarInvite,
+  messageDetail,
+  messageExpiry,
+  messagePatch,
+  messagePatchRequest,
+} from './messages.js';
 import {
   taskItemCreateRequest,
   taskItemDetail,
@@ -110,8 +117,14 @@ export const contracts = /** @type {const} */ ({
   'search.emails': response({
     worker: SEARCH,
     method: 'GET',
-    path: '/search',
+    path: '/search?ids=',
     schema: searchEmails,
+  }),
+  'search.results': response({
+    worker: SEARCH,
+    method: 'GET',
+    path: '/search?scope=&q=',
+    schema: searchResults,
   }),
 
   'messages.get': response({
@@ -119,6 +132,12 @@ export const contracts = /** @type {const} */ ({
     method: 'GET',
     path: '/messages',
     schema: messageDetail,
+  }),
+  'messages.calendarInvite': response({
+    worker: MESSAGES,
+    method: 'GET',
+    path: '/messages/calendar-invite',
+    schema: messageCalendarInvite,
   }),
   'messages.expiry': response({
     worker: MESSAGES,

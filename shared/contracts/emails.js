@@ -1,7 +1,8 @@
-// cookie-web-emails (GET /emails, /emails/state, /emails/expiry) and the
-// mail rows cookie-web-search returns in the same shape (GET /search).
+// cookie-web-emails (GET /emails, /emails/state, /emails/expiry) and
+// cookie-web-search's GET /search: its mail rows (?ids=) and its scoped
+// results (?scope=…&q=…), which mix mail, documents and tasks.
 import { z } from 'zod';
-import { id, nextCursor, object, timestamp } from './common.js';
+import { date, id, nextCursor, object, timestamp } from './common.js';
 
 const address = object({ address: z.string(), name: z.string().nullish() });
 
@@ -83,8 +84,48 @@ export const emailsList = object({
 /** GET /emails/state */
 export const emailsState = object({ ...mailboxCounts, userId: id });
 
-/** GET /search (no scope) and GET /search?ids= */
+/**
+ * GET /search?ids= — known messages hydrated in the order given. (An
+ * unscoped GET /search?q= answers in this shape too, for Cookie-iOS; Cookie-Web
+ * searches with a scope, below.)
+ */
 export const searchEmails = object({ emails: z.array(searchEmailRow) });
+
+const searchResult = z.discriminatedUnion('type', [
+  object({ type: z.literal('email'), ...mailRowFields }),
+  object({
+    type: z.literal('document'),
+    id,
+    title: z.string(),
+    tags: z.array(z.string()),
+    starred: z.boolean(),
+    updated_at: timestamp,
+  }),
+  object({
+    type: z.literal('task'),
+    id,
+    content: z.string(),
+    description: z.string().nullable(),
+    projectId: id.nullable(),
+    dueDate: date.nullable(),
+    completedAt: timestamp.nullable(),
+  }),
+]);
+
+/**
+ * GET /search?scope=all|mail|documents|tasks&q= — Meilisearch's hits, hydrated
+ * from Postgres, in relevance order. pagination=verified (mail, keyword)
+ * adds nextOffset and scanLimitReached.
+ */
+export const searchResults = object({
+  query: z.string(),
+  results: z.array(searchResult),
+  estimatedTotalHits: z.number().int().nonnegative(),
+  limit: z.number().int().positive(),
+  offset: z.number().int().nonnegative(),
+  nextOffset: z.number().int().nonnegative().nullable().optional(),
+  scanLimitReached: z.boolean().optional(),
+});
 
 const expiryType = object({
   enabled: z.boolean(),
