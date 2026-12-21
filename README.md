@@ -1,6 +1,6 @@
 # Cookie Workers
 
-This repository hosts Cookie's independently deployable Cloudflare Workers. Each Worker owns its source, tests, generated environment types, local secret template, and Wrangler configuration under `workers/<name>/`. Root tooling discovers those directories, so adding a Worker does not require another package, registry, or CI workflow.
+This repository hosts Cookie's independently deployable Cloudflare Workers. Each Worker owns its source, tests, generated environment types, local secret template, and Wrangler configuration under `workers/<name>/`. Root tooling discovers those directories, so adding a Worker does not require another package or CI workflow. The one list to keep is [`workers/manifest.json`](workers/manifest.json), which the `Deploy` workflow reads: a Worker deploys only when it has an entry there, and a test fails while the manifest and the directories disagree.
 
 ## Workers
 
@@ -218,27 +218,40 @@ These probes do not execute cron/email handlers or call paid upstream APIs.
 
 ```text
 workers/
-  mail-app-ingest/
-    src/
+  manifest.json                 deploy manifest: one entry per Worker
+  workers.json                  Worker name -> public base URL, generated from the manifest
+  <name>/                       one directory per Worker, e.g. mail-app-ingest/
+    src/                        index.js is the entry; the largest Workers group modules in folders
     test/
     wrangler.jsonc
     jsconfig.json
     worker-configuration.d.ts
     .dev.vars.example
+shared/                         modules more than one Worker imports
+  contracts/                    zod schemas of API responses and request bodies
+  test/                         test helpers and tests of shared modules
+contracts/
+  api.schema.json               JSON Schema bundle generated from shared/contracts/
 migrations/
   0001_initial_email_schema.sql
-  migrate.sh
+  migrate.sh                    applies pending migrations
+  pending.sh                    lists migrations a database has not recorded
 scripts/
-  workers.mjs
+  workers.mjs                   list, dev, types, dry-run, deploy one Worker locally
+  deploy.mjs                    what the Deploy workflow runs
+  test-database.sh              npm run test:db
+  contracts.mjs                 npm run contracts
 test/
-  repository/
+  repository/                   tests of the root tooling and the deploy manifest
+  database/                     the migrated test database the database suites copy
+.github/workflows/              ci.yml (Lint and Test), migrate.yml, deploy.yml, search workflows
 ```
 
 A directory is a Worker capsule when it contains `workers/<name>/wrangler.jsonc`. All capsules share the root dependency graph and lint, typecheck, and test configuration. Put code in a shared root module only after at least two Workers actually use it.
 
 ## Worker commands
 
-Every command requires an explicit Worker name or `--all`; production deploys never accept `--all`.
+Every command requires an explicit Worker name or `--all`. `npm run deploy` takes one Worker name and refuses `--all`; it runs `wrangler deploy` from your machine without the manifest's secret sync, version tag or health check, so production deploys go through the `Deploy` workflow ([Deployment](#deployment)).
 
 ```sh
 npm run workers
@@ -341,9 +354,9 @@ resolves again, so only add providers whose DNS you trust. The Worker also enabl
 [`global_fetch_strictly_public`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public)
 to prevent same-zone requests from bypassing public routing/security settings.
 
-`cookie-web-ai`, `cookie-web-automations`, `cookie-web-calendar`, `cookie-web-drafts`, `cookie-web-emails`, `cookie-web-labels`, `cookie-web-messages`, `cookie-web-search`, `cookie-web-send`, `cookie-web-tasks`, `cookie-web-notifications`, and `cookie-web-receipts` are different from the other three Workers here: they're called directly by Cookie-Web's browser SPA (a real `fetch()` from user-facing JavaScript), not server-to-server over a bearer token. Two things follow from that, shared by all twelve (with two deliberate exceptions: `cookie-web-receipts`'s pixel route skips auth, and `cookie-web-send`'s /send/flush authenticates with the flusher's bearer secret instead — see their bullets below):
+`cookie-web-ai`, `cookie-web-automations`, `cookie-web-calendar`, `cookie-web-drafts`, `cookie-web-emails`, `cookie-web-labels`, `cookie-web-messages`, `cookie-web-search`, `cookie-web-send`, `cookie-web-tasks`, `cookie-web-notifications`, and `cookie-web-receipts` are different from the other Workers here: they're called directly by Cookie-Web's browser SPA (a real `fetch()` from user-facing JavaScript), not server-to-server over a bearer token. Two things follow from that, shared by all twelve (with two deliberate exceptions: `cookie-web-receipts`'s pixel route skips auth, and `cookie-web-send`'s /send/flush authenticates with the flusher's bearer secret instead — see their bullets below):
 
-- **CORS**: every response carries `Access-Control-Allow-Origin` for allowed origins only (Cookie-Web's own production origin, any `http://localhost:*` for local dev, and any `https://*.vercel.app` preview deployment), and `OPTIONS` preflight requests are answered before auth runs. This logic lives in [`shared/cors.js`](shared/cors.js).
+- **CORS**: every response carries `Access-Control-Allow-Origin` for allowed origins only (Cookie-Web's own production origin, `ALLOWED_ORIGIN`; a Worker whose `SENTRY_ENVIRONMENT` is not `production` also allows any `http://localhost:*` and any `https://*.vercel.app` preview deployment), and `OPTIONS` preflight requests are answered before auth runs. This logic lives in [`shared/cors.js`](shared/cors.js).
 - **Auth**: both verify the same Auth0-issued access token Cookie-Web's own Vercel API already does, via `jose`'s JWKS/JWT verification (pure Web Crypto, so it runs unchanged on Workers). See [`shared/auth-jwt.js`](shared/auth-jwt.js), ported from Cookie-Web's `api/_lib/auth.js`. `AUTH0_DOMAIN` accepts a comma-separated list: every entry is an accepted issuer and the first supplies the JWKS, which is how the Auth0 custom domain (`auth.infinitywave.online`) was introduced alongside the tenant domain without a cut-over window.
 
 Each replaces a Vercel API file; the first three routed multiple resources through a `?resource=` query param purely to stay under the Hobby plan's 12-serverless-function cap. None of these Workers has that limit, so the routes are plain:
@@ -367,7 +380,7 @@ Each replaces a Vercel API file; the first three routed multiple resources throu
 
 The eight Workers that `cookie-mcp` binds also expose a service-binding-only `Internal` entrypoint (see [`shared/internal-entrypoint.js`](shared/internal-entrypoint.js)) whose `call(identity, { method, path, body })` runs the same routes for a caller that has already authenticated the user, returning `{ status, body }`. The identity is carried in `AsyncLocalStorage` ([`shared/internal-identity.js`](shared/internal-identity.js)) and honoured first by `verifyAccessToken`, so no token is needed on that path. Its callers are `cookie-mcp` and `cookie-web-automations`, which binds `cookie-web-tasks` to run a person's automations as them.
 
-Each is on its own custom domain (`ai-api` / `automations-api` / `calendar-api` / `emails-api` / `send-api` / `labels-api` / `messages-api` / `search-api` / `tasks-api` / `notifications-api` / `receipts-api` `.infinitywave.online`, see each `wrangler.jsonc`), matching Cookie-Web's `src/lib/apiWorkers.js`. The `workers.dev` URLs stay enabled alongside for debugging.
+Each is on its own custom domain under `infinitywave.online` (see each `wrangler.jsonc`; [`workers/workers.json`](workers/workers.json) lists them all), matching Cookie-Web's `src/lib/apiWorkers.js`. The `workers.dev` URLs stay enabled alongside for debugging.
 
 ### API contracts
 
@@ -384,11 +397,14 @@ schema does not name, so only the fields a client reads are pinned down.
 `npm run contracts` writes them as one JSON Schema bundle,
 [`contracts/api.schema.json`](contracts/api.schema.json), which Cookie-Web
 vendors to check the fixtures of its fake API (`scripts/localApi/`). A test
-fails while the committed bundle is stale.
+fails while the committed bundle is stale. Cookie-Web's copy is byte for byte
+this file; `npm run contracts:sync` there refreshes it from a checkout of this
+repository (Cookie-Web's `docs/api-contracts.md`).
 
 Changing a response shape therefore means three changes: the handler, its
-schema here (then `npm run contracts`), and Cookie-Web's fake API, which
-otherwise keeps its e2e tests green against the old shape.
+schema here (then `npm run contracts`), and, once that is merged, Cookie-Web's
+copy of the bundle and its fake API, which otherwise keeps its e2e tests green
+against the old shape.
 
 ### Worker placement
 
@@ -929,7 +945,7 @@ Two further switches on the connection, **Sync projects** (`sync_projects`) and 
 
 Todoist reads retry a server error (`5xx`) once after one second, repeating only the failed page with a fresh 15-second request timeout. Authentication errors, other client errors (including rate limits), and malformed successful responses fail immediately. A second server failure still records a failed sync for the next scheduled or manual run.
 
-The sync mirrors Todoist into Cookie (`src/todoistSync.js`); the one thing that goes back is a mirrored task's completion, described below. Each run reads every project, section, open task and the last month (or since an hour before the previous run that read tasks) of completed tasks, never over a window wider than 89 days because Todoist refuses one over three months, then under the owner's task advisory lock:
+The sync mirrors Todoist into Cookie (`src/todoist/todoistSync.js`); the one thing that goes back is a mirrored task's completion, described below. Each run reads every project, section, open task and the last month (or since an hour before the previous run that read tasks) of completed tasks, never over a window wider than 89 days because Todoist refuses one over three months, then under the owner's task advisory lock:
 
 - Projects become `task_projects` rows under their Todoist parent; the Todoist Inbox is Cookie's Inbox (`project_id IS NULL`) and gets no row. Archived and deleted projects are left out.
 - Sections become dividers (`kind = 'divider'`) headed with the section name, keyed `section:<id>`, followed by the tasks in them. Within a project the order is unsectioned tasks, then each section and its tasks, in Todoist's order, with positions counted from one so Cookie-authored rows (positioned at epoch seconds) follow the mirrors.
@@ -939,7 +955,7 @@ The sync mirrors Todoist into Cookie (`src/todoistSync.js`); the one thing that 
 
 Every mirror carries its Todoist id in `task_projects.todoist_id` / `task_items.todoist_id` (migration `0093`), so a later run updates the same rows. Editing a mirrored task in Cookie (its title, date, labels, project) is overwritten by the next run; make those changes in Todoist.
 
-Completing a mirrored task in Cookie completes it in Todoist, and marking it not done again reopens it there (`src/todoistPush.js`, `POST /api/v1/tasks/{id}/close` and `/reopen`). Completing a repeating task closes it in Todoist too, which moves it to its next occurrence there as it does here. The `PATCH /task-items` that changes the completion records what Todoist has yet to be told in `task_items.todoist_pending` (`close` or `reopen`, migration `0116`) in the same statement, and the change is sent once the write has committed, on the request's deferred queue, so Todoist normally agrees within a second. The column is cleared when Todoist answers. Whatever is still set is sent by the next run before it reads Todoist, twenty changes a run at most, and counted in the run's summary as `pushed`. The read, send and clear run under a per-user advisory lock (`hashtextextended(user_id, 2)`, apart from the task lock), so the push after a `PATCH` and the push at the start of a run cannot both send the same change:
+Completing a mirrored task in Cookie completes it in Todoist, and marking it not done again reopens it there (`src/todoist/todoistPush.js`, `POST /api/v1/tasks/{id}/close` and `/reopen`). Completing a repeating task closes it in Todoist too, which moves it to its next occurrence there as it does here. The `PATCH /task-items` that changes the completion records what Todoist has yet to be told in `task_items.todoist_pending` (`close` or `reopen`, migration `0116`) in the same statement, and the change is sent once the write has committed, on the request's deferred queue, so Todoist normally agrees within a second. The column is cleared when Todoist answers. Whatever is still set is sent by the next run before it reads Todoist, twenty changes a run at most, and counted in the run's summary as `pushed`. The read, send and clear run under a per-user advisory lock (`hashtextextended(user_id, 2)`, apart from the task lock), so the push after a `PATCH` and the push at the start of a run cannot both send the same change:
 
 - A rate limit, a server error or a timeout leaves the change pending. In a run it also fails the run, so nothing is applied over a completion Todoist never received; the next run tries again.
 - A rejected token (401) fails the run with the reconnect message, as a rejected read does.
@@ -977,7 +993,7 @@ Apply migration `0110_ntfy_user_servers.sql` before deploying this Worker, then 
 
 ### Task comments and attachments
 
-`cookie-web-tasks` keeps a discussion thread on each task in `task_comments` (migration `0096_task_comments.sql`, apply before deploying this Worker) and serves it under `/task-comments` (`src/taskComments.js`). An entry holds text, one attached file, or both; the file's bytes go to the private `cookie-files` R2 bucket (binding `FILES`) under `<user_id>/<uuid>`, exactly as Documents uploads do, with the same 25 MB cap, type sniffing and 60-per-minute rate limit. The row is the source of truth; the object key never reaches the browser, and bytes only leave through the attachment route after an ownership check.
+`cookie-web-tasks` keeps a discussion thread on each task in `task_comments` (migration `0096_task_comments.sql`, apply before deploying this Worker) and serves it under `/task-comments` (`src/tasks/taskComments.js`). An entry holds text, one attached file, or both; the file's bytes go to the private `cookie-files` R2 bucket (binding `FILES`) under `<user_id>/<uuid>`, exactly as Documents uploads do, with the same 25 MB cap, type sniffing and 60-per-minute rate limit. The row is the source of truth; the object key never reaches the browser, and bytes only leave through the attachment route after an ownership check.
 
 | Route                                             | Behaviour                                                                                                                                                                                                                       |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -987,7 +1003,7 @@ Apply migration `0110_ntfy_user_servers.sql` before deploying this Worker, then 
 | `DELETE /task-comments/:id`                       | Deletes the caller's own entry, then its object; a failed object delete is reported to Sentry, not surfaced (204)                                                                                                               |
 | `GET /task-comments/:id/attachment`               | The bytes, for the task's owner, served `inline` only for sniffed JPEG, PNG, GIF, WebP and PDF, otherwise as an `attachment`, always `nosniff`                                                                                  |
 
-`task_comments.task_id` cascades from `task_items`, so deleting a task (`DELETE /task-items`), a project (`DELETE /projects`, which cascades to its tasks) or a vanished Todoist mirror (`src/todoistSync.js`) takes threads with it without the Worker seeing their keys. Each of those paths reads the owner's attachment keys before the delete (`attachmentKeysOf`) and afterwards removes the objects of the keys that no longer have a row (`deleteVanishedAttachments`); nothing is read back when the owner had no attachments. Without the `FILES` binding a comment carrying a file answers `503` while text comments keep working.
+`task_comments.task_id` cascades from `task_items`, so deleting a task (`DELETE /task-items`), a project (`DELETE /projects`, which cascades to its tasks) or a vanished Todoist mirror (`src/todoist/todoistSync.js`) takes threads with it without the Worker seeing their keys. Each of those paths reads the owner's attachment keys before the delete (`attachmentKeysOf`) and afterwards removes the objects of the keys that no longer have a row (`deleteVanishedAttachments`); nothing is read back when the owner had no attachments. Without the `FILES` binding a comment carrying a file answers `503` while text comments keep working.
 
 ### Composer attachment uploads
 
@@ -1124,6 +1140,12 @@ so no application migration is needed. CI uses Node.js 22; Cloudflare Workers
 provide the required web APIs. Existing ingest parser tests, type checks and
 Worker dry runs cover the upgrade; no schema or pipeline changes are required.
 
+`postgres` stays on major 3. Version 4 made every database request hang in
+production on 2026-12-17 while `/health` and CI stayed green;
+`shared/postgres-pin.test.js` fails on any other major. See the runbook's
+[postgres.js must stay on v3](RUNBOOK.md#postgresjs-must-stay-on-v3) before
+upgrading it.
+
 ## Database migrations
 
 The Supabase Postgres schema is shared by these Workers, Cookie-Web and Cookie-iOS. Its append-only SQL migrations live in [`migrations/`](migrations/) and are applied by [`migrations/migrate.sh`](migrations/migrate.sh):
@@ -1142,6 +1164,8 @@ The migrations lived in Cookie-Web until November 2026. Their earlier history is
 ## Validation
 
 ```sh
+npm audit
+npm run format:check
 npm run lint
 npm run knip
 npm run types -- --all --check
@@ -1208,12 +1232,13 @@ Every OpenAI call (`shared/openai.js` resolves the URL) goes straight to `api.op
 
 ## Deployment
 
-Production deployment is intentionally manual through the GitHub Actions `Deploy` workflow. Keep the default `all` target to validate the repository once and deploy every Worker sequentially in `workers/manifest.json` tier order, or enter one Worker directory name to publish only that Worker. Individual deployments dry-run the selected Worker again. Each Worker synchronizes only the GitHub secrets its manifest entry lists, so no Worker receives another Worker's credentials. Every version is tagged with the commit, each Worker with a public `/health` is checked after it deploys, and `all` carries on past a failed Worker and reports every result in the run summary. See [RUNBOOK.md](RUNBOOK.md#deploy).
+Production deployment is intentionally manual through the GitHub Actions `Deploy` workflow. Merging to `main` deploys nothing: it runs `Lint and Test` and then `Migrate Database`, and the Workers keep running the last deployed code until `Deploy` is run. Keep the default `all` target to validate the repository once and deploy every Worker sequentially in `workers/manifest.json` tier order, or enter one Worker directory name to publish only that Worker. Individual deployments dry-run the selected Worker again. Each Worker synchronizes only the GitHub secrets its manifest entry lists, so no Worker receives another Worker's credentials. Every version is tagged with the commit, each Worker with a public `/health` is checked after it deploys, and `all` carries on past a failed Worker and reports every result in the run summary. See [RUNBOOK.md](RUNBOOK.md#deploy).
 
 Required repository secrets:
 
 - `CLOUDFLARE_API_TOKEN`
 - `CLOUDFLARE_ACCOUNT_ID`
+- `DATABASE_URL`: read by `Migrate Database`, by `Deploy`'s check that production has every migration in the commit, and by the search workflows (see [Database migrations](#database-migrations))
 - `OPENAI_API_KEY`
 - `SENTRY_DSN`
 - `BLOB_READ_WRITE_TOKEN`
@@ -1222,7 +1247,7 @@ Required repository secrets:
 
 News generation is enabled in `data-enricher`. `GITHUB_API_TOKEN` is optional and raises the GitHub search rate limit; Product Hunt similarly drops out when its token is unset. Existing news snapshots and extracted tasks remain stored and readable. `/run?phase=today` and an unqualified `/run` rebuild inbox triage plus news, while the legacy `digest` phase rebuilds triage only.
 
-- `COOKIE_WEB_FLUSH_TOKEN` — bearer secret `scheduled-send-flusher` sends to `cookie-web-send`'s `POST /send/flush`; must match that Worker's `SCHEDULED_SEND_FLUSH_TOKEN` secret. Cookie-Web's `/api/send` proxy has no flush resource.
+- `COOKIE_WEB_FLUSH_TOKEN` — bearer secret `scheduled-send-flusher` sends to `cookie-web-send`'s `POST /send/flush`; must match that Worker's `SCHEDULED_SEND_FLUSH_TOKEN` secret, which `Deploy` sets from this same GitHub secret.
 
 After the first deployment, configure the domain's Cloudflare Email Routing catch-all rule to invoke `mail-app-ingest`. `blog-email-publish` has its own address rule and token; see [Blog email publishing](#blog-email-publishing).
 
@@ -1370,7 +1395,7 @@ boolean `isFavorite`; `PATCH /projects` accepts it to add or remove a favorite.
 
 ### Application metrics
 
-All 16 Workers emit `worker.invocations` (counter) and `worker.duration`
+Every Worker emits `worker.invocations` (counter) and `worker.duration`
 (distribution, milliseconds) through the existing `SENTRY_DSN`. The wrapper runs
 inside `withSentry`, so the SDK flushes metrics with the invocation. Metrics are
 available by default in the installed Sentry v11 SDK; no dependency upgrade or
@@ -1398,7 +1423,7 @@ envelope responses verify transport acceptance, not dashboard visibility.
 ### Response times
 
 Every Worker except `blog-email-publish` binds the Workers Analytics Engine
-dataset `cookie_response_times` as `RESPONSE_METRICS` in its `wrangler.jsonc`. The 14 Workers with an HTTP
+dataset `cookie_response_times` as `RESPONSE_METRICS` in its `wrangler.jsonc`. The Workers with an HTTP
 handler wrap it in `withResponseMetrics`
 ([`shared/responseMetrics.js`](shared/responseMetrics.js)), which writes one data
 point per request:

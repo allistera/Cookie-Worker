@@ -1,6 +1,14 @@
 # Cookie Worker runbook
 
-This runbook covers deployment and rollback for every Worker, and verification and recovery for the email-ingest Worker.
+This runbook covers every Worker: how a change reaches production, deploying, checking a deploy, and rolling back. `workers/manifest.json` lists the Workers; the `Deploy` workflow reads it. The sections on inbound mail, search, AI enrichment and the health checks describe `mail-app-ingest` and the Workers named in them.
+
+## How a change reaches production
+
+Merging to `main` does not deploy a Worker. A merge starts the first two steps below; the third is yours.
+
+1. `Lint and Test` runs on the push to `main`.
+2. When that run passes, `Migrate Database` applies the migrations production has not recorded yet (see [Preconditions](#preconditions)).
+3. Nothing is deployed until you run the `Deploy` workflow by hand (see [Deploy](#deploy)). Until then production runs the code of the last deploy.
 
 ## Preconditions
 
@@ -18,13 +26,13 @@ Migrations and Worker deploys are separate steps, and Workers are deployed one a
 
 A change that cannot be split this way needs a short maintenance window and a note in its pull request saying so.
 
-Confirm the Cloudflare Worker has its email route, Hyperdrive binding, required variables, and the `OPENAI_API_KEY`, `SENTRY_DSN`, and `BLOB_READ_WRITE_TOKEN` secrets.
+For `mail-app-ingest`, confirm the Worker has its email route, Hyperdrive binding, required variables, and the `OPENAI_API_KEY`, `SENTRY_DSN`, `BLOB_READ_WRITE_TOKEN` and `MEILISEARCH_API_KEY` secrets.
 
-`data-enricher` and `scheduled-send-flusher` report to the same Sentry project and take the same `SENTRY_DSN` secret; the `Deploy` workflow synchronizes it for all three. Errors are separated by their `service` tag, and by a `trigger` tag distinguishing cron runs from manual `POST /run` calls.
+Every Worker reports to the same Sentry project and takes the same `SENTRY_DSN` secret; the `Deploy` workflow synchronizes it for each of them. Errors are separated by their `service` tag (the Worker name), and on Workers with more than one trigger by a `trigger` tag (`scheduled` or `http`).
 
 ## Deploy
 
-Run the `Deploy` workflow in GitHub Actions (Actions → Deploy → Run workflow, or `gh workflow run deploy.yml -f worker=<name|all>`). It validates the commit first (lint, knip, types, typecheck, `test:db`, a dry run of every Worker), refuses to start while a migration in the commit is unapplied, then runs `node scripts/deploy.mjs`, which reads `workers/manifest.json`. For each Worker it:
+`Deploy` is the only way a Worker reaches production, and it only runs when started by hand (`workflow_dispatch`). Run it in GitHub Actions (Actions → Deploy → Run workflow, or `gh workflow run deploy.yml -f worker=<name|all>`). Runs share one concurrency group, so a second run waits for the first. It validates the commit first (lint, knip, types, typecheck, `test:db`, a dry run of every Worker), refuses to start while a migration in the commit is unapplied, then runs `node scripts/deploy.mjs`, which reads `workers/manifest.json`. For each Worker it:
 
 1. synchronizes only the secrets that Worker's manifest entry lists (`wrangler secret bulk`; a listed secret with no GitHub value fails that Worker);
 2. deploys with the commit as the version tag (first 12 characters of the SHA) and message (full SHA and run ID);
@@ -34,7 +42,15 @@ Run the `Deploy` workflow in GitHub Actions (Actions → Deploy → Run workflow
 
 **All Workers.** Keep the default `all`. Workers deploy in manifest tier order: the tier-1 `cookie-web-*` API Workers, then tier 2 (`cookie-web-automations`, `cookie-mcp`, which bind tier-1 `Internal` entrypoints), then tier 3 (mail, blog and cron Workers). A failed Worker does not stop the run: the rest still deploy, except Workers that bind an entrypoint of one that failed, which are skipped. The job summary lists every Worker as ok, FAILED or skipped, and the run fails if any is not ok. Re-run `Deploy` for just the failed and skipped Workers once the cause is fixed.
 
-**after_rollback.** Tick it on the first deploy of a Worker after it was rolled back (see [Rollback](#rollback)). Cloudflare will not change secrets while a Worker's newest version is not the live one, so with it the Worker's code is deployed first, with the secrets it already has, then the secrets are synchronized and it is deployed again. It applies to a single Worker only: with `all` it is ignored with a warning, so deploy each rolled-back Worker on its own first. Without it the Worker fails at "secret sync failed".
+**Check real traffic before deploying the rest.** A passing `/health` check and a green CI run do not show that a Worker can reach the database. `/health` answers `{"status":"ok"}` before authentication and before any database work, and the database tests connect straight to a local Postgres, not through Hyperdrive. On 2026-12-17 both stayed green while every database request hung (see [postgres.js must stay on v3](#postgresjs-must-stay-on-v3)). When a change touches a dependency, `shared/` code or the database client, deploy one Worker on its own first and look at what its real requests do before deploying the others:
+
+- Use the part of Cookie that Worker serves, signed in, and confirm the requests complete with the data you expect.
+- In the Cloudflare dashboard, open the Worker's observability: its logs, and Workers Issues, which groups uncaught exceptions, failed invocations, `5xx` responses and error-level logs (Issues is off for `cookie-web-calendar`). Look for errors and for invocations that were cancelled or timed out.
+- In Sentry, filter by the `service` tag for new errors.
+
+Deploy the rest only when that Worker is clean. At the first hang, roll it back (see [Rollback](#rollback)).
+
+**after_rollback.** Tick it (`-f after_rollback=true` from `gh`) on the first deploy of a Worker after it was rolled back (see [Rollback](#rollback)). Cloudflare will not change secrets while a Worker's newest version is not the live one, so with it the Worker's code is deployed first, with the secrets it already has, then the secrets are synchronized and it is deployed again. It applies to a single Worker only: with `all` it is ignored with a warning, so deploy each rolled-back Worker on its own first. Without it the Worker fails at "secret sync failed".
 
 Adding or renaming a Worker means adding its `workers/manifest.json` entry (and any new GitHub secret to the deploy step's `env` in `deploy.yml`); `test/repository/manifest.test.js` fails until the manifest, the Worker directories and the workflow agree. `workers/workers.json` (Worker name → public base URL) is generated from the manifest with `node scripts/deploy.mjs urls --write` for checking Cookie-Web's `src/lib/apiWorkers.js` against.
 
@@ -46,12 +62,20 @@ npm run lint
 npm run knip
 npm run types -- --all --check
 npm run typecheck
-npm test
+npm run test:db                         # needs Docker; plain `npm test` skips the database suites
 npm run dry-run -- --all
 node scripts/deploy.mjs all --dry-run   # the manifest-driven path, with version tags
 ```
 
 ## Verify production
+
+### Any Worker
+
+- The `Deploy` run's job summary lists every Worker as ok, FAILED or skipped. A Worker marked FAILED with "deployed, but ... unhealthy" is live on the new version: its code was published and its `/health` did not answer.
+- `npx wrangler versions list --config workers/<worker>/wrangler.jsonc` shows the newest version tagged with the first 12 characters of the commit that was deployed.
+- A healthy `/health` is not enough. Check the Worker's real requests as described under [Deploy](#deploy), "Check real traffic before deploying the rest".
+
+### Inbound mail (`mail-app-ingest`)
 
 Send a message from an external account to the configured Cloudflare Email Routing address. Verify:
 
@@ -83,17 +107,21 @@ upload or embedder change is required; preserve unrelated index settings.
 
 ## AI enrichment and recovery
 
-`data-enricher` now runs inbox triage only. It has no cron: its schedule is
+`data-enricher` builds inbox triage and the news round-up and checks
+commitments. It has no cron: its schedule is
 the AI Today Refresh automation in `cookie-web-automations` (changed under
 Automations, in the automation's Settings), whose runs reach it through
 `cookie-web-tasks` as
-`POST /run?phase=today&scheduled=1`. Authenticated `POST /run` and the existing
-`?phase=today` / `?phase=digest` aliases rebuild triage immediately. When
+`POST /run?phase=today&scheduled=1`. A scheduled run leaves the news round-up
+alone when it has already been built that day. Authenticated `POST /run` and
+`?phase=today` run all three phases immediately; the legacy `?phase=digest`
+alias rebuilds triage alone. When
 diagnosing runs, read the automation's entries under Automations, Recent
-activity (or `automation_runs`) for whether a run started, and `triage_built`
-and `phase_failed` in this Worker's logs for what it did.
-No news fetching/ranking or per-email task extraction runs; existing stored
-news and extracted tasks remain readable. News-source credentials are unused.
+activity (or `automation_runs`) for whether a run started, and `triage_built`,
+`news_built`, `news_skipped` (with its `reason`) and `phase_failed` in this
+Worker's logs for what it did.
+No per-email task extraction runs; extracted tasks stored earlier remain
+readable.
 
 The separate `mail-app-ingest` classification and recovery flow is unchanged:
 
@@ -147,7 +175,7 @@ Three things make it work and are where to look when it answers 503:
 
 Structured logs: `chat_upstream_rejected` (status and Meilisearch error code) and `chat_upstream_error` (an error event inside the stream, usually the provider). Sentry: `meili_chat_failed` (could not reach Meilisearch or push the workspace) and `meili_chat_rejected` (Meilisearch answered with an error, `extra.code`). Each chat spends one unit of the shared `ai` quota (10 per minute per user), like `/ask`. A conversation is refused with 400 past 40 messages, a question past 4,000 characters, or an assistant answer or tool result past 20,000.
 
-Cookie-Web's `api/send.js` now proxies to `cookie-web-send`, which owns sending and starts background indexing on its own connection. Deploy the updated send Worker before the Web adapter; scheduled and immediate sends share follow-up reminder handling.
+`cookie-web-send` owns sending and starts background indexing on its own connection. Cookie-Web and Cookie-iOS call it directly; Cookie-Web no longer has a send function on Vercel. Scheduled and immediate sends share follow-up reminder handling.
 
 AI failures do not block forwarding or storage. Inspect the OpenAI response, rate limits, secret configuration, database connectivity, and migration state.
 
@@ -247,7 +275,7 @@ Use a development Supabase project. Do not connect local Worker sessions to prod
 
 ## Rotate credentials
 
-Update GitHub environment secrets first, then rerun the `Deploy` workflow. Confirm the deployed Worker reports no authentication errors.
+Update the GitHub repository secret first, then run the `Deploy` workflow for the Workers whose `workers/manifest.json` entry lists it; each deploy synchronizes that Worker's secrets. Confirm the deployed Worker reports no authentication errors.
 
 `cookie-web-calendar`'s Google secrets are not in GitHub: rotate `GOOGLE_CLIENT_SECRET` with `wrangler secret put` after creating the new secret in the Google Cloud console. Rotating `GOOGLE_TOKEN_ENCRYPTION_KEY` makes every stored Google connection undecryptable — users see Google Calendar as needing a reconnect in Settings and sign in again; truncate `google_calendar_connections` first if the old ciphertext should not linger.
 
