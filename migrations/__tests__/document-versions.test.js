@@ -620,6 +620,44 @@ describe.skipIf(!hasTestDatabase())('0139 document versions on PostgreSQL', () =
       expect(await stateOf(doc)).toEqual(before);
     });
 
+    // Real edits that a too-loose comparison could mistake for no-ops.
+    it.each([
+      [
+        'a formatting-only change with the same content_text',
+        { blocks: [{ ...rich[0], data: { ...rich[0].data, text: 'Hello there' } }, rich[1]] },
+        true,
+      ],
+      ['a block reorder', { blocks: [rich[1], rich[0]] }, true],
+      [
+        'a key-reordered body that changes one value',
+        { blocks: [reordered[0], { data: { text: 'Plan', level: 3 }, type: 'header', id: 'b2' }] },
+        true,
+      ],
+      ['a tag reorder', { tags: ['work', 'home'] }, false],
+    ])('%s is saved', async (name, patch, isContent) => {
+      const doc = await agedDocument({ tags: sql.array(['home', 'work']) });
+      const before = await stateOf(doc);
+      const response = await updateDocument(sql, USER, { id: doc, ...patch }, deps);
+      expect(response.status).toBe(200);
+      const after = await stateOf(doc);
+      expect(after.updated_at.getTime()).toBeGreaterThan(before.updated_at.getTime());
+      const [row] = await sql`SELECT blocks FROM documents WHERE id = ${doc}`;
+      if (patch.blocks) expect(row.blocks).toEqual(patch.blocks);
+      if (patch.tags) expect(after.tags).toEqual(patch.tags);
+      // The search text alone cannot tell this edit apart.
+      if (name.startsWith('a formatting')) expect(after.content_text).toBe(before.content_text);
+      if (isContent) {
+        expect(after.content_updated_at.getTime()).toBeGreaterThan(
+          before.content_updated_at.getTime(),
+        );
+        // The session had ended, so the previous state was snapshotted.
+        expect(await versionsOf(doc)).toHaveLength(1);
+      } else {
+        expect(after.content_updated_at).toEqual(before.content_updated_at);
+        expect(await versionsOf(doc)).toEqual([]);
+      }
+    });
+
     it('an AI, connector or restore no-op keeps content_source and captures nothing', async () => {
       const doc = await agedDocument();
       const before = await stateOf(doc);

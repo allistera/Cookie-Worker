@@ -478,6 +478,7 @@ const CONTENT_KEYS = new Set(['title', 'blocks', 'emoji', 'color']);
 // JSON with every object's keys sorted, so two values compare equal exactly
 // when jsonb would store them as the same value: jsonb keeps no key order, and
 // JSON.stringify drops undefined members just as storing the value would.
+// Arrays are never sorted: their order is content (block order, tag order).
 /** @param {unknown} value */
 function canonicalJson(value) {
   return JSON.stringify(value, (_key, member) =>
