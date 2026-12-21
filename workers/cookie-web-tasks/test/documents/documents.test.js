@@ -561,11 +561,18 @@ describe('document link index', () => {
 // The FOR UPDATE row of a document last written by its owner inside the
 // current session: no version is captured.
 const unchangedSession = {
+  id: DOC_ID,
   title: 'Notes',
   folder_id: null,
+  emoji: '📄',
+  starred: false,
+  tags: [],
+  color: null,
+  properties: [],
   blocks: [],
   content_source: 'you',
   session_ended: false,
+  fresh: true,
 };
 /** @param {any} sql the object passed to postgres.js's `sql(updates)` helper */
 const setArgument = (sql) =>
@@ -722,8 +729,10 @@ describe('PATCH /documents', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(sql.calls.at(-2)?.text).toContain('INSERT INTO calendar_events');
-    expect(sql.calls.at(-2)?.values).toContain('2026-08-14');
+    // The blocks equal the stored ones, so only the rename is written and the
+    // link index is left alone: the event upsert is the last query.
+    expect(sql.calls.at(-1)?.text).toContain('INSERT INTO calendar_events');
+    expect(sql.calls.at(-1)?.values).toContain('2026-08-14');
   });
 
   // A title-only rename carries no blocks, but the note still changes day.
@@ -777,7 +786,7 @@ describe('PATCH /documents', () => {
     const response = await updateDocument(sql, USER_ID, { id: DOC_ID, title: 'New title' }, deps());
 
     expect(response.status).toBe(200);
-    expect(sql.calls[0].text).toContain('SELECT title, folder_id, blocks');
+    expect(sql.calls[0].text).toContain('blocks, content_source');
     expect(sql.calls[1].text).toBe('SET(title,content_text,content_source)');
   });
 
@@ -818,15 +827,15 @@ describe('PATCH /documents', () => {
   });
 
   it('toggles starred', async () => {
-    const sql = createMockSql([[{ id: DOC_ID, starred: true }]]);
+    const sql = createMockSql([[unchangedSession], [{ id: DOC_ID, starred: true }]]);
     const response = await updateDocument(sql, USER_ID, { id: DOC_ID, starred: true }, deps());
 
     expect(response.status).toBe(200);
-    expect(sql.calls[0].text).toBe('SET(starred)');
+    expect(sql.calls[1].text).toBe('SET(starred)');
   });
 
   it('compares the updatedAt guard at millisecond precision', async () => {
-    const sql = createMockSql([[{ id: DOC_ID, starred: true }]]);
+    const sql = createMockSql([[unchangedSession], [{ id: DOC_ID, starred: true }]]);
     const response = await updateDocument(
       sql,
       USER_ID,
@@ -904,7 +913,10 @@ describe('PATCH /documents', () => {
   });
 
   it('normalizes and saves document tags', async () => {
-    const sql = createMockSql([[{ id: DOC_ID, tags: ['project-one', 'home'] }]]);
+    const sql = createMockSql([
+      [unchangedSession],
+      [{ id: DOC_ID, tags: ['project-one', 'home'] }],
+    ]);
     const response = await updateDocument(
       sql,
       USER_ID,
@@ -914,7 +926,7 @@ describe('PATCH /documents', () => {
 
     expect(response.status).toBe(200);
     expect((await response.json()).document.tags).toEqual(['project-one', 'home']);
-    expect(sql.calls[0].text).toBe('SET(tags)');
+    expect(sql.calls[1].text).toBe('SET(tags)');
   });
 
   it('rejects invalid document tags', async () => {
@@ -931,7 +943,7 @@ describe('PATCH /documents', () => {
 
   it('saves document properties as the jsonb list itself', async () => {
     const properties = [{ id: 'p1', name: 'Owner', type: 'text', value: 'Sam' }];
-    const sql = createMockSql([[{ id: DOC_ID, properties }]]);
+    const sql = createMockSql([[unchangedSession], [{ id: DOC_ID, properties }]]);
     const response = await updateDocument(
       sql,
       USER_ID,
@@ -941,9 +953,9 @@ describe('PATCH /documents', () => {
 
     expect(response.status).toBe(200);
     expect((await response.json()).document.properties).toEqual(properties);
-    expect(sql.calls[0].text).toBe('SET(properties)');
+    expect(sql.calls[1].text).toBe('SET(properties)');
     expect(sql.json).toHaveBeenCalledWith(properties);
-    expect(sql.mock.calls[0][0]).toEqual({ properties: { __json: properties } });
+    expect(setArgument(sql)).toEqual({ properties: { __json: properties } });
   });
 
   it('rejects invalid document properties', async () => {
@@ -967,7 +979,10 @@ describe('PATCH /documents', () => {
   });
 
   it('clears a background colour with null', async () => {
-    const sql = createMockSql([[unchangedSession], [{ id: DOC_ID, color: null }]]);
+    const sql = createMockSql([
+      [{ ...unchangedSession, color: '#1a73e8' }],
+      [{ id: DOC_ID, color: null }],
+    ]);
     const response = await updateDocument(sql, USER_ID, { id: DOC_ID, color: null }, deps());
 
     expect(response.status).toBe(200);
@@ -985,17 +1000,25 @@ describe('PATCH /documents', () => {
     expect(sql).not.toHaveBeenCalled();
   });
 
-  it('saves properties without reading the body first', async () => {
-    const sql = createMockSql([[{ id: DOC_ID }]]);
+  it('saves properties as a non-content write', async () => {
+    const property = { id: 'p1', name: 'Owner', type: 'text', value: 'Sam' };
+    const sql = createMockSql([
+      [{ ...unchangedSession, properties: [property] }],
+      [{ id: DOC_ID }],
+    ]);
     await updateDocument(sql, USER_ID, { id: DOC_ID, properties: [] }, deps());
 
-    expect(sql.calls.some((call) => call.text.includes('FOR UPDATE'))).toBe(false);
-    expect(sql.calls[0].text).toBe('SET(properties)');
+    expect(sql.calls[0].text).toContain('FOR UPDATE');
+    expect(sql.calls[1].text).toBe('SET(properties)');
   });
 
-  // A colour is versioned, so it locks the row to decide whether to snapshot.
+  // A colour is versioned, so its change decides whether to snapshot.
   it('reads the row under FOR UPDATE for a colour saved with properties', async () => {
-    const sql = createMockSql([[unchangedSession], [{ id: DOC_ID }]]);
+    const property = { id: 'p1', name: 'Owner', type: 'text', value: 'Sam' };
+    const sql = createMockSql([
+      [{ ...unchangedSession, color: '#1a73e8', properties: [property] }],
+      [{ id: DOC_ID }],
+    ]);
     await updateDocument(sql, USER_ID, { id: DOC_ID, properties: [], color: null }, deps());
 
     expect(sql.calls[0].text).toContain('FOR UPDATE');
@@ -1003,7 +1026,7 @@ describe('PATCH /documents', () => {
   });
 
   it('returns the colour and the properties of the document it saved', async () => {
-    const sql = createMockSql([[{ id: DOC_ID, starred: true }]]);
+    const sql = createMockSql([[unchangedSession], [{ id: DOC_ID, starred: true }]]);
     await updateDocument(sql, USER_ID, { id: DOC_ID, starred: true }, deps());
 
     const update = sql.calls.find((call) => call.text.includes('UPDATE documents'));
@@ -1092,7 +1115,7 @@ describe('version capture', () => {
 
   it('an ordinary save inside a session adds no query', async () => {
     const sql = createMockSql([[previousRow()], [saved]]);
-    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, title: 'Notes' }, deps());
+    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, title: 'Renamed' }, deps());
 
     expect(response.status).toBe(200);
     expect(texts(sql).some((t) => t.includes('document_versions'))).toBe(false);
@@ -1108,7 +1131,7 @@ describe('version capture', () => {
       [],
       [saved],
     ]);
-    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, title: 'Notes' }, deps());
+    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, title: 'Renamed' }, deps());
 
     expect(response.status).toBe(200);
     expect(texts(sql)[1]).toContain('INSERT INTO document_versions');
@@ -1137,7 +1160,7 @@ describe('version capture', () => {
     const response = await updateDocument(
       sql,
       USER_ID,
-      { id: DOC_ID, title: 'Notes', updatedAt: '2026-08-28T12:58:25.526Z' },
+      { id: DOC_ID, title: 'Renamed', updatedAt: '2026-08-28T12:58:25.526Z' },
       deps(),
     );
 
@@ -1159,7 +1182,7 @@ describe('version capture', () => {
     const response = await updateDocument(
       sql,
       USER_ID,
-      { id: DOC_ID, title: 'Notes', updatedAt: '2026-08-28T12:58:25.526Z' },
+      { id: DOC_ID, title: 'Renamed', updatedAt: '2026-08-28T12:58:25.526Z' },
       deps(),
     );
     expect(response.status).toBe(409);
@@ -1173,11 +1196,19 @@ describe('version capture', () => {
       { properties: [] },
       { folderId: null },
     ]) {
-      // A folder move still locks the row (Daily note dates); the others don't read it.
-      const queue =
-        'folderId' in patch
-          ? createMockSql([[previousRow({ session_ended: true, content_source: 'ai' })], [saved]])
-          : createMockSql([[saved]]);
+      const queue = createMockSql([
+        [
+          previousRow({
+            session_ended: true,
+            content_source: 'ai',
+            tags: [],
+            starred: false,
+            properties: [{ id: 'p1', name: 'Owner', type: 'text', value: 'Sam' }],
+            folder_id: FOLDER_ID,
+          }),
+        ],
+        [saved],
+      ]);
       const response = await updateDocument(queue, USER_ID, { id: DOC_ID, ...patch }, deps());
       expect(response.status).toBe(200);
       expect(texts(queue).some((t) => t.includes('document_versions'))).toBe(false);
@@ -1199,12 +1230,76 @@ describe('version capture', () => {
     }
   });
 
+  it('a body equal to the stored row writes nothing and answers with the row as it is', async () => {
+    const stored = {
+      ...unchangedSession,
+      blocks: [{ type: 'paragraph', data: { text: 'Hi' } }],
+      created_at: new Date('2026-12-01T10:00:00Z'),
+      updated_at: new Date('2026-12-20T10:00:00Z'),
+    };
+    const sql = createMockSql([[{ ...stored, session_ended: true, content_source: 'ai' }]]);
+    const deferSearchSync = vi.fn();
+    const response = await updateDocument(
+      sql,
+      USER_ID,
+      {
+        id: DOC_ID,
+        title: 'Notes',
+        // Same block, keys in another order.
+        blocks: [{ data: { text: 'Hi' }, type: 'paragraph' }],
+        tags: [],
+        starred: false,
+        source: 'ai',
+        updatedAt: '2026-12-20T10:00:00.000Z',
+      },
+      deps(),
+      { deferSearchSync },
+    );
+
+    expect(response.status).toBe(200);
+    const { document } = await response.json();
+    expect(document).toMatchObject({ id: DOC_ID, updated_at: '2026-12-20T10:00:00.000Z' });
+    expect(document).not.toHaveProperty('blocks');
+    expect(document).not.toHaveProperty('fresh');
+    // Only the locking read: no snapshot, no UPDATE, no link or event writes.
+    expect(texts(sql)).toHaveLength(1);
+    expect(texts(sql)[0]).toContain('FOR UPDATE');
+    // Nothing changed, so nothing is reindexed.
+    expect(deferSearchSync).not.toHaveBeenCalled();
+  });
+
+  it('a no-op body with a stale updatedAt still answers 409', async () => {
+    const sql = createMockSql([[{ ...unchangedSession, fresh: false }], [{ exists: 1 }]]);
+    const response = await updateDocument(
+      sql,
+      USER_ID,
+      { id: DOC_ID, title: 'Notes', updatedAt: '2000-01-01T00:00:00.000Z' },
+      deps(),
+    );
+    expect(response.status).toBe(409);
+    expect(texts(sql).some((t) => t.includes('UPDATE documents'))).toBe(false);
+  });
+
+  it('an unchanged title saved with changed tags is not a content write', async () => {
+    const sql = createMockSql([[{ ...unchangedSession, session_ended: true }], [saved]]);
+    const response = await updateDocument(
+      sql,
+      USER_ID,
+      { id: DOC_ID, title: 'Notes', tags: ['home'] },
+      deps(),
+    );
+    expect(response.status).toBe(200);
+    expect(texts(sql).some((t) => t.includes('document_versions'))).toBe(false);
+    expect(sql.calls[1].text).toBe('SET(tags)');
+    expect(updateCall(sql).values).toContain(false);
+  });
+
   it('records source ai from the body and rejects source connector from the body with 400', async () => {
     const sql = createMockSql([[previousRow()], [{ id: VERSION_ID }], [], [saved]]);
     const response = await updateDocument(
       sql,
       USER_ID,
-      { id: DOC_ID, blocks: [], source: 'ai' },
+      { id: DOC_ID, blocks: [{ type: 'paragraph', data: { text: 'AI' } }], source: 'ai' },
       deps(),
     );
     expect(response.status).toBe(200);
@@ -1227,7 +1322,7 @@ describe('version capture', () => {
   it('a connector write (internal caller) snapshots even inside a session', async () => {
     const sql = createMockSql([[previousRow()], [{ id: VERSION_ID }], [], [saved]]);
     const response = await runAsInternalCaller({ userId: USER_ID, email: 'a@b.c' }, () =>
-      updateDocument(sql, USER_ID, { id: DOC_ID, title: 'Notes', source: 'ai' }, deps()),
+      updateDocument(sql, USER_ID, { id: DOC_ID, title: 'Renamed', source: 'ai' }, deps()),
     );
     expect(response.status).toBe(200);
     expect(texts(sql)[1]).toContain('INSERT INTO document_versions');
@@ -1242,7 +1337,7 @@ describe('version capture', () => {
       [],
       [saved],
     ]);
-    await updateDocument(sql, USER_ID, { id: DOC_ID, title: 'Notes' }, deps());
+    await updateDocument(sql, USER_ID, { id: DOC_ID, title: 'Renamed' }, deps());
     expect(texts(sql)[1]).toContain('INSERT INTO document_versions');
   });
 
@@ -1251,7 +1346,7 @@ describe('version capture', () => {
     const response = await updateDocument(
       sql,
       USER_ID,
-      { id: DOC_ID, title: 'Notes', source: 'nonsense' },
+      { id: DOC_ID, title: 'Renamed', source: 'nonsense' },
       deps(),
       {},
       { source: 'restore' },

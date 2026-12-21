@@ -470,13 +470,70 @@ export async function createDocument(sql, userId, body, deps, env = {}) {
 // after a version was captured, so sql.begin rolls the snapshot back.
 class StaleWrite extends Error {}
 
+// The fields of a document that are versioned and stamp content_source and
+// content_updated_at when they change; tags, star, folder and properties are
+// not.
+const CONTENT_KEYS = new Set(['title', 'blocks', 'emoji', 'color']);
+
+// JSON with every object's keys sorted, so two values compare equal exactly
+// when jsonb would store them as the same value: jsonb keeps no key order, and
+// JSON.stringify drops undefined members just as storing the value would.
+// Arrays are never sorted: their order is content (block order, tag order).
+/** @param {unknown} value */
+function canonicalJson(value) {
+  return JSON.stringify(value, (_key, member) =>
+    member && typeof member === 'object' && !Array.isArray(member)
+      ? Object.fromEntries(Object.entries(member).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : member,
+  );
+}
+
+/**
+ * Whether a normalised PATCH value equals the stored column (as postgres.js
+ * returns it), so writing it would change nothing.
+ *
+ * @param {string} key the column
+ * @param {any} stored
+ * @param {any} next
+ */
+function sameDocumentValue(key, stored, next) {
+  if (key === 'blocks' || key === 'properties' || key === 'tags') {
+    return canonicalJson(stored) === canonicalJson(next);
+  }
+  if (key === 'folder_id') {
+    return (stored ?? null)?.toLowerCase() === (next ?? null)?.toLowerCase();
+  }
+  return (stored ?? null) === (next ?? null);
+}
+
+// The columns PATCH /documents answers with (the UPDATE's RETURNING list).
+/** @param {any} row */
+const documentRow = ({
+  id,
+  folder_id,
+  title,
+  emoji,
+  starred,
+  tags,
+  color,
+  properties,
+  created_at,
+  updated_at,
+}) => ({ id, folder_id, title, emoji, starred, tags, color, properties, created_at, updated_at });
+
 /**
  * PATCH /documents — updates a folder/template (with body.kind set) or a
  * document (default).
  *
- * A content write (title, blocks, emoji or color) may first snapshot the
- * previous state into document_versions (documentVersions.js), inside the
- * same transaction. `options.source` is set only by restore; otherwise the
+ * Changes are decided by value, against the row locked FOR UPDATE: a field
+ * in the body whose value equals the stored one (blocks and properties as
+ * jsonb, so key order does not matter) is not a change. A content change
+ * (title, blocks, emoji or color) stamps content_source, restarts the editing
+ * session (content_updated_at) and may first snapshot the previous state into
+ * document_versions (documentVersions.js), inside the same transaction. A
+ * body that changes nothing writes nothing and answers 200 with the current
+ * row and its unchanged updated_at — or 409 when its updatedAt is stale, as
+ * for any other save. `options.source` is set only by restore; otherwise the
  * writer comes from resolveWriteSource.
  *
  * @param {import('postgres').Sql} sql
@@ -524,16 +581,16 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
   const source = options.source ?? resolveWriteSource(body);
   if (!source) return Response.json({ error: "source must be 'you' or 'ai'" }, { status: 400 });
 
-  // Document update: only the provided fields change. Every write bumps
-  // updated_at, which is what orders the sidebar and dashboard.
+  // Document update: only the provided fields that differ from the stored
+  // row change. Every write that changes something bumps updated_at, which is
+  // what orders the sidebar and dashboard; a body that changes nothing is a
+  // no-op (see below).
   /** @type {Record<string, any>} */
-  const updates = {};
-  /** @type {any[] | null} */
-  let newBlocks = null;
+  const values = {};
   if (Object.hasOwn(body, 'title')) {
     const title = cleanText(body.title, MAX_TITLE_LENGTH);
     if (title === null) return Response.json({ error: 'title must be a string' }, { status: 400 });
-    updates.title = title;
+    values.title = title;
   }
   if (Object.hasOwn(body, 'emoji')) {
     const emoji = cleanEmoji(body.emoji);
@@ -543,13 +600,13 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
         { status: 400 },
       );
     }
-    updates.emoji = emoji;
+    values.emoji = emoji;
   }
   if (Object.hasOwn(body, 'starred')) {
     if (body.starred !== true && body.starred !== false) {
       return Response.json({ error: 'starred must be a boolean' }, { status: 400 });
     }
-    updates.starred = body.starred;
+    values.starred = body.starred;
   }
   if (Object.hasOwn(body, 'folderId')) {
     if (body.folderId !== null) {
@@ -557,16 +614,13 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
         return Response.json({ error: 'folderId must be one of your folders' }, { status: 400 });
       }
     }
-    updates.folder_id = body.folderId;
+    values.folder_id = body.folderId;
   }
   if (Object.hasOwn(body, 'blocks')) {
     const blocks = normalizeBlocks(body.blocks);
     if (!blocks)
       return Response.json({ error: 'blocks must be an array of block objects' }, { status: 400 });
-    // sql.json, never a pre-stringified string: postgres.js would store that
-    // as a jsonb string scalar rather than the array itself.
-    updates.blocks = sql.json(blocks);
-    newBlocks = blocks;
+    values.blocks = blocks;
   }
   if (Object.hasOwn(body, 'tags')) {
     const tags = normalizeDocumentTags(body.tags);
@@ -575,7 +629,7 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
         { error: 'tags must be an array of valid document tags' },
         { status: 400 },
       );
-    updates.tags = sql.array(tags);
+    values.tags = tags;
   }
   if (Object.hasOwn(body, 'properties')) {
     const properties = normalizeDocumentProperties(body.properties);
@@ -584,8 +638,7 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
         { error: 'properties must be an array of valid document properties' },
         { status: 400 },
       );
-    // sql.json for the same reason as blocks: the list itself, not a string.
-    updates.properties = sql.json(properties);
+    values.properties = properties;
   }
   if (Object.hasOwn(body, 'color')) {
     const color = normalizeDocumentColor(body.color);
@@ -594,78 +647,107 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
         { error: 'color must be a hex colour such as #1a73e8 or null' },
         { status: 400 },
       );
-    updates.color = color;
+    values.color = color;
   }
-  if (Object.keys(updates).length === 0) {
+  if (Object.keys(values).length === 0) {
     return Response.json({ error: 'Nothing to update' }, { status: 400 });
   }
 
-  // content_text is derived from the document's *effective* post-save
-  // title+blocks, so a save that only touches one of them still needs the
-  // other's current value. That read, and the previous blocks the Daily note
-  // event diff compares against, happen inside the transaction under FOR
-  // UPDATE: read outside it, a concurrent save could land in between and
-  // this write would index (or diff against) a body that no longer exists.
-  const touchesTitle = Object.hasOwn(body, 'title');
-  const touchesBlocks = Object.hasOwn(body, 'blocks');
-  const touchesFolder = Object.hasOwn(body, 'folderId');
-  // Only these are versioned; tags, star, folder and properties are not.
-  const touchesContent =
-    touchesTitle || touchesBlocks || Object.hasOwn(body, 'emoji') || Object.hasOwn(body, 'color');
+  // Compared at millisecond precision on both sides: updated_at is a
+  // microsecond-precision timestamptz, but the only value a client can echo
+  // back is what it received — a JS Date serialized to ISO, which drops the
+  // microseconds. A raw `=` therefore rejected every save of a row whose
+  // stored microseconds were not exactly zero, which is almost all of them.
+  const expectedUpdatedAt =
+    typeof body.updatedAt === 'string' && body.updatedAt ? body.updatedAt : null;
 
   /** @type {any} */
   let document;
+  /** True when the body matched the stored row and nothing was written. */
+  let unchanged = false;
   try {
     [document] = await sql.begin(
       async (/** @type {import('postgres').TransactionSql<any>} */ sql) => {
-        /** @type {any} */
-        let previous = null;
+        // Whether the body changes anything, content_text (derived from the
+        // *effective* post-save title+blocks, so a save of one needs the
+        // other's current value) and the previous blocks the Daily note event
+        // diff compares against are all decided from this row, read inside
+        // the transaction under FOR UPDATE: read outside it, a concurrent save
+        // could land in between and this write would compare with (or index,
+        // or diff against) a body that no longer exists. The session gap is
+        // measured with the database's clock, like the timestamps it compares.
+        const [previous] = await sql`
+          SELECT id, folder_id, title, emoji, starred, tags, color, properties,
+                 created_at, updated_at, blocks, content_source,
+                 (COALESCE(content_updated_at, updated_at) <= now() - interval '10 minutes')
+                   AS session_ended,
+                 (${expectedUpdatedAt}::timestamptz IS NULL
+                   OR date_trunc('milliseconds', updated_at)
+                      = date_trunc('milliseconds', ${expectedUpdatedAt}::timestamptz))
+                   AS fresh
+          FROM documents
+          WHERE id = ${body.id} AND user_id = ${userId}
+          FOR UPDATE
+        `;
+        if (!previous) return [];
+
+        // A field counts only when its value differs from the stored one. A
+        // client that re-sends what it loaded (Cookie-Web once did, comparing
+        // blocks as JSON text, which jsonb's key order defeats) must not stamp
+        // a writer, restart the editing session or snapshot a version.
+        const changed = Object.keys(values).filter(
+          (key) => !sameDocumentValue(key, previous[key], values[key]),
+        );
+        if (changed.length === 0) {
+          // Nothing to write: answer with the row as it is, its updated_at
+          // untouched, so the client's next updatedAt guard still matches. A
+          // stale updatedAt is still a 409, as for any other save.
+          if (previous.fresh !== true) return [];
+          unchanged = true;
+          return [documentRow(previous)];
+        }
+
+        const titleChanged = changed.includes('title');
+        const blocksChanged = changed.includes('blocks');
+        /** @type {any[] | null} */
+        const newBlocks = blocksChanged ? values.blocks : null;
+        // Only these are versioned; tags, star, folder and properties are not.
+        const contentChanged = changed.some((key) => CONTENT_KEYS.has(key));
+
+        /** @type {Record<string, any>} */
+        const updates = {};
+        for (const key of changed) {
+          // sql.json, never a pre-stringified string: postgres.js would store
+          // that as a jsonb string scalar rather than the array itself.
+          if (key === 'blocks' || key === 'properties') updates[key] = sql.json(values[key]);
+          else if (key === 'tags') updates[key] = sql.array(values[key]);
+          else updates[key] = values[key];
+        }
+        if (titleChanged || blocksChanged) {
+          updates.content_text = computeSearchFields(
+            titleChanged ? values.title : previous.title,
+            blocksChanged ? newBlocks : previous.blocks,
+          ).content_text;
+        }
         /** @type {any} */
         let captured = null;
-        if (touchesContent || touchesFolder) {
-          // The session gap is measured with the database's clock, like the
-          // timestamps it compares.
-          [previous] = await sql`
-            SELECT title, folder_id, blocks, content_source,
-                   (COALESCE(content_updated_at, updated_at) <= now() - interval '10 minutes')
-                     AS session_ended
-            FROM documents
-            WHERE id = ${body.id} AND user_id = ${userId}
-            FOR UPDATE
-          `;
-          if (!previous) return [];
-          if (touchesTitle || touchesBlocks) {
-            updates.content_text = computeSearchFields(
-              touchesTitle ? updates.title : previous.title,
-              touchesBlocks ? newBlocks : previous.blocks,
-            ).content_text;
-          }
-          if (touchesContent) {
-            updates.content_source = source;
-            if (
-              shouldCaptureVersion({
-                source,
-                previousSource: previous.content_source,
-                sessionEnded: previous.session_ended === true,
-              })
-            ) {
-              captured = await captureDocumentVersion(sql, userId, body.id);
-            }
+        if (contentChanged) {
+          updates.content_source = source;
+          if (
+            shouldCaptureVersion({
+              source,
+              previousSource: previous.content_source,
+              sessionEnded: previous.session_ended === true,
+            })
+          ) {
+            captured = await captureDocumentVersion(sql, userId, body.id);
           }
         }
 
-        // Compared at millisecond precision on both sides: updated_at is a
-        // microsecond-precision timestamptz, but the only value a client can
-        // echo back is what it received — a JS Date serialized to ISO, which
-        // drops the microseconds. A raw `=` therefore rejected every save of a
-        // row whose stored microseconds were not exactly zero, which is almost
-        // all of them.
-        const expectedUpdatedAt =
-          typeof body.updatedAt === 'string' && body.updatedAt ? body.updatedAt : null;
         const rows = await sql`
           UPDATE documents d
           SET ${sql(updates)}, updated_at = now(),
-              content_updated_at = CASE WHEN ${touchesContent}::boolean THEN now()
+              content_updated_at = CASE WHEN ${contentChanged}::boolean THEN now()
                                         ELSE d.content_updated_at END
           WHERE d.id = ${body.id} AND d.user_id = ${userId}
             AND (${expectedUpdatedAt}::timestamptz IS NULL
@@ -680,9 +762,8 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
         // A rename or move with no blocks in the body can still take a Daily
         // note to another day; its unchanged lines then follow it there.
         const moved =
-          Boolean(previous) &&
-          (previous.title !== updated?.title || previous.folder_id !== updated?.folder_id);
-        if (updated && previous && (newBlocks || moved)) {
+          previous.title !== updated?.title || previous.folder_id !== updated?.folder_id;
+        if (updated && (newBlocks || moved)) {
           const eventDate = await resolveDailyNoteEventDate(
             sql,
             userId,
@@ -732,8 +813,9 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
   }
   // Best-effort; already swallows its own errors, so this never risks the
   // response over a search-indexing problem. Called after the transaction
-  // above has committed, never from inside it.
-  await syncDocumentToMeili(sql, env, document.id);
+  // above has committed, never from inside it. A no-op changed nothing to
+  // index.
+  if (!unchanged) await syncDocumentToMeili(sql, env, document.id);
   return Response.json({ document });
 }
 
