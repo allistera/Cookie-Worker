@@ -33,9 +33,11 @@ async function similarIds(env, userId, documentId, client) {
 // Ignore everyday words and default titles. One word in body text is too
 // weak, but a distinctive word shared by both titles can stand on its own.
 const COMMON = new Set(
-  'about after also before been could daily document first from have here into just last meeting more need next note notes only other page plan project should some than that their them then there these they this today untitled update what when where which will with would your'.split(
-    ' ',
-  ),
+  `about after all also and any are back before been but can could daily did document does
+   each first for from had has have here how into its just last like meeting more need new
+   next not note notes now only other our out over page plan project see should some than
+   that the their them then there these they this time today too untitled update was were
+   what when where which who will with would you your`.split(/\s+/),
 );
 
 function words(text) {

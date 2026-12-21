@@ -37,9 +37,9 @@ describe('personal wiki', () => {
 
   it('keeps strong title and body matches if search is unavailable and ignores boilerplate', async () => {
     const source = note('Orchard meeting notes');
-    source.text += ' Apple harvest';
+    source.text += ' The apple harvest and our plans';
     const rows = [
-      note('Daily meeting notes'),
+      note('The daily meeting notes and our agenda'),
       note('Apple'),
       note('Orchard costs'),
       { ...note('Fruit'), text: 'Apple harvest' },
