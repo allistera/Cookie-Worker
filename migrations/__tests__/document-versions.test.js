@@ -506,4 +506,148 @@ describe.skipIf(!hasTestDatabase())('0139 document versions on PostgreSQL', () =
     expect(await captureDocumentVersion(sql, USER, never)).toBeNull();
     expect(await captureDocumentVersion(sql, USER, edited)).not.toBeNull();
   });
+
+  // A body equal to the stored row (Cookie-Web once re-sent loaded blocks
+  // whose JSON text differed only in key order, which jsonb does not keep)
+  // must not restart the editing session, stamp a writer or snapshot.
+  describe('saves that change nothing', () => {
+    const rich = [
+      {
+        id: 'b1',
+        type: 'paragraph',
+        data: { text: 'Hello <b>there</b>', alignment: 'left' },
+        tunes: { anchor: { id: 'a1' } },
+      },
+      { id: 'b2', type: 'header', data: { level: 2, text: 'Plan' } },
+    ];
+    /** Same blocks, every object's keys in another order. @type {any[]} */
+    const reordered = [
+      {
+        tunes: { anchor: { id: 'a1' } },
+        data: { alignment: 'left', text: 'Hello <b>there</b>' },
+        type: 'paragraph',
+        id: 'b1',
+      },
+      { data: { text: 'Plan', level: 2 }, type: 'header', id: 'b2' },
+    ];
+
+    /** A document written through the normal path, then aged 11 minutes (the session ended). */
+    async function agedDocument(/** @type {Record<string, any>} */ fields = {}) {
+      const doc = await insertDocument({ title: 'Plan', ...fields });
+      expect((await updateDocument(sql, USER, { id: doc, blocks: rich }, deps)).status).toBe(200);
+      await sql`UPDATE documents
+        SET content_updated_at = now() - interval '11 minutes',
+            updated_at = now() - interval '11 minutes'
+        WHERE id = ${doc}`;
+      return doc;
+    }
+    /** @param {string} doc */
+    const stateOf = async (doc) =>
+      (
+        await sql`SELECT updated_at, content_updated_at, content_source, content_text, tags
+          FROM documents WHERE id = ${doc}`
+      )[0];
+
+    it('identical blocks in another key order: 200 with the same updated_at, nothing written', async () => {
+      const doc = await agedDocument();
+      const before = await stateOf(doc);
+      // jsonb really does hand the keys back in its own order.
+      const [{ text }] = await sql`SELECT blocks::text AS text FROM documents WHERE id = ${doc}`;
+      expect(text).not.toBe(JSON.stringify(reordered));
+
+      const response = await updateDocument(
+        sql,
+        USER,
+        { id: doc, title: 'Plan', blocks: reordered, updatedAt: before.updated_at.toISOString() },
+        deps,
+      );
+      expect(response.status).toBe(200);
+      const { document } = expectContract('documents.update', await response.json());
+      expect(document.updated_at).toBe(before.updated_at.toISOString());
+      expect(await stateOf(doc)).toEqual(before);
+      expect(await versionsOf(doc)).toEqual([]);
+    });
+
+    it('identical content with changed tags bumps updated_at but not content_updated_at', async () => {
+      const doc = await agedDocument();
+      const before = await stateOf(doc);
+      const response = await updateDocument(
+        sql,
+        USER,
+        { id: doc, title: 'Plan', blocks: reordered, tags: ['home'] },
+        deps,
+      );
+      expect(response.status).toBe(200);
+      const after = await stateOf(doc);
+      expect(after.tags).toEqual(['home']);
+      expect(after.updated_at.getTime()).toBeGreaterThan(before.updated_at.getTime());
+      expect(after.content_updated_at).toEqual(before.content_updated_at);
+      expect(after.content_source).toBe('you');
+      expect(after.content_text).toBe(before.content_text);
+      expect(await versionsOf(doc)).toEqual([]);
+    });
+
+    it('a real change after the session ended still snapshots', async () => {
+      const doc = await agedDocument();
+      await updateDocument(sql, USER, { id: doc, blocks: paragraph('Rewritten') }, deps);
+      expect((await versionsOf(doc)).map((/** @type {any} */ v) => v.title)).toEqual(['Plan']);
+    });
+
+    it('a no-op after the session ended does not restart it: the next real change still snapshots', async () => {
+      const doc = await agedDocument();
+      const before = await stateOf(doc);
+      await updateDocument(sql, USER, { id: doc, blocks: reordered }, deps);
+      // Neither a snapshot nor a new session start for the no-op itself …
+      expect(await versionsOf(doc)).toEqual([]);
+      expect((await stateOf(doc)).content_updated_at).toEqual(before.content_updated_at);
+      // … so the session is still over when the real change arrives.
+      await updateDocument(sql, USER, { id: doc, blocks: paragraph('Rewritten') }, deps);
+      const [version] = await sql`SELECT blocks, source FROM document_versions
+        WHERE document_id = ${doc}`;
+      expect(version).toEqual({ blocks: rich, source: 'you' });
+    });
+
+    it('a no-op with a stale updatedAt answers 409 and writes nothing', async () => {
+      const doc = await agedDocument();
+      const before = await stateOf(doc);
+      const response = await updateDocument(
+        sql,
+        USER,
+        { id: doc, blocks: reordered, updatedAt: '2000-01-01T00:00:00.000Z' },
+        deps,
+      );
+      expect(response.status).toBe(409);
+      expect(await stateOf(doc)).toEqual(before);
+    });
+
+    it('an AI, connector or restore no-op keeps content_source and captures nothing', async () => {
+      const doc = await agedDocument();
+      const before = await stateOf(doc);
+      const ai = await updateDocument(
+        sql,
+        USER,
+        { id: doc, blocks: reordered, source: 'ai' },
+        deps,
+      );
+      expect(ai.status).toBe(200);
+      const connector = await runAsInternalCaller({ userId: USER, email: 'a@b.c' }, () =>
+        updateDocument(sql, USER, { id: doc, title: 'Plan', blocks: reordered }, deps),
+      );
+      expect(connector.status).toBe(200);
+
+      // Restoring a version identical to the current state.
+      await sql`INSERT INTO document_versions
+          (user_id, document_id, title, emoji, color, blocks, source, edited_at)
+        SELECT user_id, id, title, emoji, color, blocks, 'ai', now() - interval '1 hour'
+        FROM documents WHERE id = ${doc}`;
+      const [{ id: versionId }] =
+        await sql`SELECT id FROM document_versions WHERE document_id = ${doc}`;
+      const restored = await restoreDocumentVersion(sql, USER, { id: versionId }, deps, {});
+      expect(restored.status).toBe(200);
+      expect((await restored.json()).document.blocks).toEqual(rich);
+
+      expect(await stateOf(doc)).toEqual(before);
+      expect(await versionsOf(doc)).toHaveLength(1); // only the one seeded above
+    });
+  });
 });
