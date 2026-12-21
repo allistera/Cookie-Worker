@@ -6,6 +6,7 @@ import { insertUser } from '../../../test/database/fixtures.js';
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { expectContract, expectContractResponse } from '../../../shared/test/contracts.js';
 import { createTaskItem, getTaskItems, updateTaskItem } from '../src/tasks/taskItems.js';
+import { getRelatedDocuments } from '../src/documents/relatedDocuments.js';
 import { createDocument, getDocuments, updateDocument } from '../src/documents/documents.js';
 import {
   getDocumentVersions,
@@ -116,6 +117,62 @@ describe.skipIf(!hasTestDatabase())('tasks Worker contracts on PostgreSQL', () =
         USER,
         url('/task-items?view=calendar&from=2026-03-01&to=2026-03-31&completed=1'),
       ),
+    );
+  });
+
+  it('suggests only unconnected notes owned by this user, even for stale index hits', async () => {
+    const other = await insertUser(sql);
+    const [foreign] = await sql`
+      INSERT INTO documents (user_id, title, tags)
+      VALUES (${other}, 'Another owner', ARRAY['observatory']) RETURNING id`;
+    const common = await createDoc({ title: 'Source material' });
+    const saved = async (title, text, tags = []) => {
+      const doc = await createDoc({ title });
+      const blocks = [{ type: 'paragraph', data: { text } }];
+      const update = await updateDocument(sql, USER, { id: doc.id, blocks, tags }, DEPS, ENV);
+      expect(update.status).toBe(200);
+      return doc;
+    };
+    const link = (id) => `<a href="/documents/${id}">Read</a>`;
+    const source = await saved('Lunar camera', link(common.id), ['observatory']);
+    const reverse = await saved('Incoming', link(source.id), ['observatory']);
+    const reference = await saved('Shares a reference', link(common.id));
+    const tagged = await saved('Telescope', 'Optics', ['observatory']);
+    const terms = await saved('Settings', 'Camera for lunar imaging');
+    const semantic = await createDoc({ title: 'Night photography' });
+    await createDoc({ title: 'Dinner' });
+    const path = url(`/documents/related?document=${source.id}`);
+    const client = {
+      index: () => ({
+        searchSimilarDocuments: async () => ({
+          hits: [foreign, common, reverse, source, semantic].map(({ id }) => ({ id })),
+        }),
+      }),
+    };
+    const response = await getRelatedDocuments(
+      sql,
+      USER,
+      path,
+      {
+        MEILISEARCH_URL: 'https://search.example',
+        MEILISEARCH_API_KEY: 'test',
+      },
+      client,
+    );
+    const { suggestions } = await expectContractResponse('documents.related', response);
+    expect(suggestions).toHaveLength(4);
+    expect(suggestions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ documentId: reference.id, sharedTarget: 'document' }),
+        expect.objectContaining({ documentId: tagged.id, sharedTags: ['observatory'] }),
+        expect.objectContaining({ documentId: terms.id, sharedTerms: ['lunar', 'camera'] }),
+        expect.objectContaining({ documentId: semantic.id }),
+      ]),
+    );
+    expect((await getRelatedDocuments(sql, other, path, ENV)).status).toBe(404);
+    const fallback = await getRelatedDocuments(sql, USER, path, ENV);
+    expect((await expectContractResponse('documents.related', fallback)).suggestions).toHaveLength(
+      3,
     );
   });
 

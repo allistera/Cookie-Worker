@@ -27,6 +27,7 @@ import {
   documentsPage,
   documentsSearch,
   documentsWorkspace,
+  relatedDocuments,
 } from './documents.js';
 import {
   draftConflict,
@@ -333,6 +334,12 @@ export const contracts = /** @type {const} */ ({
     method: 'POST',
     path: '/documents/versions/restore',
     schema: documentVersionRestored,
+  }),
+  'documents.related': response({
+    worker: TASKS,
+    method: 'GET',
+    path: '/documents/related?document=',
+    schema: relatedDocuments,
   }),
   'documents.links.mentions': response({
     worker: TASKS,

@@ -59,6 +59,14 @@
       "path": "/documents?view=page",
       "$ref": "#/$defs/documents.page"
     },
+    "documents.related": {
+      "kind": "response",
+      "status": 200,
+      "worker": "cookie-web-tasks",
+      "method": "GET",
+      "path": "/documents/related?document=",
+      "$ref": "#/$defs/documents.related"
+    },
     "documents.search": {
       "kind": "response",
       "status": 200,
@@ -1054,6 +1062,74 @@
       "required": [
         "documents",
         "nextCursor"
+      ],
+      "additionalProperties": {}
+    },
+    "documents.related": {
+      "type": "object",
+      "properties": {
+        "suggestions": {
+          "maxItems": 5,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "documentId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              "title": {
+                "type": "string"
+              },
+              "emoji": {
+                "type": "string"
+              },
+              "sharedTags": {
+                "maxItems": 2,
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "sharedTerms": {
+                "maxItems": 3,
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "sharedTarget": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "document",
+                      "email",
+                      "task",
+                      "event"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "documentId",
+              "title",
+              "emoji",
+              "sharedTags",
+              "sharedTerms",
+              "sharedTarget"
+            ],
+            "additionalProperties": {}
+          }
+        }
+      },
+      "required": [
+        "suggestions"
       ],
       "additionalProperties": {}
     },

@@ -121,6 +121,22 @@ export const documentVersionSaved = object({ version: object(versionFields) });
 /** POST /documents/versions/restore — the document as restored, with its blocks. */
 export const documentVersionRestored = object({ document: fullDocument });
 
+/** GET /documents/related?document= — ranked suggestions, without document bodies. */
+export const relatedDocuments = object({
+  suggestions: z
+    .array(
+      object({
+        documentId: id,
+        title: z.string(),
+        emoji: z.string(),
+        sharedTags: z.array(z.string()).max(2),
+        sharedTerms: z.array(z.string()).max(3),
+        sharedTarget: z.enum(['document', 'email', 'task', 'event']).nullable(),
+      }),
+    )
+    .max(5),
+});
+
 /** GET /documents/links?type=&id= — documents that link to a target. */
 export const documentMentions = object({
   mentions: z.array(
