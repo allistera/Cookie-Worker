@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { getEmailExpiry, putEmailExpiry } from '../src/emailExpiry.js';
+import { expectContract } from '../../../shared/test/contracts.js';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';
 const NOW = 1_800_000_000;
@@ -33,7 +34,11 @@ describe('getEmailExpiry', () => {
     'is off with the default days for unset or unusable settings (%j)',
     async (stored) => {
       const response = await getEmailExpiry(stubSql(stored), USER_ID);
-      expect(await response.json()).toEqual({ expiry: OFF, minDays: 1, maxDays: 365 });
+      expect(expectContract('emails.expiry', await response.json())).toEqual({
+        expiry: OFF,
+        minDays: 1,
+        maxDays: 365,
+      });
     },
   );
 
@@ -48,8 +53,16 @@ describe('putEmailExpiry', () => {
   test('starts the clock of a type that is switched on', async () => {
     const sql = stubSql();
     const expiry = { ...OFF, code: { enabled: true, days: 2 } };
-    const response = await putEmailExpiry(sql, USER_ID, { expiry });
-    expect(await response.json()).toEqual({ expiry, minDays: 1, maxDays: 365 });
+    const response = await putEmailExpiry(
+      sql,
+      USER_ID,
+      expectContract('emails.expiry.update.request', { expiry }),
+    );
+    expect(expectContract('emails.expiry.update', await response.json())).toEqual({
+      expiry,
+      minDays: 1,
+      maxDays: 365,
+    });
     expect(sql.calls[0]).toContain('FOR UPDATE');
     expect(sql.stored.code).toEqual({
       enabled: true,

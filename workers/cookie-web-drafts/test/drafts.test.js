@@ -9,6 +9,7 @@ import {
   updateDraft,
 } from '../src/drafts.js';
 import { createMockSql } from './helpers.js';
+import { expectContract } from '../../../shared/test/contracts.js';
 
 const DRAFT_ID = '11111111-1111-1111-1111-111111111111';
 const USER_ID = '99999999-9999-4999-8999-999999999999';
@@ -100,9 +101,13 @@ describe('isEmptyDraft', () => {
 describe('createDraft', () => {
   test('stores the first autosave and returns the id the composer reuses', async () => {
     const sql = createMockSql([[], [{ id: DRAFT_ID, updatedAt: '2026-09-03T10:00:00Z' }], []]);
-    const response = await createDraft(sql, USER_ID, draft());
+    const response = await createDraft(
+      sql,
+      USER_ID,
+      expectContract('drafts.save.request', draft()),
+    );
     expect(response.status).toBe(201);
-    expect((await response.json()).draft.id).toBe(DRAFT_ID);
+    expect(expectContract('drafts.create', await response.json()).draft.id).toBe(DRAFT_ID);
   });
 
   test('never creates a row for an untouched composer', async () => {
@@ -415,9 +420,12 @@ describe('listDrafts', () => {
 describe('setDraftStar', () => {
   test('stars the owner’s draft without touching its version', async () => {
     const sql = createMockSql([[{ id: DRAFT_ID, isStarred: true }]]);
-    const response = await setDraftStar(sql, USER_ID, DRAFT_ID, { starred: true });
+    const body = expectContract('drafts.star.request', { starred: true });
+    const response = await setDraftStar(sql, USER_ID, DRAFT_ID, body);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ draft: { id: DRAFT_ID, isStarred: true } });
+    expect(expectContract('drafts.star', await response.json())).toEqual({
+      draft: { id: DRAFT_ID, isStarred: true },
+    });
     expect(sql.calls[0].text).toContain('SET is_starred = ?');
     expect(sql.calls[0].text).not.toContain('updated_at');
     expect(sql.calls[0].values).toEqual([true, true, DRAFT_ID, USER_ID]);

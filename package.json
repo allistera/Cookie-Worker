@@ -17,7 +17,8 @@
     "knip": "knip && knip --production",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "deploy": "node scripts/workers.mjs deploy"
+    "deploy": "node scripts/workers.mjs deploy",
+    "contracts": "node scripts/contracts.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.5.0",

@@ -12,6 +12,7 @@ import {
   PURGE_LIMIT,
   purgeExpiredMail,
 } from '../../workers/mail-app-ingest/src/emailExpirySweep.js';
+import { expectContract } from '../../shared/test/contracts.js';
 
 const owner = crypto.randomUUID();
 const DAY = 86_400;
@@ -357,7 +358,10 @@ describe.skipIf(!hasTestDatabase())('email expiry on PostgreSQL', () => {
   it('tells the reader the type and date, until the owner keeps the email', async () => {
     const message = await arrive({ age: 10 });
     const open = async () =>
-      (await getMessage(sql, owner, message.id, { deferCalendar: true })).json();
+      expectContract(
+        'messages.get',
+        await (await getMessage(sql, owner, message.id, { deferCalendar: true })).json(),
+      );
     expect(await open()).toMatchObject({
       expiry_type: 'promotion',
       expires_at: at(daysAgo(-4)),
@@ -371,7 +375,10 @@ describe.skipIf(!hasTestDatabase())('email expiry on PostgreSQL', () => {
     expect((await open()).expires_at).not.toBeNull();
 
     const lookup = await getMessageExpiry(sql, owner, message.id);
-    expect(await lookup.json()).toEqual({ expiry_type: 'promotion', expires_at: at(daysAgo(-4)) });
+    expect(expectContract('messages.expiry', await lookup.json())).toEqual({
+      expiry_type: 'promotion',
+      expires_at: at(daysAgo(-4)),
+    });
     expect((await getMessageExpiry(sql, crypto.randomUUID(), message.id)).status).toBe(404);
 
     const kept = await patchMessage(sql, owner, { id: message.id, is_kept: true });

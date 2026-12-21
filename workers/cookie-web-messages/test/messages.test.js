@@ -8,6 +8,7 @@ import {
   recipientAddress,
 } from '../src/messages.js';
 import { createMockSql } from './helpers.js';
+import { expectContract } from '../../../shared/test/contracts.js';
 
 vi.mock('../../../shared/rate-limit.js', () => ({
   allowRequest: vi.fn().mockResolvedValue(true),
@@ -973,9 +974,10 @@ describe('patchMessage', () => {
         },
       ],
     ]);
-    const response = await patchMessage(sql, USER_ID, { id: MESSAGE_ID, is_starred: true });
+    const body = expectContract('messages.patch.request', { id: MESSAGE_ID, is_starred: true });
+    const response = await patchMessage(sql, USER_ID, body);
     expect(response.status).toBe(200);
-    expect((await response.json()).message.is_starred).toBe(true);
+    expect(expectContract('messages.patch', await response.json()).message.is_starred).toBe(true);
   });
 
   test('rejects a request with no id', async () => {

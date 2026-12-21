@@ -369,6 +369,27 @@ The eight Workers that `cookie-mcp` binds also expose a service-binding-only `In
 
 Each is on its own custom domain (`ai-api` / `automations-api` / `calendar-api` / `emails-api` / `send-api` / `labels-api` / `messages-api` / `search-api` / `tasks-api` / `notifications-api` / `receipts-api` `.infinitywave.online`, see each `wrangler.jsonc`), matching Cookie-Web's `src/lib/apiWorkers.js`. The `workers.dev` URLs stay enabled alongside for debugging.
 
+### API contracts
+
+What the Cookie Web API Workers return on their busiest routes (mail lists
+and search rows, message detail and PATCH, drafts, task items, documents with
+their versions and links, calendar events) is written down as zod schemas in
+[`shared/contracts/`](shared/contracts/index.js), with the request bodies the
+Workers validate. They are used in tests only: each Worker's tests, and the
+database suites (`*/test/contracts.database.test.js`) that build responses
+from real rows, check handler output with `expectContract(name, body)` from
+[`shared/test/contracts.js`](shared/test/contracts.js). Objects accept keys a
+schema does not name, so only the fields a client reads are pinned down.
+
+`npm run contracts` writes them as one JSON Schema bundle,
+[`contracts/api.schema.json`](contracts/api.schema.json), which Cookie-Web
+vendors to check the fixtures of its fake API (`scripts/localApi/`). A test
+fails while the committed bundle is stale.
+
+Changing a response shape therefore means three changes: the handler, its
+schema here (then `npm run contracts`), and Cookie-Web's fake API, which
+otherwise keeps its e2e tests green against the old shape.
+
 ### Worker placement
 
 The API Workers and `cookie-mcp` set `"placement": { "region": "aws:us-east-1" }`, the region of the Supabase database, so their `fetch` handlers run next to it instead of in the caller's data centre. Every request opens a Hyperdrive connection, and the driver spends two round trips on each parameterised statement (describe, then execute, with `prepare: false` in [`shared/db.js`](shared/db.js)). Run from Europe, a statement the database answers in a few milliseconds cost about 170 ms, and a lock taken inside a transaction was held that much longer per statement, which is how a handful of quick task deletes queued for two seconds on the owner's task lock (Sentry COOKIE-WEB-1X).

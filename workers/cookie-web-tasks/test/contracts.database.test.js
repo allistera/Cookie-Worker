@@ -1,0 +1,204 @@
+// The tasks Worker's task-item and document responses, built from real rows,
+// against the API contracts in shared/contracts.
+import postgres from 'postgres';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { insertUser } from '../../../test/database/fixtures.js';
+import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
+import { expectContract, expectContractResponse } from '../../../shared/test/contracts.js';
+import { createTaskItem, getTaskItems, updateTaskItem } from '../src/tasks/taskItems.js';
+import { createDocument, getDocuments, updateDocument } from '../src/documents/documents.js';
+import {
+  getDocumentVersions,
+  nameDocumentVersion,
+  renameDocumentVersion,
+  restoreDocumentVersion,
+} from '../src/documents/documentVersions.js';
+import {
+  getDocumentMentions,
+  getDocumentOutgoingLinks,
+} from '../src/documents/documentLinksApi.js';
+
+const USER = crypto.randomUUID();
+/** No Meilisearch: the best-effort syncs skip themselves. */
+const ENV = {};
+const DEPS = /** @type {any} */ ({ env: ENV });
+
+/** @param {string} path */
+const url = (path) => new URL(`https://tasks.example${path}`);
+
+describe.skipIf(!hasTestDatabase())('tasks Worker contracts on PostgreSQL', () => {
+  /** @type {Awaited<ReturnType<typeof createMigratedDatabase>>} */
+  let db;
+  /** @type {import('postgres').Sql} */
+  let sql;
+
+  beforeAll(async () => {
+    db = await createMigratedDatabase('tasks contracts');
+    sql = postgres(db.url, { max: 1, onnotice: () => undefined });
+    await insertUser(sql, { id: USER });
+  });
+  afterAll(async () => {
+    await sql?.end();
+    await db?.drop();
+  });
+
+  /** @param {Record<string, unknown>} fields */
+  async function createTask(fields) {
+    const body = expectContract('taskItems.create.request', fields);
+    const response = await createTaskItem(sql, USER, body, ENV);
+    expect(response.status).toBe(201);
+    return (await expectContractResponse('taskItems.create', response)).item;
+  }
+
+  /** @param {Record<string, unknown>} fields */
+  async function createDoc(fields) {
+    const response = await createDocument(sql, USER, { kind: 'document', ...fields }, DEPS, ENV);
+    expect(response.status).toBe(201);
+    return (await expectContractResponse('documents.create', response)).document;
+  }
+
+  it('task items: create, update, and the list, page, detail and calendar views', async () => {
+    const [project] = await sql`
+      INSERT INTO task_projects (user_id, name) VALUES (${USER}, 'Home') RETURNING id`;
+    const notes = await createDoc({ title: 'Meeting notes' });
+    const parent = await createTask({
+      content: 'Plan the trip',
+      description: 'Trains and hotels',
+      projectId: project.id,
+      dueDate: '2026-03-02',
+      dueTime: '09:30',
+      timeZone: 'Europe/London',
+      labels: ['travel'],
+      priority: 1,
+      sourceDocumentId: notes.id,
+    });
+    expect(parent.sourceDocument).toMatchObject({ id: notes.id });
+    const child = await createTask({ content: 'Book trains', parentId: parent.id });
+    const blocker = await createTask({ content: 'Ask for leave', projectId: project.id });
+    await sql`INSERT INTO task_dependencies (user_id, task_id, blocker_id)
+      VALUES (${USER}, ${parent.id}, ${blocker.id})`;
+    await createTask({
+      content: 'Water plants',
+      recurrence: 'every 3 days',
+      today: '2026-03-01',
+    });
+    await createTask({ kind: 'divider', content: 'Later', projectId: project.id });
+
+    const update = expectContract('taskItems.update.request', { id: child.id, completed: true });
+    const updated = await updateTaskItem(sql, USER, update, ENV);
+    expect(updated.status).toBe(200);
+    await expectContractResponse('taskItems.update', updated);
+
+    const list = await expectContractResponse(
+      'taskItems.list',
+      await getTaskItems(sql, USER, url(`/task-items?project=${project.id}`)),
+    );
+    expect(list.items.find((/** @type {any} */ item) => item.id === parent.id).blockedBy).toEqual([
+      { id: blocker.id, content: 'Ask for leave' },
+    ]);
+    await expectContractResponse(
+      'taskItems.list',
+      await getTaskItems(sql, USER, url('/task-items?project=today&date=2026-03-05')),
+    );
+    await expectContractResponse(
+      'taskItems.page',
+      await getTaskItems(sql, USER, url(`/task-items?view=page&project=${project.id}`)),
+    );
+    const detail = await expectContractResponse(
+      'taskItems.detail',
+      await getTaskItems(sql, USER, url(`/task-items?view=detail&id=${parent.id}`)),
+    );
+    expect(detail.counts).toEqual({ total: 1, done: 1 });
+    await expectContractResponse(
+      'taskItems.calendar',
+      await getTaskItems(
+        sql,
+        USER,
+        url('/task-items?view=calendar&from=2026-03-01&to=2026-03-31&completed=1'),
+      ),
+    );
+  });
+
+  it('documents: workspace, one document, page, meta, update, versions and links', async () => {
+    const [folder] = await sql`
+      INSERT INTO document_folders (user_id, title) VALUES (${USER}, 'Work') RETURNING id`;
+    const target = await createDoc({ title: 'Linked' });
+    const document = await createDoc({ title: 'Plan', folderId: folder.id });
+
+    const blocks = [
+      { id: 'b1', type: 'paragraph', data: { text: 'Hello' } },
+      {
+        id: 'b2',
+        type: 'paragraph',
+        data: { text: `See <a href="/documents/${target.id}">x</a>` },
+      },
+    ];
+    const update = expectContract('documents.update.request', {
+      id: document.id,
+      title: 'Plan for March',
+      blocks,
+      tags: ['work'],
+      properties: [{ id: 'status', name: 'Status', type: 'text', value: 'Draft' }],
+      color: '#1a73e8',
+      starred: true,
+      updatedAt: document.updated_at,
+      source: 'ai',
+    });
+    const updated = await updateDocument(sql, USER, update, DEPS, ENV);
+    expect(updated.status).toBe(200);
+    await expectContractResponse('documents.update', updated);
+
+    const get = (/** @type {string} */ path) => getDocuments(sql, USER, url(path), DEPS);
+    await expectContractResponse('documents.workspace', await get('/documents'));
+    const one = await expectContractResponse(
+      'documents.get',
+      await get(`/documents?id=${document.id}`),
+    );
+    expect(one.document.blocks.length).toBeGreaterThan(0);
+    await expectContractResponse('documents.page', await get('/documents?view=page'));
+    // Search hydrates Meilisearch's hits from Postgres; the hits are stubbed.
+    const searched = await getDocuments(sql, USER, url('/documents?q=plan'), {
+      ...DEPS,
+      hybridSearch: async () => [{ id: document.id }, { id: target.id }],
+    });
+    const found = await expectContractResponse('documents.search', searched);
+    expect(found.documents).toHaveLength(2);
+    const meta = await expectContractResponse('documents.meta', await get('/documents?view=meta'));
+    await expectContractResponse(
+      'documents.meta',
+      await get(`/documents?view=meta&version=${meta.version}`),
+    );
+
+    const named = await nameDocumentVersion(sql, USER, { document: document.id, name: 'Kickoff' });
+    expect(named.status).toBe(201);
+    const { version } = await expectContractResponse('documents.versions.name', named);
+    const versions = await expectContractResponse(
+      'documents.versions.list',
+      await getDocumentVersions(sql, USER, url(`/documents/versions?document=${document.id}`)),
+    );
+    expect(versions.versions).toEqual([expect.objectContaining({ id: version.id })]);
+    await expectContractResponse(
+      'documents.versions.get',
+      await getDocumentVersions(sql, USER, url(`/documents/versions?id=${version.id}`)),
+    );
+    await expectContractResponse(
+      'documents.versions.rename',
+      await renameDocumentVersion(sql, USER, { id: version.id, name: null }),
+    );
+    await expectContractResponse(
+      'documents.versions.restore',
+      await restoreDocumentVersion(sql, USER, { id: version.id }, DEPS, ENV),
+    );
+
+    const mentions = await expectContractResponse(
+      'documents.links.mentions',
+      await getDocumentMentions(sql, USER, url(`/documents/links?type=document&id=${target.id}`)),
+    );
+    const outgoing = await expectContractResponse(
+      'documents.links.outgoing',
+      await getDocumentOutgoingLinks(sql, USER, url(`/documents/links?document=${document.id}`)),
+    );
+    expect(mentions.mentions).toEqual([expect.objectContaining({ documentId: document.id })]);
+    expect(outgoing.links).toEqual([expect.objectContaining({ id: target.id, exists: true })]);
+  });
+});
