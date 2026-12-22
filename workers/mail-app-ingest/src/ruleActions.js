@@ -72,10 +72,11 @@ export async function loadRuleActions(tx, ruleIds) {
  *
  * Tags and mark done run on any mail, as they always have. Every other action
  * runs only on mail that is screened in (screening_status = 'allowed') from a
- * sender the owner has not blocked. A stored time zone the runtime does not
- * know (renamed in tzdata, say) falls back to UTC rather than failing the
- * transaction. In the store phase, tasks are held as rule_task_followups rows
- * until the spam verdict is known.
+ * sender the owner has not blocked, inside a savepoint, so a failing one is
+ * logged and dropped while the message still stores. A stored time zone the
+ * runtime does not know (renamed in tzdata, say) falls back to UTC. In the
+ * store phase, tasks are held as rule_task_followups rows until the spam
+ * verdict is known.
  *
  * @param {import('postgres').TransactionSql} tx
  * @param {{userId: string, messageUuid: string, timeZone: string, phase: 'store' | 'enrich'}} ctx
@@ -118,39 +119,67 @@ export async function applyRulePlan(tx, ctx, plan) {
   `;
   if (!gate?.eligible) return;
 
-  if (changesMessage) {
-    const timeZone = validInvitationTimeZone(ctx.timeZone) ?? 'UTC';
-    // Snooze wakes at 08:00 local time, the given number of days after the
-    // local date the mail arrived on. Mail already done is not snoozed.
-    await tx`
-      UPDATE messages m
-      SET is_starred = m.is_starred OR ${plan.star},
-          category_id = COALESCE(
-            (SELECT c.id FROM email_categories c
-             WHERE c.id = ${plan.categoryId}::uuid AND c.user_id = ${userId}),
-            m.category_id
-          ),
-          scheduled_for = CASE
-            WHEN ${plan.snoozeDays}::int IS NULL OR m.is_archived THEN m.scheduled_for
-            ELSE ((COALESCE(m.released_at, m.created_at) AT TIME ZONE ${timeZone})::date
-                  + ${plan.snoozeDays}::int + time '08:00') AT TIME ZONE ${timeZone}
-          END,
-          rule_expiry_type = COALESCE(${plan.expiryType}::text, m.rule_expiry_type)
-      WHERE m.id = ${messageUuid} AND m.user_id = ${userId}
-    `;
-  }
+  // The new actions run in a savepoint: one that fails (a time zone this
+  // database's tzdata lacks, a broken notification table) loses only these
+  // actions, never the message the storage transaction is writing.
+  try {
+    await tx.savepoint(async (sp) => {
+      if (changesMessage) {
+        const timeZone = ruleTimeZone(ctx.timeZone);
+        // Snooze wakes at 08:00 local time, the given number of days after the
+        // local date the mail arrived on. Mail already done is not snoozed.
+        await sp`
+          UPDATE messages m
+          SET is_starred = m.is_starred OR ${plan.star},
+              category_id = COALESCE(
+                (SELECT c.id FROM email_categories c
+                 WHERE c.id = ${plan.categoryId}::uuid AND c.user_id = ${userId}),
+                m.category_id
+              ),
+              scheduled_for = CASE
+                WHEN ${plan.snoozeDays}::int IS NULL OR m.is_archived THEN m.scheduled_for
+                ELSE ((COALESCE(m.released_at, m.created_at) AT TIME ZONE ${timeZone})::date
+                      + ${plan.snoozeDays}::int + time '08:00') AT TIME ZONE ${timeZone}
+              END,
+              rule_expiry_type = COALESCE(${plan.expiryType}::text, m.rule_expiry_type)
+          WHERE m.id = ${messageUuid} AND m.user_id = ${userId}
+        `;
+      }
 
-  if (holdsTasks) {
-    for (const task of plan.tasks) {
-      await tx`
-        INSERT INTO rule_task_followups (user_id, message_id, action_id)
-        VALUES (${userId}, ${messageUuid}, ${task.actionId})
-        ON CONFLICT (message_id, action_id) DO NOTHING
-      `;
-    }
-  }
+      if (holdsTasks) {
+        for (const task of plan.tasks) {
+          await sp`
+            INSERT INTO rule_task_followups (user_id, message_id, action_id)
+            VALUES (${userId}, ${messageUuid}, ${task.actionId})
+            ON CONFLICT (message_id, action_id) DO NOTHING
+          `;
+        }
+      }
 
-  if (plan.push) await forcePush(tx, userId, messageUuid);
+      if (plan.push) await forcePush(sp, userId, messageUuid);
+    });
+  } catch (error) {
+    console.log(
+      JSON.stringify({
+        event: 'rule_actions_failed',
+        message_id: messageUuid,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
+}
+
+/**
+ * The rule's stored IANA zone, or UTC when the runtime does not know it. The
+ * stored name goes to SQL as written: Intl canonicalises some names to older
+ * aliases (Asia/Kolkata to Asia/Calcutta) that the database's tzdata may not
+ * have. UTC offsets such as '+05:30' are refused because Postgres reads them
+ * POSIX-style, with the sign reversed.
+ * @param {string} value
+ * @returns {string}
+ */
+function ruleTimeZone(value) {
+  return validInvitationTimeZone(value) && !/^[+-]/.test(value) ? value : 'UTC';
 }
 
 /**
