@@ -175,8 +175,11 @@ NULL, position int)`, with a CHECK per type that exactly its parameters are
 ## Rollout
 
 Migration first (Worker deploy refuses unapplied migrations), then
-mail-app-ingest, cookie-web-labels, cookie-web-notifications, cookie-web-ai
+cookie-web-labels, mail-app-ingest, cookie-web-notifications, cookie-web-ai
 — one at a time, checked with real traffic — then Cookie-Web.
+cookie-web-labels goes first because the old labels Worker writes only the
+legacy action/label_id columns, which the new mail-app-ingest no longer reads,
+so a rule edited in between would be ignored.
 
 ## Left to the builder
 
