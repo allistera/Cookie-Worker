@@ -32,8 +32,14 @@
 -- only its action row (label_rule_actions.label_id cascades) and nulls the
 -- mirror. Existing rules are backfilled with one action each.
 --
--- Deploy: additive, so Workers built before it keep working. Apply it before
--- deploying mail-app-ingest, cookie-web-labels and cookie-web-notifications.
+-- Deploy: Workers built before it keep working, but it is not purely
+-- additive. Moving the label_id foreign key from CASCADE to SET NULL changes
+-- what deleting a label does: the rule is no longer deleted with it, and is
+-- left without that label's action (a rule whose only action that was keeps
+-- existing and does nothing). Apply it first, then deploy cookie-web-labels,
+-- mail-app-ingest, cookie-web-notifications and cookie-web-ai, in that order:
+-- the old labels PATCH writes only the legacy columns, which the new ingest
+-- no longer reads for a rule that has action rows.
 BEGIN;
 
 ALTER TABLE public.label_rules
