@@ -21,6 +21,14 @@ function sourceDocumentColumn(sql) {
       WHERE d.id = t.source_document_id AND d.user_id = t.user_id) AS "sourceDocument",`;
 }
 
+// The commitment a task was made from (Commitments in Tasks), with the email
+// it was found in, as {id, messageId, subject}, or null.
+function sourceCommitmentColumn(sql) {
+  return sql`(SELECT jsonb_build_object('id', c.id, 'messageId', m.id, 'subject', m.subject)
+      FROM commitments c JOIN messages m ON m.id = c.message_id
+      WHERE c.id = t.source_commitment_id AND c.user_id = t.user_id) AS "sourceCommitment",`;
+}
+
 function columns(sql, full = false) {
   return sql`t.id, t.kind, t.project_id AS "projectId", t.parent_id AS "parentId", t.content,
     ${full ? sql`t.description` : sql`left(t.description, 240)`} AS description,
@@ -29,6 +37,7 @@ function columns(sql, full = false) {
     t.today_position AS "todayPosition", t.completed_at AS "completedAt", t.created_at AS "createdAt",
     ${blockedByColumn(sql)},
     ${full ? sourceDocumentColumn(sql) : sql``}
+    ${full ? sourceCommitmentColumn(sql) : sql``}
     to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time`;
 }
 

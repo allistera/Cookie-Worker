@@ -2,7 +2,7 @@
 // against the API contracts in shared/contracts.
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { insertUser } from '../../../test/database/fixtures.js';
+import { insertMessage, insertThread, insertUser } from '../../../test/database/fixtures.js';
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { expectContract, expectContractResponse } from '../../../shared/test/contracts.js';
 import { createTaskItem, getTaskItems, updateTaskItem } from '../src/tasks/taskItems.js';
@@ -118,6 +118,37 @@ describe.skipIf(!hasTestDatabase())('tasks Worker contracts on PostgreSQL', () =
         url('/task-items?view=calendar&from=2026-03-01&to=2026-03-31&completed=1'),
       ),
     );
+  });
+
+  it('a task made from a commitment links back to its email and completes it', async () => {
+    const thread = await insertThread(sql, { user_id: USER });
+    const message = await insertMessage(sql, { user_id: USER, thread_id: thread, subject: 'Deck' });
+    const [commitment] = await sql`
+      INSERT INTO commitments (user_id, message_id, quote, due_on)
+      VALUES (${USER}, ${message}, 'I will send the deck', '2026-03-04') RETURNING id`;
+    const task = await createTask({
+      content: 'I will send the deck',
+      dueDate: '2026-03-04',
+      sourceCommitmentId: commitment.id,
+    });
+    const link = { id: commitment.id, messageId: message, subject: 'Deck' };
+    expect(task.sourceCommitment).toEqual(link);
+    const detail = await expectContractResponse(
+      'taskItems.detail',
+      await getTaskItems(sql, USER, url(`/task-items?view=detail&id=${task.id}`)),
+    );
+    expect(detail.item.sourceCommitment).toEqual(link);
+    const again = await createTaskItem(
+      sql,
+      USER,
+      { content: 'Again', sourceCommitmentId: commitment.id },
+      ENV,
+    );
+    expect(again.status).toBe(409);
+    const done = await updateTaskItem(sql, USER, { id: task.id, completed: true }, ENV);
+    expect(done.status).toBe(200);
+    const [row] = await sql`SELECT status FROM commitments WHERE id = ${commitment.id}`;
+    expect(row.status).toBe('completed');
   });
 
   it('suggests only unconnected notes owned by this user, even for stale index hits', async () => {

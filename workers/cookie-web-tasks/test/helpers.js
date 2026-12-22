@@ -14,7 +14,7 @@ import { vi } from 'vitest';
  * an escaped-identifier marker without touching the call log or queue,
  * matching the real driver: resolving an identifier isn't a round trip.
  *
- * @param {unknown[][]} results
+ * @param {(unknown[] | Error)[]} results rows per query, or an Error the query rejects with
  * @returns {any} Shaped like postgres.js's Sql, loosely typed so tests can
  *   pass it wherever the real thing is expected.
  */
@@ -52,7 +52,9 @@ export function createMockSql(results = []) {
     }
     // A fragment is part of the query's text, not one of its parameters.
     calls.push({ text, values: values.filter((value) => !value?.__fragment) });
-    return Promise.resolve(queue.length ? queue.shift() : []);
+    const result = queue.length ? queue.shift() : [];
+    // An Error queued in place of rows is the driver refusing the query.
+    return result instanceof Error ? Promise.reject(result) : Promise.resolve(result);
   });
   sql.json = vi.fn((/** @type {any} */ value) => ({ __json: value }));
   sql.array = vi.fn((/** @type {any} */ value) => ({ __array: value }));

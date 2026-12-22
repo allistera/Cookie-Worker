@@ -105,6 +105,12 @@ describe('commitments', () => {
     expect(await response.json()).toEqual({ commitments: [] });
     expect(mockQuery.mock.calls.flat()).toContain('user-1');
   });
+  test('names the task each commitment was made into', async () => {
+    await worker.fetch(request(path), env, ctx);
+    const text = mockQuery.mock.calls.map(([strings]) => [].concat(strings).join('?')).join('\n');
+    expect(text).toContain('source_commitment_id = c.id');
+    expect(text).toContain('"taskId"');
+  });
   test('rejects invalid changes, missing credentials and unsupported methods', async () => {
     const patch = await worker.fetch(
       request(path, {
