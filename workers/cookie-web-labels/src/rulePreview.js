@@ -1,5 +1,5 @@
 import {
-  ownsPreviewLabel,
+  ownsPreviewTargets,
   previewJson,
   previewMessage,
   previewOptions,
@@ -55,7 +55,7 @@ export async function previewRule(sql, userId, body) {
     !['all', 'any'].includes(body.match_type)
   )
     return previewJson({ error: 'Choose an action and valid rule conditions.' }, 400);
-  if (!(await ownsPreviewLabel(sql, userId, options.labelId)))
+  if (!(await ownsPreviewTargets(sql, userId, options.actions)))
     return previewJson({ error: 'Label not found.' }, 404);
   const join = body.match_type === 'any' ? sql`OR` : sql`AND`;
   const filter = conditions

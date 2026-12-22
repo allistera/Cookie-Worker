@@ -5,7 +5,7 @@ import {
   confidentRuleMatch,
 } from '../../../shared/emailClassification.js';
 import {
-  ownsPreviewLabel,
+  ownsPreviewTargets,
   previewJson,
   previewMessage,
   previewOptions,
@@ -25,7 +25,7 @@ export async function handleRulePreview(sql, userId, body, env, claimQuota) {
   const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
   if (!options || body.kind !== 'ai' || !prompt || prompt.length > 500 || body.conditions?.length)
     return previewJson({ error: 'Choose an action and describe the mail to match.' }, 400);
-  if (!(await ownsPreviewLabel(sql, userId, options.labelId)))
+  if (!(await ownsPreviewTargets(sql, userId, options.actions)))
     return previewJson({ error: 'Label not found.' }, 404);
 
   const { rows, nextCursor } = await previewPage(
