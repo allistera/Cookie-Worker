@@ -12,6 +12,8 @@ async function list(sql, userId) {
   const rows = await sql`
     SELECT c.id, c.status, c.quote, to_char(c.due_on, 'YYYY-MM-DD') AS "dueOn",
            c.completed_by IS NOT NULL AS "autoCompleted",
+           (SELECT t.id FROM task_items t
+            WHERE t.source_commitment_id = c.id AND t.user_id = c.user_id) AS "taskId",
            json_build_object('id', m.id, 'subject', m.subject, 'sent_at', m.sent_at,
              'from_name', m.from_name, 'from_address', m.from_address,
              'recipients', json_build_object('to', m.recipients->'to', 'cc', m.recipients->'cc'),

@@ -338,23 +338,63 @@ async function createTaskItemUnlocked(sql, userId, body, env) {
     if (!sourceDocument) return Response.json({ error: 'Document not found' }, { status: 404 });
   }
 
+  // The commitment this task was made from (Commitments in Tasks). Only the
+  // caller's own, and only one task per commitment: the unique index refuses
+  // a second made at the same moment.
+  const sourceCommitmentId = body?.sourceCommitmentId ?? null;
+  /** @type {any} */
+  let sourceCommitment = null;
+  if (sourceCommitmentId !== null) {
+    [sourceCommitment] = validId(sourceCommitmentId)
+      ? await sql`
+          SELECT c.id, c.status, m.id AS "messageId", m.subject,
+                 EXISTS (SELECT FROM task_items t WHERE t.source_commitment_id = c.id) AS taken
+          FROM commitments c JOIN messages m ON m.id = c.message_id
+          WHERE c.id = ${sourceCommitmentId} AND c.user_id = ${userId}`
+      : [];
+    if (!sourceCommitment) return Response.json({ error: 'Commitment not found' }, { status: 404 });
+    if (sourceCommitment.taken) return commitmentTaken();
+    // One finished or dismissed since the list was read would come back as
+    // open work.
+    if (sourceCommitment.status !== 'open') {
+      return Response.json({ error: 'This commitment is no longer open' }, { status: 409 });
+    }
+  }
+
   await registerTaskLabels(sql, userId, metadata.labels);
-  const [item] = await sql`
-    INSERT INTO task_items (user_id, project_id, parent_id, content, description, due_date, priority, recurrence, due_time, time_zone, labels, duration_minutes, source_document_id)
-    VALUES (${userId}, ${projectId}, ${parentId}, ${content}, ${description}, ${dueDate}, ${priority}, ${recurrence}, ${metadata.dueTime}::time, ${metadata.timeZone}, ${metadata.labels}::text[], ${durationMinutes}, ${sourceDocumentId})
+  /** @type {any} */
+  let item;
+  try {
+    [item] = await sql`
+    INSERT INTO task_items (user_id, project_id, parent_id, content, description, due_date, priority, recurrence, due_time, time_zone, labels, duration_minutes, source_document_id, source_commitment_id)
+    VALUES (${userId}, ${projectId}, ${parentId}, ${content}, ${description}, ${dueDate}, ${priority}, ${recurrence}, ${metadata.dueTime}::time, ${metadata.timeZone}, ${metadata.labels}::text[], ${durationMinutes}, ${sourceDocumentId}, ${sourceCommitmentId})
     RETURNING id, kind, project_id AS "projectId", parent_id AS "parentId", content, description, recurrence,
               to_char(due_time, 'HH24:MI') AS "dueTime", time_zone AS "timeZone", duration_minutes AS "durationMinutes", labels,
               to_char(due_date, 'YYYY-MM-DD') AS "dueDate", priority, position,
               today_position AS "todayPosition", completed_at AS "completedAt",
               created_at AS "createdAt"
   `;
+  } catch (error) {
+    if (/** @type {any} */ (error)?.constraint_name === 'task_items_source_commitment_idx') {
+      return commitmentTaken();
+    }
+    throw error;
+  }
   // Best-effort: a sub-task lands on its parent's search document (the sync
   // walks up to the root), a top-level task gets its own.
   await syncTaskItemToMeili(sql, env, item.id);
   // Named as the detail read names it, so the panel can link to the notes
   // without reading the task again.
   if (sourceDocument) item.sourceDocument = { id: sourceDocument.id, title: sourceDocument.title };
+  if (sourceCommitment) {
+    const { id, messageId, subject } = sourceCommitment;
+    item.sourceCommitment = { id, messageId, subject };
+  }
   return Response.json({ item }, { status: 201 });
+}
+
+function commitmentTaken() {
+  return Response.json({ error: 'This commitment already has a task' }, { status: 409 });
 }
 
 /**

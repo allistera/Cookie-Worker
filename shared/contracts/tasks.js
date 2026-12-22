@@ -33,12 +33,16 @@ const dependencyFields = {
 };
 
 const sourceDocument = object({ id, title: z.string() }).nullable();
+/** The commitment a task was made from, and the email it was found in. */
+const sourceCommitment = object({ id, messageId: id, subject: z.string().nullable() }).nullable();
 
 /** POST /task-items and PATCH /task-items: {item}. */
 const taskItem = object({
   ...taskItemFields,
   // POST only, when the task was suggested from a document.
   sourceDocument: sourceDocument.optional(),
+  // POST only, when the task was made from a commitment.
+  sourceCommitment: sourceCommitment.optional(),
 });
 
 const listedTaskItem = object({ ...taskItemFields, ...dependencyFields });
@@ -52,7 +56,12 @@ export const taskItemsPage = object({
   nextCursor,
 });
 
-const detailedTaskItem = object({ ...taskItemFields, ...dependencyFields, sourceDocument });
+const detailedTaskItem = object({
+  ...taskItemFields,
+  ...dependencyFields,
+  sourceDocument,
+  sourceCommitment,
+});
 
 /** GET /task-items?view=detail&id= — one task, its sub-tasks and their progress. */
 export const taskItemDetail = object({
@@ -111,6 +120,7 @@ export const taskItemCreateRequest = object({
   // A divider placed after this top-level task.
   afterId: id.optional(),
   sourceDocumentId: id.nullable().optional(),
+  sourceCommitmentId: id.nullable().optional(),
 });
 
 /** PATCH /task-items body */

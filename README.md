@@ -163,6 +163,24 @@ The scan and its changes commit together, so failed requests can be retried.
 A promise stays on file past the scan window and later replies can close it.
 Hard-deleting its source removes the record.
 
+### Commitments as tasks
+
+`migrations/0147_task_source_commitment.sql` lets a commitment become a task.
+Apply it before deploying `cookie-web-tasks` and `cookie-web-messages`.
+
+- `POST /task-items` accepts `sourceCommitmentId`. It answers 404 for a
+  commitment that is not the caller's, and 409 when the commitment already has
+  a task or is no longer open. The created item and `view=detail` carry
+  `sourceCommitment: { id, messageId, subject }`.
+- `GET /messages/commitments` gives each record `taskId`, the task made from
+  it, or `null`.
+- A trigger keeps the two in step on every path, Todoist sync included.
+  Completing the task, or an occurrence of a repeating one, completes an open
+  commitment. Reopening the task reopens the commitment only if the task
+  completed it. A commitment closed by later mail or by hand stays closed, and
+  a dismissed one is left alone. Deleting the task brings
+  the commitment back. Deleting the commitment keeps the task without the link.
+
 To run the PostgreSQL tests, run `npm run test:db -- commitment` (see
 [Database tests](#database-tests)). The tests use simulated model responses.
 

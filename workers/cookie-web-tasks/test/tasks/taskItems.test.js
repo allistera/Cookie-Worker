@@ -154,7 +154,7 @@ describe('POST /task-items', () => {
     const durationOf = async (/** @type {any} */ body) => {
       const sql = createMockSql([[{ id: ITEM_ID, projectId: null, content: 'Ship it' }]]);
       await createTaskItem(sql, USER_ID, { content: 'Ship it', ...body });
-      return sql.calls.find((call) => call.text.includes('INSERT INTO task_items')).values.at(-2);
+      return sql.calls.find((call) => call.text.includes('INSERT INTO task_items')).values.at(-3);
     };
 
     expect(await durationOf({})).toBe(30);
@@ -1363,7 +1363,7 @@ describe('estimated task duration', () => {
       expect(response.status).toBe(201);
       expect((await response.json()).item.durationMinutes).toBe(durationMinutes);
       expect(sql.calls[0].text).toContain('duration_minutes');
-      expect(sql.calls[0].values.at(-2)).toBe(durationMinutes);
+      expect(sql.calls[0].values.at(-3)).toBe(durationMinutes);
     },
   );
 
@@ -1482,7 +1482,7 @@ describe('a task made from a document', () => {
     expect(sql.calls[0].text).toContain('FROM documents');
     expect(sql.calls[0].values).toEqual([DOCUMENT_ID, USER_ID]);
     expect(sql.calls[1].text).toContain('source_document_id');
-    expect(sql.calls[1].values.at(-1)).toBe(DOCUMENT_ID);
+    expect(sql.calls[1].values.at(-2)).toBe(DOCUMENT_ID);
   });
 
   it('has no source unless one is named', async () => {
@@ -1500,5 +1500,90 @@ describe('a task made from a document', () => {
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: 'Document not found' });
     expect(sql.calls).toHaveLength(reads);
+  });
+});
+
+describe('a task made from a commitment', () => {
+  const COMMITMENT_ID = '88888888-8888-4888-8888-888888888888';
+  const MESSAGE_ID = '77777777-7777-4777-8777-777777777777';
+  const found = {
+    id: COMMITMENT_ID,
+    messageId: MESSAGE_ID,
+    subject: 'Deck',
+    status: 'open',
+    taken: false,
+  };
+
+  it('remembers the commitment it was made from', async () => {
+    const sql = createMockSql([[found], [{ id: ITEM_ID, content: 'Send the deck' }]]);
+    const response = await createTaskItem(sql, USER_ID, {
+      content: 'Send the deck',
+      sourceCommitmentId: COMMITMENT_ID,
+    });
+    expect(response.status).toBe(201);
+    expect((await response.json()).item.sourceCommitment).toEqual({
+      id: COMMITMENT_ID,
+      messageId: MESSAGE_ID,
+      subject: 'Deck',
+    });
+    expect(sql.calls[0].text).toContain('FROM commitments');
+    expect(sql.calls[0].values).toContain(COMMITMENT_ID);
+    expect(sql.calls[0].values).toContain(USER_ID);
+    expect(sql.calls[1].text).toContain('source_commitment_id');
+    expect(sql.calls[1].values.at(-1)).toBe(COMMITMENT_ID);
+  });
+
+  it('has no commitment unless one is named', async () => {
+    const sql = createMockSql([[{ id: ITEM_ID, content: 'Send it' }]]);
+    await createTaskItem(sql, USER_ID, { content: 'Send it' });
+    expect(sql.calls[0].text).toContain('source_commitment_id');
+    expect(sql.calls[0].values.at(-1)).toBeNull();
+  });
+
+  it.each([
+    ['a commitment that is not the caller’s', COMMITMENT_ID, 1],
+    ['an id that is not one', 'nope', 0],
+  ])('refuses %s', async (_name, sourceCommitmentId, reads) => {
+    const sql = createMockSql([[]]);
+    const response = await createTaskItem(sql, USER_ID, { content: 'Send it', sourceCommitmentId });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Commitment not found' });
+    expect(sql.calls).toHaveLength(reads);
+  });
+
+  it('refuses a commitment that already has a task', async () => {
+    const sql = createMockSql([[{ ...found, taken: true }]]);
+    const response = await createTaskItem(sql, USER_ID, {
+      content: 'Send it',
+      sourceCommitmentId: COMMITMENT_ID,
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'This commitment already has a task' });
+    expect(sql.calls).toHaveLength(1);
+  });
+
+  it.each(['completed', 'dismissed'])('refuses a commitment that is %s', async (status) => {
+    const sql = createMockSql([[{ ...found, status }]]);
+    const response = await createTaskItem(sql, USER_ID, {
+      content: 'Send it',
+      sourceCommitmentId: COMMITMENT_ID,
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'This commitment is no longer open' });
+    expect(sql.calls).toHaveLength(1);
+  });
+
+  it('refuses the second of two tasks made at once', async () => {
+    const race = Object.assign(new Error('duplicate key'), {
+      code: '23505',
+      constraint_name: 'task_items_source_commitment_idx',
+    });
+    const sql = createMockSql([[found], race]);
+    const response = await createTaskItem(sql, USER_ID, {
+      content: 'Send it',
+      sourceCommitmentId: COMMITMENT_ID,
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'This commitment already has a task' });
   });
 });
