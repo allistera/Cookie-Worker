@@ -1,3 +1,6 @@
+import { mergeRulePlans } from '../../../shared/ruleActions.js';
+import { applyRulePlan, loadRuleActions } from './ruleActions.js';
+
 /**
  * Deterministic tag rules: subject/body/from/to conditions a user defines in
  * Cookie-Web, matched against every inbound message. Unlike AI auto-tagging,
@@ -62,67 +65,55 @@ export function matchesRule(record, rule) {
 }
 
 /**
- * Fetches the user's enabled conditions rules and applies every match.
- * `apply_label` tags the message; `mark_done` archives it (the same terminal
- * state the reader "Done" action sets). Runs inside the caller's storage
- * transaction so a rule either lands with the message or not at all — a null
- * label_id must never be inserted into message_labels (NOT NULL), which would
- * roll back the whole ingest. Prompt-defined rules (label_rules.kind = 'ai')
- * have no condition rows, so the inner join leaves them out here; enrich.js
- * evaluates those with the classifier.
+ * Fetches the user's enabled conditions rules and applies every match as one
+ * plan: the matched rules' actions are merged in rule creation order (later
+ * scalars win, and mark done cancels any snooze or push) and applied by
+ * applyRulePlan. Runs inside the caller's storage transaction so a rule either
+ * lands with the message or not at all. Prompt-defined rules
+ * (label_rules.kind = 'ai') have no condition rows, so the inner join leaves
+ * them out here; enrich.js evaluates those with the classifier.
  *
  * @param {import('postgres').TransactionSql} tx
  * @param {string} userId
  * @param {string} messageUuid
  * @param {any} record
- * @returns {Promise<number>} number of rules that matched and applied
+ * @returns {Promise<number>} number of matched rules that had an action to apply
  */
 export async function applyLabelRules(tx, userId, messageUuid, record) {
   const rows = await tx`
-    SELECT r.id AS rule_id, r.label_id, r.action, r.match_type,
-           c.field, c.operator, c.value
+    SELECT r.id AS rule_id, r.match_type, c.field, c.operator, c.value
     FROM label_rules r
     JOIN label_rule_conditions c ON c.rule_id = r.id
     WHERE r.user_id = ${userId} AND r.enabled
-    ORDER BY r.id, c.position
+    ORDER BY r.created_at, r.id, c.position
   `;
 
-  /** @type {Map<string, {id: string, labelId: string | null, action: string, matchType: string, conditions: {field: string, operator: string, value: string}[]}>} */
+  /** @type {Map<string, {id: string, matchType: string, conditions: {field: string, operator: string, value: string}[]}>} */
   const rules = new Map();
   for (const row of rows) {
     let rule = rules.get(row.rule_id);
     if (!rule) {
-      rule = {
-        id: row.rule_id,
-        labelId: row.label_id,
-        action: row.action || 'apply_label',
-        matchType: row.match_type,
-        conditions: [],
-      };
+      rule = { id: row.rule_id, matchType: row.match_type, conditions: [] };
       rules.set(row.rule_id, rule);
     }
     rule.conditions.push({ field: row.field, operator: row.operator, value: row.value });
   }
 
-  let applied = 0;
-  for (const rule of rules.values()) {
-    if (!matchesRule(record, rule)) continue;
-    if (rule.action === 'mark_done') {
-      await tx`
-        UPDATE messages
-        SET is_archived = true, is_unread = false
-        WHERE id = ${messageUuid} AND user_id = ${userId}
-      `;
-      applied += 1;
-      continue;
-    }
-    if (!rule.labelId) continue;
-    await tx`
-      INSERT INTO message_labels (message_id, label_id, source, rule_id)
-      VALUES (${messageUuid}, ${rule.labelId}, 'rule', ${rule.id})
-      ON CONFLICT (message_id, label_id) DO NOTHING
-    `;
-    applied += 1;
-  }
-  return applied;
+  const matched = [...rules.values()].filter((rule) => matchesRule(record, rule));
+  if (!matched.length) return 0;
+  const loaded = await loadRuleActions(
+    tx,
+    matched.map((rule) => rule.id),
+  );
+  const acting = matched
+    .map((rule) => ({ id: rule.id, actions: loaded.get(rule.id)?.actions ?? [] }))
+    .filter((rule) => rule.actions.length > 0);
+  if (!acting.length) return 0;
+
+  const plan = mergeRulePlans(acting);
+  // Snooze is the only store-time action that reads a time zone: use the
+  // zone of the rule whose snooze survived the merge.
+  const timeZone = (plan.snoozeRuleId && loaded.get(plan.snoozeRuleId)?.timeZone) || 'UTC';
+  await applyRulePlan(tx, { userId, messageUuid, timeZone, phase: 'store' }, plan);
+  return acting.length;
 }

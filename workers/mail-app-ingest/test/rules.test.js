@@ -156,8 +156,7 @@ describe('applyLabelRules', () => {
       q.text.includes('INSERT INTO message_labels'),
     );
     expect(inserts).toHaveLength(1);
-    expect(inserts[0].values).toEqual(['message-1', 'label-1', 'rule-1']);
-    expect(inserts[0].text).toContain("'rule'");
+    expect(inserts[0].values).toEqual(['message-1', 'rule', 'rule-1', 'label-1', 'user-1']);
   });
 
   test('groups multiple conditions under one rule and evaluates match_type', async () => {

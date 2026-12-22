@@ -17,7 +17,7 @@ export function fakeMessage(raw, options = {}) {
 }
 
 /**
- * @param {{lookupRows?: unknown[], transactionRejects?: boolean, messageInsertReturns?: unknown[], ruleRows?: unknown[], aiRuleRows?: unknown[], labelRows?: unknown[], categoryRows?: unknown[], enrichmentStateRows?: unknown[], lockedAiRows?: unknown[], importanceRows?: unknown[], systemLabelRows?: unknown[]}} [options]
+ * @param {{lookupRows?: unknown[], transactionRejects?: boolean, messageInsertReturns?: unknown[], ruleRows?: any[], ruleActionRows?: unknown[], aiRuleRows?: unknown[], labelRows?: unknown[], categoryRows?: unknown[], enrichmentStateRows?: unknown[], lockedAiRows?: unknown[], importanceRows?: unknown[], systemLabelRows?: unknown[]}} [options]
  * @returns {any}
  */
 export function createMockSql(options = {}) {
@@ -73,6 +73,22 @@ export function createMockSql(options = {}) {
       }
       if (query.text.includes('FROM email_categories')) {
         return Promise.resolve(options.categoryRows ?? []);
+      }
+      // Rule actions. By default every rule in ruleRows has no action rows, so
+      // its legacy action/label_id columns stand in.
+      if (query.text.includes('label_rule_actions')) {
+        return Promise.resolve(
+          options.ruleActionRows ??
+            [...new Map((options.ruleRows ?? []).map((row) => [row.rule_id, row])).values()].map(
+              (row) => ({
+                rule_id: row.rule_id,
+                time_zone: 'UTC',
+                legacy_action: row.action ?? 'apply_label',
+                legacy_label_id: row.label_id,
+                type: null,
+              }),
+            ),
+        );
       }
       if (query.text.includes('FROM label_rules')) {
         return Promise.resolve(
