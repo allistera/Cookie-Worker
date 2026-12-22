@@ -1253,6 +1253,18 @@ After the first deployment, configure the domain's Cloudflare Email Routing catc
 
 See [RUNBOOK.md](RUNBOOK.md) for deployment checks, AI recovery, secret rotation, and rollback.
 
+### Habit tracking
+
+Apply `0144_task_habits.sql` before deploying `cookie-web-tasks`. The authenticated `GET /task-habits` response contains the caller's habits, dated schedules and ordered completion dates. `POST /task-habits` accepts a name, ISO weekdays in `days` (Monday 1 through Sunday 7), an IANA `timeZone` and an optional local `startDate`. `PATCH /task-habits/:id` takes the name, days, time zone, `paused` and current revision. Earlier schedules remain available to interpret past check-ins.
+
+`PUT /task-habits/:id/completion` sets `completed` for one scheduled `date` through the caller's local today. Include the time zone and schedule revision. The operation is idempotent and returns the updated habit. `DELETE /task-habits/:id` requires the revision and removes its history. Stale revisions return 409.
+
+### Task templates
+
+Apply `0143_task_templates.sql` before deploying `cookie-web-tasks`. The authenticated `/task-templates` routes store an ordered outline per template and owner. GET lists summaries, GET by ID reads an outline, POST saves a new one, and PATCH and DELETE by ID require the current revision. POST `/task-templates/capture` accepts selected task IDs and returns editable steps including descendants without writing data.
+
+POST `/task-templates/:id/apply` accepts the revision, a destination `projectId` (null for Inbox) and a local `startDate` for dated steps. It validates ownership and creates the group and any missing labels in one transaction. Each step belongs to the nearest preceding task one level up. The response includes the created root IDs and total row count. Only committed roots enter the search sync queue. Stale revisions return 409.
+
 ### Task recurrence
 
 Apply migration `0066_task_items_recurrence.sql` before deploying
