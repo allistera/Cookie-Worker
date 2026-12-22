@@ -16,10 +16,25 @@ export function createMockSql(results = []) {
   /** @type {{text: string, values: unknown[]}[]} */
   const calls = [];
 
+  // Like postgres.js, a query runs only when awaited, so a fragment nested in
+  // another query (never awaited itself) consumes no result. Its text is
+  // inlined into the query that uses it.
   /** @type {any} */
   const sql = vi.fn((strings, ...values) => {
-    calls.push({ text: strings.join('?'), values });
-    return Promise.resolve(queue.length ? queue.shift() : []);
+    const text = strings.reduce(
+      (/** @type {string} */ out, /** @type {string} */ part, /** @type {number} */ i) =>
+        out + (i ? (values[i - 1]?.mockFragment ?? '?') : '') + part,
+      '',
+    );
+    const query = {
+      mockFragment: text,
+      /** @param {(value: unknown) => unknown} resolve @param {(error: unknown) => unknown} [reject] */
+      then(resolve, reject) {
+        calls.push({ text, values: values.filter((value) => !value?.mockFragment) });
+        return Promise.resolve(queue.length ? queue.shift() : []).then(resolve, reject);
+      },
+    };
+    return query;
   });
   sql.begin = vi.fn(async (/** @type {(sql: any) => unknown} */ callback) => callback(sql));
   sql.end = vi.fn(async () => undefined);

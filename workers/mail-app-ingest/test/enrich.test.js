@@ -360,13 +360,16 @@ describe('AI enrichment', () => {
       (query) =>
         query.text.includes('INSERT INTO message_labels') && query.text.includes('rule_id'),
     );
+    // The label must still be the owner's (no enrichment state rows here, so
+    // no owner id).
     expect(ruleLabel.values).toEqual([
       'message-1',
-      labelId,
       0.92,
       AI_MODEL,
       PROMPT_VERSION,
       'rule-1',
+      labelId,
+      undefined,
     ]);
     expect(ruleLabel.text).toContain("'ai'");
     expect(
@@ -603,7 +606,10 @@ describe('AI enrichment', () => {
 
     const statements = sql.transactions[0].map((query) => query.text);
     expect(statements[0]).toContain('FOR UPDATE');
-    expect(statements).toHaveLength(1);
+    // Nothing of the classification is written; only the held rule tasks are
+    // released, with the verdict the user gave.
+    expect(statements.slice(1).every((text) => text.includes('rule_task_followups'))).toBe(true);
+    expect(statements.slice(1)).not.toHaveLength(0);
     expect(result).toEqual({
       verdict: 'inbox',
       selectedLabels: 0,
@@ -631,7 +637,37 @@ describe('AI enrichment', () => {
     expect(result.verdict).toBe('spam');
     expect(result.changed).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
-    expect(sql.transactions).toHaveLength(0);
+    // The only write releases the held rule tasks, with the user's verdict.
+    expect(sql.transactions).toHaveLength(1);
+    const statements = sql.transactions[0];
+    expect(statements.map((query) => query.text).join('\n')).toContain(
+      'DELETE FROM rule_task_followups',
+    );
+    expect(statements.some((query) => query.text.includes('INSERT INTO task_items'))).toBe(false);
+  });
+
+  test('a release that fails on the user-ruled path is logged, not thrown', async () => {
+    const sql = createMockSql({
+      enrichmentStateRows: [{ status: 'completed', spam_verdict: 'inbox', provider: 'user' }],
+      transactionRejects: true,
+    });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    const result = await enrichMessage(
+      sql,
+      { messageId: '<id>', fromAddress: 'sender@example.com', subject: 'Hi', bodyText: 'Body' },
+      'message-1',
+      'key',
+    );
+
+    expect(result).toMatchObject({ verdict: 'inbox', changed: false });
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'rule_actions_failed',
+        message_id: 'message-1',
+        error: 'transaction failed',
+      }),
+    );
   });
 
   test('a failed classification cannot flip a user verdict to failed', async () => {

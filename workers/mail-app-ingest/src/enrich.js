@@ -7,6 +7,8 @@ import { ResponsesApiError } from '../../../shared/openai.js';
 import { ensurePaperTrailLabel } from '../../../shared/paperTrailLabel.js';
 import { retryWithBackoff } from '../../../shared/retry.js';
 import { ensureSpamLabel } from '../../../shared/spamLabel.js';
+import { mergeRulePlans } from '../../../shared/ruleActions.js';
+import { applyRulePlan, loadRuleActions, releaseHeldTasks } from './ruleActions.js';
 
 import {
   AI_MODEL,
@@ -108,7 +110,7 @@ function confidentExpiryType(expiry) {
 }
 
 /**
- * @typedef {{id: string, prompt: string, action: string, label_id: string | null}} AiRule
+ * @typedef {{id: string, prompt: string}} AiRule
  */
 
 /**
@@ -140,9 +142,9 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
     `,
     // Prompt-defined rules ride along with label auto-tagging in the same
     // model call; conditions rules were already applied when the message was
-    // stored (rules.js).
+    // stored (rules.js). Their actions load once the matches are known.
     sql`
-      SELECT r.id, r.prompt, r.action, r.label_id
+      SELECT r.id, r.prompt
       FROM label_rules r
       JOIN messages m ON m.user_id = r.user_id
       WHERE m.id = ${messageUuid} AND r.enabled AND r.kind = 'ai'
@@ -185,12 +187,7 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
   /** @type {AiRule[]} */
   const aiRules = aiRuleRows
     .filter((rule) => typeof rule.prompt === 'string' && rule.prompt.trim())
-    .map((rule) => ({
-      id: String(rule.id),
-      prompt: String(rule.prompt),
-      action: String(rule.action || 'apply_label'),
-      label_id: rule.label_id ? String(rule.label_id) : null,
-    }));
+    .map((rule) => ({ id: String(rule.id), prompt: String(rule.prompt) }));
   const state = stateRows[0] ?? {};
   let verdict = state.spam_verdict || 'inbox';
   let selectedLabels = 0;
@@ -201,6 +198,21 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
   // itself once the message is indexed, so this function never re-runs for
   // that reason).
   if (state.status === 'completed' || state.provider === 'user') {
+    // The owner ruled on spam before classification ran, so the tasks that
+    // conditions rules held at storage time go by their verdict.
+    if (state.provider === 'user') {
+      await sql
+        .begin((tx) => releaseHeldTasks(tx, messageUuid, verdict))
+        .catch((/** @type {unknown} */ error) => {
+          console.log(
+            JSON.stringify({
+              event: 'rule_actions_failed',
+              message_id: messageUuid,
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+        });
+    }
     return { verdict, selectedLabels, matchedRules, changed: false };
   }
 
@@ -222,15 +234,18 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
     const selectedCategoryId = allowedCategoryIds.has(classification.category_id)
       ? classification.category_id
       : null;
-    const rulesById = new Map(aiRules.map((rule) => [rule.id, rule]));
     // Delivery can still store the other enrichment fields if the rules
     // array is missing. A simulator cannot report a result in that case.
-    const matched = (Array.isArray(classification.rules) ? classification.rules : [])
-      .filter((match) => rulesById.has(match.id) && confidentRuleMatch(match.confidence))
-      .map((match) => ({
-        .../** @type {AiRule} */ (rulesById.get(match.id)),
-        confidence: match.confidence,
-      }));
+    /** @type {Map<string, number>} */
+    const confidences = new Map();
+    for (const match of Array.isArray(classification.rules) ? classification.rules : []) {
+      if (confidentRuleMatch(match.confidence)) confidences.set(match.id, match.confidence);
+    }
+    // In creation order, the order conditions rules apply in, so the later
+    // rule's scalar actions win the same way.
+    const matched = aiRules
+      .filter((rule) => confidences.has(rule.id))
+      .map((rule) => ({ ...rule, confidence: /** @type {number} */ (confidences.get(rule.id)) }));
     const score = Math.max(0, Math.min(1, classification.spam_score));
     verdict =
       classification.spam_verdict === 'spam'
@@ -249,6 +264,8 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
     matchedRules = matched.length;
 
     let superseded = false;
+    /** @type {string | null} */
+    let completedVerdict = null;
     await sql.begin(async (tx) => {
       // A user report or "Not spam" from the reader (cookie-web-messages
       // stamps the row provider = 'user') can commit while classification is
@@ -257,10 +274,21 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
       // a cleared Spam pill cannot come back — or the user's transaction
       // queues behind this one and has the last word.
       const [current] = await tx`
-        SELECT provider FROM message_ai WHERE message_id = ${messageUuid} FOR UPDATE
+        SELECT provider, status, spam_verdict
+        FROM message_ai WHERE message_id = ${messageUuid} FOR UPDATE
       `;
       if (current?.provider === 'user') {
         superseded = true;
+        await releaseHeldTasks(tx, messageUuid, current.spam_verdict || 'inbox');
+        return;
+      }
+      // An overlapping run (the inline one outlasting the recovery sweep's
+      // two-minute lease, or the other way round) already committed while
+      // this one waited on the lock. Its writes stand: repeating them would
+      // create every AI-rule task a second time, since task_items has no key
+      // to dedupe on.
+      if (current?.status === 'completed') {
+        completedVerdict = current.spam_verdict || 'inbox';
         return;
       }
       await tx`DELETE FROM message_labels WHERE message_id = ${messageUuid} AND source = 'ai'`;
@@ -279,33 +307,17 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
           ON CONFLICT (message_id, label_id) DO NOTHING
         `;
       }
+      if (matched.length > 0)
+        await applyAiRules(tx, state.user_id, messageUuid, matched, verdict, model);
       if (selectedCategoryId) {
         // Realtime can let the owner choose a category before enrichment
         // finishes. Only fill an empty category so their explicit choice has
-        // the final say without needing a second provenance column.
+        // the final say without needing a second provenance column. A
+        // matching AI rule's category went in first, so it beats this pick.
         await tx`
           UPDATE messages
           SET category_id = ${selectedCategoryId}
           WHERE id = ${messageUuid} AND category_id IS NULL
-        `;
-      }
-      // Matched AI rules act like their conditions counterparts (rules.js),
-      // except their labels are source = 'ai' (they came from the model and
-      // are rebuilt with the other AI labels) and carry the rule as provenance.
-      for (const rule of matched) {
-        if (rule.action === 'mark_done') {
-          await tx`
-            UPDATE messages
-            SET is_archived = true, is_unread = false
-            WHERE id = ${messageUuid}
-          `;
-          continue;
-        }
-        if (!rule.label_id) continue;
-        await tx`
-          INSERT INTO message_labels (message_id, label_id, source, confidence, model, prompt_version, rule_id)
-          VALUES (${messageUuid}, ${rule.label_id}, 'ai', ${rule.confidence}, ${model}, ${PROMPT_VERSION}, ${rule.id})
-          ON CONFLICT (message_id, label_id) DO NOTHING
         `;
       }
       if (paperTrail) {
@@ -360,7 +372,14 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
       // Without the mark a failed post-classification sync would strand the
       // message in the index as unlabelled and not-spam, permanently.
       await tx`UPDATE messages SET search_indexed_at = NULL WHERE id = ${messageUuid}`;
+      await releaseHeldTasks(tx, messageUuid, verdict);
     });
+    if (completedVerdict !== null) {
+      console.log(
+        JSON.stringify({ event: 'ai_enrichment_already_completed', message_id: record.messageId }),
+      );
+      return { verdict: completedVerdict, selectedLabels: 0, matchedRules: 0, changed: false };
+    }
     if (superseded) {
       console.log(
         JSON.stringify({ event: 'ai_enrichment_superseded', message_id: record.messageId }),
@@ -407,4 +426,64 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
     `.catch(() => undefined);
     throw error;
   }
+}
+
+/**
+ * Matched AI rules act like their conditions counterparts (rules.js) through
+ * the same plan, except their labels are source = 'ai' (they came from the
+ * model and are rebuilt with the other AI labels) and carry the rule and its
+ * match confidence as provenance. Spam gets no task or push. Mail already done gets
+ * no snooze or push.
+ *
+ * @param {import('postgres').TransactionSql} tx
+ * @param {string} userId
+ * @param {string} messageUuid
+ * @param {(AiRule & {confidence: number})[]} matched
+ * @param {string} verdict
+ * @param {string} model
+ */
+async function applyAiRules(tx, userId, messageUuid, matched, verdict, model) {
+  const loaded = await loadRuleActions(
+    tx,
+    matched.map((rule) => rule.id),
+  );
+  const plan = mergeRulePlans(
+    matched.map((rule) => ({ id: rule.id, actions: loaded.get(rule.id)?.actions ?? [] })),
+  );
+  const [message] = await tx`
+    SELECT is_archived FROM messages WHERE id = ${messageUuid} AND user_id = ${userId} FOR UPDATE
+  `;
+  if (message?.is_archived) {
+    plan.snoozeDays = null;
+    plan.snoozeRuleId = null;
+    plan.push = false;
+  }
+  // Spam gets no task and no push: the notification queries refuse spam
+  // anyway, but a forced event would still send the realtime ping.
+  if (verdict === 'spam') {
+    plan.tasks = [];
+    plan.push = false;
+  }
+  const confidences = new Map(matched.map((rule) => [rule.id, rule.confidence]));
+  for (const { labelId, ruleId } of plan.labels) {
+    await tx`
+      INSERT INTO message_labels (message_id, label_id, source, confidence, model, prompt_version, rule_id)
+      SELECT ${messageUuid}, l.id, 'ai', ${confidences.get(ruleId) ?? null}, ${model}, ${PROMPT_VERSION}, ${ruleId}
+      FROM labels l WHERE l.id = ${labelId} AND l.user_id = ${userId}
+      ON CONFLICT (message_id, label_id) DO NOTHING
+    `;
+  }
+  /** @type {Map<string, string>} */
+  const ruleTimeZones = new Map([...loaded].map(([id, rule]) => [id, rule.timeZone]));
+  await applyRulePlan(
+    tx,
+    {
+      userId,
+      messageUuid,
+      timeZone: (plan.snoozeRuleId && ruleTimeZones.get(plan.snoozeRuleId)) || 'UTC',
+      ruleTimeZones,
+      phase: 'enrich',
+    },
+    { ...plan, labels: [] },
+  );
 }

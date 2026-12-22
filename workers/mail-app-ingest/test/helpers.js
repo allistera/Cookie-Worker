@@ -17,7 +17,7 @@ export function fakeMessage(raw, options = {}) {
 }
 
 /**
- * @param {{lookupRows?: unknown[], transactionRejects?: boolean, messageInsertReturns?: unknown[], ruleRows?: unknown[], aiRuleRows?: unknown[], labelRows?: unknown[], categoryRows?: unknown[], enrichmentStateRows?: unknown[], lockedAiRows?: unknown[], importanceRows?: unknown[], systemLabelRows?: unknown[]}} [options]
+ * @param {{lookupRows?: unknown[], transactionRejects?: boolean, messageInsertReturns?: unknown[], ruleRows?: any[], ruleActionRows?: unknown[], aiRuleRows?: any[], labelRows?: unknown[], categoryRows?: unknown[], enrichmentStateRows?: unknown[], lockedAiRows?: unknown[], importanceRows?: unknown[], systemLabelRows?: unknown[]}} [options]
  * @returns {any}
  */
 export function createMockSql(options = {}) {
@@ -74,6 +74,24 @@ export function createMockSql(options = {}) {
       if (query.text.includes('FROM email_categories')) {
         return Promise.resolve(options.categoryRows ?? []);
       }
+      // Rule actions. By default every rule in ruleRows and aiRuleRows has no
+      // action rows, so its legacy action/label_id columns stand in.
+      if (query.text.includes('label_rule_actions')) {
+        const rules = [
+          ...(options.ruleRows ?? []),
+          ...(options.aiRuleRows ?? []).map((row) => ({ ...row, rule_id: row.id })),
+        ];
+        return Promise.resolve(
+          options.ruleActionRows ??
+            [...new Map(rules.map((row) => [row.rule_id, row])).values()].map((row) => ({
+              rule_id: row.rule_id,
+              time_zone: 'UTC',
+              legacy_action: row.action ?? 'apply_label',
+              legacy_label_id: row.label_id,
+              type: null,
+            })),
+        );
+      }
       if (query.text.includes('FROM label_rules')) {
         return Promise.resolve(
           query.text.includes("r.kind = 'ai'")
@@ -95,6 +113,9 @@ export function createMockSql(options = {}) {
     // Mirrors postgres.js's sql.json: marks a value to be sent as a real jsonb
     // parameter instead of pre-stringifying it into a jsonb string scalar.
     fn.json = (value) => ({ __pgJson: value });
+    // Mirrors postgres.js tx.savepoint: the callback's statements land in the
+    // same batch.
+    fn.savepoint = async (callback) => callback(fn);
     return fn;
   };
 

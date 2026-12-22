@@ -1001,6 +1001,10 @@ describe('scheduled recovery', () => {
     expect(recoveryQuery).toContain('ai.enrichment_attempts < ?');
     const recoveryCall = sql.mock.calls.find((call) => call[0].join('?') === recoveryQuery);
     expect(recoveryCall.slice(1)).toContain(MAX_ENRICHMENT_ATTEMPTS);
+    // The stale held-task release runs in the same tick.
+    expect(
+      sql.mock.calls.some((call) => call[0].join('?').includes('FROM rule_task_followups f')),
+    ).toBe(true);
     expect(recoveryQuery).not.toContain('embedding');
     expect(recoveryCall.slice(1)).toContain(RECOVERY_BATCH_SIZE);
   });

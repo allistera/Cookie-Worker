@@ -67,13 +67,13 @@ export async function purgeExpiredMail(env, deps = {}) {
               FROM message_ai ai
               JOIN messages m ON m.id = ai.message_id
               JOIN users u ON u.id = m.user_id
-              WHERE ai.expiry_type IS NOT NULL
+              WHERE COALESCE(m.rule_expiry_type, ai.expiry_type) IS NOT NULL
                 AND m.expiry_armed_at IS NULL
                 -- All implied by message_expiry_due(), but cheap: they spare
                 -- the function call for mail that cannot expire, which is
                 -- all of it for an owner who has every type switched off.
                 AND NOT m.is_deleted AND NOT m.is_kept AND NOT m.is_starred
-                AND u.prefs -> 'emailExpiry' -> ai.expiry_type -> 'enabled' = 'true'::jsonb
+                AND u.prefs -> 'emailExpiry' -> COALESCE(m.rule_expiry_type, ai.expiry_type) -> 'enabled' = 'true'::jsonb
                 AND message_expiry_due(m.id) IS NOT NULL
               LIMIT ${ARM_LIMIT}
               FOR UPDATE OF m SKIP LOCKED

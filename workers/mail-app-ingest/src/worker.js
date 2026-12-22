@@ -19,6 +19,7 @@ import { purgeExpiredSpam } from './spamRetentionSweep.js';
 import { purgeExpiredDrafts } from './draftRetentionSweep.js';
 import { purgeExpiredMail } from './emailExpirySweep.js';
 import { purgeExpiredNotificationEvents } from './notificationEventsSweep.js';
+import { sweepStaleHeldTasks } from './heldTaskSweep.js';
 import { runInboundHealthChecks } from './inboundHealth.js';
 import { runDbHealthChecks } from './dbHealth.js';
 import { createSql, endSql } from '../../../shared/db.js';
@@ -390,6 +391,7 @@ const worker = {
           purgeExpiredDrafts(env, { createSql }),
           purgeExpiredMail(env, { createSql }),
           purgeExpiredNotificationEvents(env, { createSql }),
+          sweepStaleHeldTasks(env, { createSql }),
         ]);
         ctx.waitUntil(sweeps);
         for (const result of await sweeps) {

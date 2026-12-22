@@ -95,7 +95,7 @@ describe('storeEmail', () => {
     const ruleInsert = sql.transactions[0].find((q) =>
       q.text.includes('INSERT INTO message_labels'),
     );
-    expect(ruleInsert.values).toEqual([result.messageUuid, 'label-1', 'rule-1']);
+    expect(ruleInsert.values).toEqual([result.messageUuid, 'rule', 'rule-1', 'label-1', 'user-1']);
   });
 
   test('returns duplicate without writing', async () => {

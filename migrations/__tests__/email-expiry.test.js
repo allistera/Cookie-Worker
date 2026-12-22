@@ -104,6 +104,17 @@ describe.skipIf(!hasTestDatabase())('email expiry on PostgreSQL', () => {
     expect(row.search_indexed_at).toBeNull();
   });
 
+  it('arms and deletes mail whose expiry type a rule set, with no AI type', async () => {
+    await settings({ code: { ...ON, days: 1 }, promotion: { ...ON, enabled: false } });
+    const unseen = await arrive({ type: null, rule_expiry_type: 'code', armed: null });
+    await sweep();
+    const [row] = await sql`SELECT expiry_armed_at FROM messages WHERE id = ${unseen.id}`;
+    expect(row.expiry_armed_at).not.toBeNull();
+    const due = await arrive({ type: null, rule_expiry_type: 'code', armed: 3 });
+    await sweep();
+    expect(await Promise.all([unseen, due].map(isDeleted))).toEqual([false, true]);
+  });
+
   it('uses each type’s own setting', async () => {
     await settings({ code: { ...ON, days: 1 }, promotion: { ...ON, enabled: false } });
     expect(await expiresAt(await arrive({ type: 'code' }))).toBe(daysAgo(19));

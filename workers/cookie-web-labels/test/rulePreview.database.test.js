@@ -149,6 +149,120 @@ describe.skipIf(!hasTestDatabase())('rule simulator against stored mail', () => 
       expect((await previewRule(sql, owner, { ...draft, ...bad })).status).toBe(400);
   });
 
+  /** @param {string} name @param {string} [user] @param {string} [kind] */
+  async function label(name, user = owner, kind = 'user') {
+    const [row] =
+      await sql`INSERT INTO labels (name,user_id,kind) VALUES (${name},${user},${kind}) RETURNING id`;
+    return row.id;
+  }
+
+  /** @param {string} name @param {string} [user] */
+  async function category(name, user = owner) {
+    const [row] = await sql`
+      INSERT INTO email_categories (user_id,name,color) VALUES (${user},${name},'#1a73e8') RETURNING id`;
+    return row.id;
+  }
+
+  /** @param {any[]} actions */
+  function withActions(actions) {
+    return { kind: 'conditions', match_type: 'all', conditions: [condition], actions };
+  }
+
+  it('preview counts star+tag as applied only when both hold', async () => {
+    const bills = await label('Bills');
+    const both = await message({ is_starred: true });
+    const starOnly = await message({ is_starred: true });
+    const tagOnly = await message();
+    await message();
+    await sql`INSERT INTO message_labels (label_id,message_id) VALUES (${bills},${both}),(${bills},${tagOnly})`;
+    const result = await read(
+      await previewRule(
+        sql,
+        owner,
+        withActions([{ type: 'apply_label', label_id: bills }, { type: 'star' }]),
+      ),
+    );
+    expect(result).toMatchObject({ total: 4, affected: 3 });
+    const applied = Object.fromEntries(result.matches.map((row) => [row.id, row.alreadyApplied]));
+    expect(applied).toMatchObject({ [both]: true, [starOnly]: false, [tagOnly]: false });
+    expect(result.matches[0]).not.toHaveProperty('paper_trail');
+  });
+
+  it('preview checks category and done, and ignores snooze, task and push', async () => {
+    const work = await category('Work');
+    const inCategory = await message({ category_id: work, is_archived: true, is_unread: false });
+    await message({ category_id: work });
+    await message({ is_archived: true, is_unread: false });
+    const actions = [
+      { type: 'set_category', category_id: work },
+      { type: 'mark_done' },
+      { type: 'create_task', task_due: 'today' },
+    ];
+    const result = await read(await previewRule(sql, owner, withActions(actions)));
+    expect(result).toMatchObject({ total: 3, affected: 2 });
+    expect(result.matches.map((row) => row.alreadyApplied).sort()).toEqual([false, false, true]);
+    expect(result.matches.find((row) => row.id === inCategory).alreadyApplied).toBe(true);
+    const snoozed = await read(
+      await previewRule(sql, owner, withActions([{ type: 'snooze', days: 3 }])),
+    );
+    expect(snoozed).toMatchObject({ total: 3, affected: 3 });
+  });
+
+  it('preview of push-only rule affects every match', async () => {
+    await message({ is_starred: true, is_archived: true, is_unread: false });
+    await message();
+    const result = await read(await previewRule(sql, owner, withActions([{ type: 'send_push' }])));
+    expect(result).toMatchObject({ total: 2, affected: 2 });
+    expect(result.matches.every((row) => row.alreadyApplied === false)).toBe(true);
+  });
+
+  it('preview flags Paper Trail for expiry rules', async () => {
+    const paperTrail = await label('Paper Trail', owner, 'system');
+    const lookalike = await label('Receipts');
+    const kept = await message();
+    const userTagged = await message();
+    const plain = await message();
+    await sql`INSERT INTO message_labels (label_id,message_id) VALUES (${paperTrail},${kept}),(${lookalike},${userTagged})`;
+    const result = await read(
+      await previewRule(sql, owner, withActions([{ type: 'set_expiry', expiry_type: 'code' }])),
+    );
+    const flags = Object.fromEntries(result.matches.map((row) => [row.id, row.paper_trail]));
+    expect(flags).toEqual({ [kept]: true, [userTagged]: false, [plain]: false });
+    expect(result).toMatchObject({ total: 3, affected: 3 });
+  });
+
+  it('rejects invalid actions and targets the caller does not own', async () => {
+    await message();
+    const foreignLabel = await label('Theirs', other);
+    const foreignCategory = await category('Theirs', other);
+    const system = await label('Paper Trail', owner, 'system');
+    for (const actions of [
+      [],
+      [{ type: 'mark_done' }, { type: 'snooze', days: 2 }],
+      [{ type: 'snooze', days: 31 }],
+      [{ type: 'forward' }],
+    ])
+      expect((await previewRule(sql, owner, withActions(actions))).status).toBe(400);
+    for (const actions of [
+      [{ type: 'apply_label', label_id: foreignLabel }],
+      [{ type: 'apply_label', label_id: system }],
+      [{ type: 'set_category', category_id: foreignCategory }],
+      [{ type: 'star' }, { type: 'set_category', category_id: crypto.randomUUID() }],
+    ]) {
+      const response = await previewRule(sql, owner, withActions(actions));
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'Label not found.' });
+    }
+    const quota = vi.fn().mockResolvedValue(null);
+    const aiForeign = {
+      kind: 'ai',
+      prompt: 'Bills',
+      actions: [{ type: 'set_category', category_id: foreignCategory }],
+    };
+    expect((await handleRulePreview(sql, owner, aiForeign, env, quota)).status).toBe(404);
+    expect(quota).not.toHaveBeenCalled();
+  });
+
   it('limits AI to each requested batch and accepts only confident matches for this draft', async () => {
     for (let index = 0; index < 6; index++)
       await message({
