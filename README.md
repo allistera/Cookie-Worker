@@ -999,7 +999,7 @@ Apply migrations `0093_todoist_sync.sql`, `0094_todoist_sync_options.sql`, `0095
 
 ### Reminders
 
-Apply `0146_reminders.sql` before deploying `cookie-web-notifications`, then deploy Cookie-Web. No additional secrets or triggers are needed. Settings → Notifications uses `GET /reminders` and `PUT /reminders` with `{ eventMinutes, taskDue, timeZone }`. Event lead time is null (off) or 5, 10, 15, 30 or 60 minutes. Both kinds start off. Cookie calendar events use the saved IANA zone. Open tasks use their own due time and zone. All-day events, date-only tasks and live Google calendars are excluded.
+Apply `0146_reminders.sql`, deploy `cookie-web-calendar` to preserve subscribed event IDs across refreshes, then deploy `cookie-web-notifications` and Cookie-Web. No additional secrets or triggers are needed. Settings → Notifications uses `GET /reminders` and `PUT /reminders` with `{ eventMinutes, taskDue, timeZone }`. Event lead time is null (off) or 5, 10, 15, 30 or 60 minutes. Both kinds start off. Cookie calendar events use the saved IANA zone. Open tasks use their own due time and zone. All-day events, date-only tasks and live Google calendars are excluded.
 
 The minute cron checks the last five minutes, expands recurring events and queues each local occurrence once. Delivery rechecks the source and preferences. Private Realtime pings carry only the reminder ID. An open browser with notifications enabled claims and acknowledges it via `POST /reminder-event`. ntfy publishes independently through the enabled subscription. Failed attempts retry on subsequent ticks until the five-minute window closes. Expired keys are retained for a day to cover repeated clock hours.
 

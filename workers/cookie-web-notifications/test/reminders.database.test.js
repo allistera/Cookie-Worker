@@ -8,6 +8,7 @@ import {
   dueReminders,
   reminderSettings,
 } from '../src/reminders.js';
+import { syncCalendarSubscription } from '../../cookie-web-calendar/src/calendarSync.js';
 import { stubPublicDns } from './helpers.js';
 
 test('uses real minutes across midnight and DST, and checks each recurrence', () => {
@@ -110,10 +111,58 @@ test.skipIf(!hasTestDatabase())(
       });
       await sql`UPDATE reminder_events SET claimed_until = null`;
       await sql`UPDATE task_items SET completed_at = now() WHERE content = 'Finish'`;
+      // An edit after enqueue must refresh the pending schedule without
+      // resending a successful ntfy push for the same occurrence.
+      await sql`UPDATE calendar_events SET recurrence_rule = 'DAILY;UNTIL=2099-01-01'
+        WHERE id = ${event.source_id}`;
+      expect((await claim(event)).status).toBe(204);
+      await run();
+      expect((await claim(event)).status).toBe(200);
+      await sql`UPDATE reminder_events SET claimed_until = null`;
       await sql`DELETE FROM calendar_events WHERE id = ${event.source_id}`;
       for (const row of rows) expect((await claim(row)).status).toBe(204);
       await run();
       expect(fetchImpl).toHaveBeenCalledTimes(3);
+
+      // Exercise a subscription refresh inside the delivery window, with
+      // a title change and more simultaneous alerts than one mail batch.
+      const start =
+        new Date(Date.now() + 10 * 60000).toISOString().slice(0, 16).replace(/[-:]/g, '') + '00Z';
+      const sync = (title) =>
+        syncCalendarSubscription(
+          sql,
+          calendar.id,
+          user,
+          'https://example.com/feed.ics',
+          async () => ({
+            status: 200,
+            body: new TextEncoder().encode(
+              [
+                'BEGIN:VCALENDAR',
+                'VERSION:2.0',
+                'BEGIN:VEVENT',
+                'UID:review@example.com',
+                'DTSTART:' + start,
+                'DURATION:PT30M',
+                'SUMMARY:' + title,
+                'END:VEVENT',
+                'END:VCALENDAR',
+              ].join('\r\n'),
+            ),
+          }),
+        );
+      expect(await sync('Standup')).toMatchObject({ ok: true, count: 1 });
+      await sql`INSERT INTO task_items (user_id, content, due_date, due_time, time_zone)
+        SELECT ${user}, 'Task ' || n, current_date, date_trunc('minute',now())::time, 'UTC'
+        FROM generate_series(1, 25) n`;
+      await run();
+      expect(fetchImpl).toHaveBeenCalledTimes(29);
+      const [feed] = await sql`SELECT id FROM calendar_events WHERE title = 'Standup'`;
+      expect(await sync('Daily standup')).toMatchObject({ ok: true, count: 1 });
+      const [updated] = await sql`SELECT id FROM calendar_events WHERE title = 'Daily standup'`;
+      expect(updated.id).toBe(feed.id);
+      await run();
+      expect(fetchImpl).toHaveBeenCalledTimes(29);
     } finally {
       vi.unstubAllGlobals();
       await sql.end();

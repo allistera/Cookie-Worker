@@ -447,6 +447,9 @@ function parseEvents(icsText, windowStart, now, windowEnd) {
           start: occurrence.time,
           duration: occurrence.durationMinutes,
           all_day: occurrence.allDay,
+          ...(!occurrence.allDay && typeof value.uid === 'string' && value.uid.length <= 1024
+            ? { uid: value.uid }
+            : {}),
         });
         added += 1;
       }
@@ -479,11 +482,27 @@ async function recordSyncError(sql, calendarId, error) {
   return { ok: false, error: clientMessage };
 }
 
-// Re-syncing replaces every event in the calendar wholesale rather than
-// diffing against the previous fetch — subscribed calendars are entirely
-// sync-owned, so there's no local edit state to preserve across a resync,
-// and a full replace is far simpler than tracking per-occurrence identity
-// against an external feed that has none.
+// Keep links and reminder keys stable when the same feed occurrence is
+// imported again. For pre-migration rows and feeds without a UID, match
+// by title at the same time. Each previous ID can be used only once.
+/** @param {any[]} previous @param {any[]} rows */
+function reuseOccurrenceIds(previous, rows) {
+  const ids = new Map();
+  for (const old of previous) {
+    if (old.all_day) continue;
+    const key = JSON.stringify([old.date, old.start, old.uid, old.uid ? null : old.title]);
+    if (!ids.has(key)) ids.set(key, []);
+    ids.get(key).push(old.id);
+  }
+  for (const row of rows) {
+    if (row.all_day) continue;
+    const id =
+      (row.uid && ids.get(JSON.stringify([row.date, row.start, row.uid, null]))?.pop()) ||
+      ids.get(JSON.stringify([row.date, row.start, null, row.title]))?.pop();
+    if (id) row.id = id;
+  }
+}
+
 // `request` is an injectable seam over the pinned public-HTTPS boundary so
 // tests can script feed responses without mocking the safe-https module.
 /**
@@ -527,7 +546,10 @@ export async function syncCalendarSubscription(
       // user_id isn't authorization here (callers own the calendar id); it
       // lets the composite (user_id, calendar) index serve the delete —
       // calendar alone has no usable index and seq-scanned on every sync.
-      await tx`DELETE FROM calendar_events WHERE user_id = ${userId} AND calendar = ${calendarId}`;
+      const previous =
+        await tx`DELETE FROM calendar_events WHERE user_id = ${userId} AND calendar = ${calendarId}
+        RETURNING id, event_date AS date, start_time AS start, all_day, subscription_uid AS uid, title`;
+      reuseOccurrenceIds(previous, rows);
       if (rows.length > 0) {
         // Pass the array itself, not a pre-stringified JSON string: postgres.js
         // resolves the ::json cast's OID from the server and applies its own
@@ -535,9 +557,9 @@ export async function syncCalendarSubscription(
         // the value into a JSON string (a scalar) instead of an array, which
         // json_to_recordset then rejects.
         await tx`
-          INSERT INTO calendar_events (user_id, title, description, location, event_date, start_time, duration_minutes, calendar, tone, all_day)
-          SELECT ${userId}, row.title, row.description, row.location, row.date, row.start, row.duration::int, ${calendarId}, 'default', row.all_day
-          FROM json_to_recordset(${rows}::json) AS row(title text, description text, location text, date text, start text, duration int, all_day boolean)
+          INSERT INTO calendar_events (id, subscription_uid, user_id, title, description, location, event_date, start_time, duration_minutes, calendar, tone, all_day)
+          SELECT COALESCE(row.id, gen_random_uuid()), row.uid, ${userId}, row.title, row.description, row.location, row.date, row.start, row.duration::int, ${calendarId}, 'default', row.all_day
+          FROM json_to_recordset(${rows}::json) AS row(id uuid, uid text, title text, description text, location text, date text, start text, duration int, all_day boolean)
         `;
       }
       await tx`UPDATE calendars SET subscription_synced_at = now(), subscription_error = ${warning} WHERE id = ${calendarId}`;

@@ -2,6 +2,10 @@
 -- come from the current owner-scoped source at delivery time.
 BEGIN;
 
+-- Subscription sync replaces event rows. Keep the feed identity to reuse
+-- the same Cookie ID for a timed occurrence across those replacements.
+ALTER TABLE public.calendar_events ADD COLUMN subscription_uid text;
+
 CREATE TABLE public.reminder_settings (
   user_id uuid PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
   event_minutes integer CHECK (event_minutes IN (5, 10, 15, 30, 60)),

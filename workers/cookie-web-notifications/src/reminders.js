@@ -128,7 +128,7 @@ async function publishReminders(sql, options) {
   const rows = await sql`SELECT a.event_id FROM active_reminders a
     JOIN ntfy_subscriptions s USING (user_id)
     WHERE s.enabled AND a.published_at IS NULL AND (a.ntfy_until IS NULL OR a.ntfy_until < now())
-    ORDER BY a.expires_at LIMIT 20`;
+    ORDER BY a.ntfy_until NULLS FIRST, a.expires_at, a.event_id`;
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(DELIVERY_CONCURRENCY, rows.length) }, async () => {
@@ -171,10 +171,18 @@ export async function deliverReminders(sql, options = {}) {
   // Retain expired keys through a repeated hour for deduplication.
   await sql`DELETE FROM reminder_events WHERE expires_at < now() - interval '1 day'`;
   const sources = await sql`SELECT user_id, kind, source_id, source_date, local_time,
-    recurrence_rule, lead_minutes, time_zone FROM reminder_sources`;
+    recurrence_rule, lead_minutes, time_zone FROM reminder_sources ORDER BY user_id, kind, source_id`;
   const due = dueReminders(sources, Date.now());
-  if (due.length) {
-    await sql`INSERT INTO reminder_events ${sql(due)} ON CONFLICT DO NOTHING`;
+  // Refresh the schedule when a pending occurrence moves to another
+  // reminder window. Keep both delivery receipts so edits cannot resend it.
+  // Chunk inserts to stay below the Postgres bind parameter limit.
+  for (let i = 0; i < due.length; i += 500) {
+    await sql`INSERT INTO reminder_events AS r ${sql(due.slice(i, i + 500))}
+      ON CONFLICT (user_id, kind, source_id, occurrence_date, local_time, time_zone)
+      DO UPDATE SET lead_minutes = EXCLUDED.lead_minutes, source_date = EXCLUDED.source_date,
+        recurrence_rule = EXCLUDED.recurrence_rule, expires_at = EXCLUDED.expires_at
+      WHERE (r.lead_minutes, r.source_date, r.recurrence_rule)
+        IS DISTINCT FROM (EXCLUDED.lead_minutes, EXCLUDED.source_date, EXCLUDED.recurrence_rule)`;
   }
   const results = await Promise.allSettled([
     broadcastReminders(sql),
