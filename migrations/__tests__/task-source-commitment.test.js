@@ -59,6 +59,30 @@ describe.skipIf(!hasTestDatabase())('0147 a task made from a commitment', () => 
     expect(await status()).toBe('dismissed');
   });
 
+  it('reopens only a commitment its task completed', async () => {
+    const id = await task();
+    await sql`UPDATE commitments SET status = 'completed' WHERE id = ${commitment}`;
+    await sql`UPDATE task_items SET completed_at = now() WHERE id = ${id}`;
+    await sql`UPDATE task_items SET completed_at = NULL WHERE id = ${id}`;
+    expect(await status()).toBe('completed');
+  });
+
+  it('completes the commitment when an occurrence of its repeating task is done', async () => {
+    const id = await task();
+    await sql`UPDATE task_items SET last_occurrence_completed_at = now(),
+      due_date = current_date + 1 WHERE id = ${id}`;
+    expect(await status()).toBe('completed');
+  });
+
+  it('forgets that the task completed it once the commitment is reopened by hand', async () => {
+    const id = await task();
+    await sql`UPDATE task_items SET completed_at = now() WHERE id = ${id}`;
+    await sql`UPDATE commitments SET status = 'open' WHERE id = ${commitment}`;
+    await sql`UPDATE commitments SET status = 'completed' WHERE id = ${commitment}`;
+    await sql`UPDATE task_items SET completed_at = NULL WHERE id = ${id}`;
+    expect(await status()).toBe('completed');
+  });
+
   it('keeps the commitment open when its task is deleted', async () => {
     const id = await task();
     await sql`DELETE FROM task_items WHERE id = ${id}`;

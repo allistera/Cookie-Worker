@@ -1506,7 +1506,13 @@ describe('a task made from a document', () => {
 describe('a task made from a commitment', () => {
   const COMMITMENT_ID = '88888888-8888-4888-8888-888888888888';
   const MESSAGE_ID = '77777777-7777-4777-8777-777777777777';
-  const found = { id: COMMITMENT_ID, messageId: MESSAGE_ID, subject: 'Deck', taken: false };
+  const found = {
+    id: COMMITMENT_ID,
+    messageId: MESSAGE_ID,
+    subject: 'Deck',
+    status: 'open',
+    taken: false,
+  };
 
   it('remembers the commitment it was made from', async () => {
     const sql = createMockSql([[found], [{ id: ITEM_ID, content: 'Send the deck' }]]);
@@ -1553,6 +1559,17 @@ describe('a task made from a commitment', () => {
     });
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'This commitment already has a task' });
+    expect(sql.calls).toHaveLength(1);
+  });
+
+  it.each(['completed', 'dismissed'])('refuses a commitment that is %s', async (status) => {
+    const sql = createMockSql([[{ ...found, status }]]);
+    const response = await createTaskItem(sql, USER_ID, {
+      content: 'Send it',
+      sourceCommitmentId: COMMITMENT_ID,
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'This commitment is no longer open' });
     expect(sql.calls).toHaveLength(1);
   });
 

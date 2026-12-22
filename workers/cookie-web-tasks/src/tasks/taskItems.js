@@ -347,13 +347,18 @@ async function createTaskItemUnlocked(sql, userId, body, env) {
   if (sourceCommitmentId !== null) {
     [sourceCommitment] = validId(sourceCommitmentId)
       ? await sql`
-          SELECT c.id, m.id AS "messageId", m.subject,
+          SELECT c.id, c.status, m.id AS "messageId", m.subject,
                  EXISTS (SELECT FROM task_items t WHERE t.source_commitment_id = c.id) AS taken
           FROM commitments c JOIN messages m ON m.id = c.message_id
           WHERE c.id = ${sourceCommitmentId} AND c.user_id = ${userId}`
       : [];
     if (!sourceCommitment) return Response.json({ error: 'Commitment not found' }, { status: 404 });
     if (sourceCommitment.taken) return commitmentTaken();
+    // One finished or dismissed since the list was read would come back as
+    // open work.
+    if (sourceCommitment.status !== 'open') {
+      return Response.json({ error: 'This commitment is no longer open' }, { status: 409 });
+    }
   }
 
   await registerTaskLabels(sql, userId, metadata.labels);
