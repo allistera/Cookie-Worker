@@ -447,8 +447,10 @@ function parseEvents(icsText, windowStart, now, windowEnd) {
           start: occurrence.time,
           duration: occurrence.durationMinutes,
           all_day: occurrence.allDay,
-          ...(!occurrence.allDay && typeof value.uid === 'string' && value.uid.length <= 1024
-            ? { uid: value.uid }
+          // A null UID on a timed database row means it predates UID tracking.
+          // Store an empty string for a new timed event with no usable UID.
+          ...(!occurrence.allDay
+            ? { uid: typeof value.uid === 'string' && value.uid.length <= 1024 ? value.uid : '' }
             : {}),
         });
         added += 1;
@@ -482,23 +484,37 @@ async function recordSyncError(sql, calendarId, error) {
   return { ok: false, error: clientMessage };
 }
 
-// Keep links and reminder keys stable when the same feed occurrence is
-// imported again. For pre-migration rows and feeds without a UID, match
-// by title at the same time. Each previous ID can be used only once.
+// A sync replaces the entire feed. Only the first refresh after migration
+// can have legacy timed rows. Match those by title and slot solely when
+// unambiguous on both sides. Later imports never mix UID and UID-less rows.
 /** @param {any[]} previous @param {any[]} rows */
 function reuseOccurrenceIds(previous, rows) {
+  const timed = previous.filter((row) => !row.all_day);
+  const legacy = timed.every((row) => row.uid === null);
+  const keyFor = (row) =>
+    JSON.stringify([
+      row.date,
+      row.start,
+      legacy ? null : row.uid,
+      legacy || !row.uid ? row.title : null,
+    ]);
   const ids = new Map();
-  for (const old of previous) {
-    if (old.all_day) continue;
-    const key = JSON.stringify([old.date, old.start, old.uid, old.uid ? null : old.title]);
+  for (const old of timed) {
+    const key = keyFor(old);
     if (!ids.has(key)) ids.set(key, []);
     ids.get(key).push(old.id);
   }
-  for (const row of rows) {
-    if (row.all_day) continue;
-    const id =
-      (row.uid && ids.get(JSON.stringify([row.date, row.start, row.uid, null]))?.pop()) ||
-      ids.get(JSON.stringify([row.date, row.start, null, row.title]))?.pop();
+  const incoming = rows.filter((row) => !row.all_day);
+  const counts = new Map();
+  for (const row of incoming) {
+    const key = keyFor(row);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  for (const row of incoming) {
+    const key = keyFor(row);
+    const matches = ids.get(key);
+    if (legacy && (counts.get(key) !== 1 || matches?.length !== 1)) continue;
+    const id = matches?.pop();
     if (id) row.id = id;
   }
 }
