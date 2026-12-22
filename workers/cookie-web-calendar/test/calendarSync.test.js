@@ -335,13 +335,67 @@ describe('syncCalendarSubscription', () => {
     expect(inserted[0][0].title).toBe('Standup');
   });
 
-  function captureInsertedRows() {
+  it('does not let a namesake or moved UID take another reminder identity', async () => {
+    const year = new Date().getUTCFullYear() + 1;
+    const first = {
+      id: 'first',
+      date: year + '-03-01',
+      start: '10:00',
+      title: 'Review',
+      uid: null,
+    };
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      ...['moved', 'other'].flatMap((uid) => [
+        'BEGIN:VEVENT',
+        'UID:' + uid,
+        'DTSTART:' + year + '0301T100000Z',
+        'DURATION:PT30M',
+        'SUMMARY:Review',
+        'END:VEVENT',
+      ]),
+      'END:VCALENDAR',
+    ].join('\r\n');
+    vi.mocked(requestPublicHttps).mockResolvedValue(httpsResponse(ics));
+    for (const previous of [
+      [first],
+      [
+        { ...first, uid: '' },
+        { ...first, id: 'moved', uid: 'moved', start: '11:00' },
+      ],
+    ]) {
+      const { sql, inserted } = captureInsertedRows(previous);
+      await syncCalendarSubscription(
+        sql,
+        'cal-1',
+        'user-1',
+        'https://example.com/feed.ics',
+        requestPublicHttps,
+      );
+      expect(inserted[0]).toHaveLength(2);
+      for (const row of inserted[0]) expect(row.id).toBeUndefined();
+    }
+    const { sql, inserted } = captureInsertedRows([{ ...first, uid: 'other' }]);
+    await syncCalendarSubscription(
+      sql,
+      'cal-1',
+      'user-1',
+      'https://example.com/feed.ics',
+      requestPublicHttps,
+    );
+    expect(inserted[0].find((row) => row.uid === 'other').id).toBe('first');
+  });
+
+  /** @param {any[]} [previous] */
+  function captureInsertedRows(previous = []) {
     const inserted = [];
     /** @type {any} */ const sql = (strings, ...values) => {
       const text = strings.join('?');
       if (text.includes('json_to_recordset')) {
         inserted.push(values.find((value) => Array.isArray(value)));
       }
+      if (text.includes('DELETE FROM calendar_events')) return Promise.resolve(previous);
       return Promise.resolve([]);
     };
     sql.begin = async (fn) => fn(sql);

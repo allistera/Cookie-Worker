@@ -187,7 +187,7 @@ export function encodeHeaderValue(value) {
 }
 
 /**
- * @param {{topic: string, messageId: string, subject?: string | null, bodyText?: string | null, title?: string | null, accessToken?: string | null}} notification
+ * @param {{topic: string, messageId: string, reminderPath?: string, subject?: string | null, bodyText?: string | null, title?: string | null, accessToken?: string | null}} notification
  * @param {{baseUrl?: string, fetchImpl?: typeof fetch, maxAttempts?: number, sleepImpl?: (milliseconds: number) => Promise<void>, canPublish?: () => Promise<boolean>}} [options]
  */
 export async function publishNtfy(notification, options = {}) {
@@ -222,11 +222,20 @@ export async function publishNtfy(notification, options = {}) {
             ? { Authorization: `Bearer ${notification.accessToken}` }
             : {}),
           'X-Title': encodeHeaderValue(notification.title || subject),
-          'X-Click': `${COOKIE_ORIGIN}/inbox?open=${encodeURIComponent(notification.messageId)}`,
-          // Tapping the notification opens the web inbox (works for every ntfy
-          // client); this button opens the same email in the iOS app instead.
-          'X-Actions': `view, Open in Cookie app, ${IOS_APP_SCHEME}://inbox?open=${encodeURIComponent(notification.messageId)}, clear=true`,
-          'X-Tags': 'email',
+          ...(notification.reminderPath
+            ? {
+                'X-Click': COOKIE_ORIGIN + notification.reminderPath,
+                'X-Tags': notification.reminderPath.startsWith('/tasks')
+                  ? 'white_check_mark'
+                  : 'calendar',
+              }
+            : {
+                'X-Click': `${COOKIE_ORIGIN}/inbox?open=${encodeURIComponent(notification.messageId)}`,
+                // Tapping the notification opens the web inbox (works for every ntfy
+                // client); this button opens the same email in the iOS app instead.
+                'X-Actions': `view, Open in Cookie app, ${IOS_APP_SCHEME}://inbox?open=${encodeURIComponent(notification.messageId)}, clear=true`,
+                'X-Tags': 'email',
+              }),
           'X-Priority': 'default',
         },
         body,
@@ -401,7 +410,7 @@ export function disableNtfySubscription(sql, userId) {
  * @param {string | null} accessTokenEncrypted
  * @param {string | undefined} tokenKey
  */
-async function accessTokenFor(accessTokenEncrypted, tokenKey) {
+export async function accessTokenFor(accessTokenEncrypted, tokenKey) {
   if (!accessTokenEncrypted) return null;
   if (!tokenKey) throw new Error('ntfy access token cannot be decrypted: no encryption key');
   return decryptToken(accessTokenEncrypted, tokenKey);

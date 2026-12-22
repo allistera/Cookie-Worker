@@ -447,6 +447,11 @@ function parseEvents(icsText, windowStart, now, windowEnd) {
           start: occurrence.time,
           duration: occurrence.durationMinutes,
           all_day: occurrence.allDay,
+          // A null UID on a timed database row means it predates UID tracking.
+          // Store an empty string for a new timed event with no usable UID.
+          ...(!occurrence.allDay
+            ? { uid: typeof value.uid === 'string' && value.uid.length <= 1024 ? value.uid : '' }
+            : {}),
         });
         added += 1;
       }
@@ -479,11 +484,41 @@ async function recordSyncError(sql, calendarId, error) {
   return { ok: false, error: clientMessage };
 }
 
-// Re-syncing replaces every event in the calendar wholesale rather than
-// diffing against the previous fetch — subscribed calendars are entirely
-// sync-owned, so there's no local edit state to preserve across a resync,
-// and a full replace is far simpler than tracking per-occurrence identity
-// against an external feed that has none.
+// A sync replaces the entire feed. Only the first refresh after migration
+// can have legacy timed rows. Match those by title and slot solely when
+// unambiguous on both sides. Later imports never mix UID and UID-less rows.
+/** @param {any[]} previous @param {any[]} rows */
+function reuseOccurrenceIds(previous, rows) {
+  const timed = previous.filter((row) => !row.all_day);
+  const legacy = timed.every((row) => row.uid === null);
+  const keyFor = (row) =>
+    JSON.stringify([
+      row.date,
+      row.start,
+      legacy ? null : row.uid,
+      legacy || !row.uid ? row.title : null,
+    ]);
+  const ids = new Map();
+  for (const old of timed) {
+    const key = keyFor(old);
+    if (!ids.has(key)) ids.set(key, []);
+    ids.get(key).push(old.id);
+  }
+  const incoming = rows.filter((row) => !row.all_day);
+  const counts = new Map();
+  for (const row of incoming) {
+    const key = keyFor(row);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  for (const row of incoming) {
+    const key = keyFor(row);
+    const matches = ids.get(key);
+    if (legacy && (counts.get(key) !== 1 || matches?.length !== 1)) continue;
+    const id = matches?.pop();
+    if (id) row.id = id;
+  }
+}
+
 // `request` is an injectable seam over the pinned public-HTTPS boundary so
 // tests can script feed responses without mocking the safe-https module.
 /**
@@ -527,7 +562,10 @@ export async function syncCalendarSubscription(
       // user_id isn't authorization here (callers own the calendar id); it
       // lets the composite (user_id, calendar) index serve the delete —
       // calendar alone has no usable index and seq-scanned on every sync.
-      await tx`DELETE FROM calendar_events WHERE user_id = ${userId} AND calendar = ${calendarId}`;
+      const previous =
+        await tx`DELETE FROM calendar_events WHERE user_id = ${userId} AND calendar = ${calendarId}
+        RETURNING id, event_date AS date, start_time AS start, all_day, subscription_uid AS uid, title`;
+      reuseOccurrenceIds(previous, rows);
       if (rows.length > 0) {
         // Pass the array itself, not a pre-stringified JSON string: postgres.js
         // resolves the ::json cast's OID from the server and applies its own
@@ -535,9 +573,9 @@ export async function syncCalendarSubscription(
         // the value into a JSON string (a scalar) instead of an array, which
         // json_to_recordset then rejects.
         await tx`
-          INSERT INTO calendar_events (user_id, title, description, location, event_date, start_time, duration_minutes, calendar, tone, all_day)
-          SELECT ${userId}, row.title, row.description, row.location, row.date, row.start, row.duration::int, ${calendarId}, 'default', row.all_day
-          FROM json_to_recordset(${rows}::json) AS row(title text, description text, location text, date text, start text, duration int, all_day boolean)
+          INSERT INTO calendar_events (id, subscription_uid, user_id, title, description, location, event_date, start_time, duration_minutes, calendar, tone, all_day)
+          SELECT COALESCE(row.id, gen_random_uuid()), row.uid, ${userId}, row.title, row.description, row.location, row.date, row.start, row.duration::int, ${calendarId}, 'default', row.all_day
+          FROM json_to_recordset(${rows}::json) AS row(id uuid, uid text, title text, description text, location text, date text, start text, duration int, all_day boolean)
         `;
       }
       await tx`UPDATE calendars SET subscription_synced_at = now(), subscription_error = ${warning} WHERE id = ${calendarId}`;
