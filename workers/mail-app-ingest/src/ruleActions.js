@@ -229,6 +229,40 @@ export async function releaseHeldTasks(tx, messageUuid, verdict) {
 }
 
 /**
+ * The safety net for mail whose classification never completes (quota
+ * deferral, permanent failure, OpenAI unavailable): releases follow-ups that
+ * have been held longer than the cutoff, as not-spam unless the message has a
+ * verdict on record. Opens its own transaction. Follow-ups another release
+ * holds are skipped (FOR UPDATE SKIP LOCKED) and met again next tick; at most
+ * 100 follow-ups, and so at most 100 messages, are taken per call.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {number} [olderThanMinutes]
+ * @returns {Promise<number>} The number of tasks created.
+ */
+export async function releaseStaleHeldTasks(sql, olderThanMinutes = 30) {
+  return sql.begin(async (tx) => {
+    const stale = await tx`
+      SELECT f.message_id, COALESCE(ai.spam_verdict, 'inbox') AS verdict
+      FROM rule_task_followups f
+      LEFT JOIN message_ai ai ON ai.message_id = f.message_id
+      WHERE f.created_at < now() - make_interval(mins => ${olderThanMinutes})
+      ORDER BY f.created_at
+      LIMIT 100
+      FOR UPDATE OF f SKIP LOCKED
+    `;
+    /** @type {Map<string, string>} */
+    const verdicts = new Map();
+    for (const row of stale) verdicts.set(String(row.message_id), String(row.verdict));
+    let created = 0;
+    for (const [messageId, verdict] of verdicts) {
+      created += await releaseHeldTasks(tx, messageId, verdict);
+    }
+    return created;
+  });
+}
+
+/**
  * The fields a task is written from, or null when rules may not act on the
  * message: it is not screened in, or its sender is blocked.
  *

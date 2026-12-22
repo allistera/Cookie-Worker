@@ -4,7 +4,7 @@ import { insertMessage, insertThread, insertUser } from '../../../test/database/
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { legacyRuleColumns } from '../../../shared/ruleActions.js';
 import { enrichMessage } from '../src/enrich.js';
-import { releaseHeldTasks } from '../src/ruleActions.js';
+import { releaseHeldTasks, releaseStaleHeldTasks } from '../src/ruleActions.js';
 import { applyLabelRules } from '../src/rules.js';
 
 const owner = crypto.randomUUID();
@@ -760,6 +760,61 @@ describe.skipIf(!hasTestDatabase())('AI rules and held tasks after classificatio
     expect(await sql.begin((tx) => releaseHeldTasks(tx, id, 'inbox'))).toBe(0);
 
     expect(await tasks()).toHaveLength(1);
+  });
+
+  /** @param {string} messageId @param {number} minutes */
+  function ageFollowups(messageId, minutes) {
+    return sql`
+      UPDATE rule_task_followups SET created_at = now() - make_interval(mins => ${minutes})
+      WHERE message_id = ${messageId}`;
+  }
+
+  it('stale follow-up released as not-spam', async () => {
+    await rule([{ type: 'create_task', task_due: 'none' }]);
+    const id = await message();
+    await store(id);
+    await ageFollowups(id, 45);
+
+    expect(await releaseStaleHeldTasks(sql)).toBe(1);
+
+    expect(await tasks()).toHaveLength(1);
+    expect(await sql`SELECT 1 FROM rule_task_followups`).toHaveLength(0);
+  });
+
+  it('fresh follow-up left alone', async () => {
+    await rule([{ type: 'create_task', task_due: 'none' }]);
+    const id = await message();
+    await store(id);
+    await ageFollowups(id, 5);
+
+    expect(await releaseStaleHeldTasks(sql)).toBe(0);
+
+    expect(await tasks()).toHaveLength(0);
+    expect(await sql`SELECT 1 FROM rule_task_followups`).toHaveLength(1);
+  });
+
+  it('stale follow-up on spam dropped', async () => {
+    await rule([{ type: 'create_task', task_due: 'none' }]);
+    const id = await message();
+    await store(id);
+    await sql`INSERT INTO message_ai (message_id, status, spam_verdict) VALUES (${id}, 'failed', 'spam')`;
+    await ageFollowups(id, 45);
+
+    expect(await releaseStaleHeldTasks(sql)).toBe(0);
+
+    expect(await tasks()).toHaveLength(0);
+    expect(await sql`SELECT 1 FROM rule_task_followups`).toHaveLength(0);
+  });
+
+  it('stale follow-up with a not-spam verdict on record is released with it', async () => {
+    await rule([{ type: 'create_task', task_due: 'none' }]);
+    const id = await message();
+    await store(id);
+    await sql`INSERT INTO message_ai (message_id, status, spam_verdict) VALUES (${id}, 'pending', 'review')`;
+    await ageFollowups(id, 45);
+
+    expect(await releaseStaleHeldTasks(sql, 30)).toBe(1);
+    expect(await releaseStaleHeldTasks(sql, 30)).toBe(0);
   });
 
   it('a failing task insert is logged and never fails classification', async () => {
