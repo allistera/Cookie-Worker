@@ -6,12 +6,12 @@ const USER_ID = '99999999-9999-4999-8999-999999999999';
 
 describe('getContacts', () => {
   test('returns address/name pairs with a private cache header', async () => {
-    const sql = createMockSql([[{ address: 'a@example.com', name: 'Ada' }]]);
+    const sql = createMockSql([[{ address: 'a@example.com', name: 'Ada', familiar: true }]]);
     const response = await getContacts(sql, USER_ID);
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(await response.json()).toEqual({
-      contacts: [{ address: 'a@example.com', name: 'Ada' }],
+      contacts: [{ address: 'a@example.com', name: 'Ada', familiar: true }],
     });
   });
 

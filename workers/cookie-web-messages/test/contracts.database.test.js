@@ -7,6 +7,7 @@ import { seedMailbox } from '../../../test/database/mail.js';
 import { expectContract, expectContractResponse } from '../../../shared/test/contracts.js';
 import { getCalendarInvite, getMessage, getMessageExpiry, patchMessage } from '../src/messages.js';
 import { insertMessage, insertThread, insertUser } from '../../../test/database/fixtures.js';
+import { getContacts } from '../src/contacts.js';
 
 const USER = crypto.randomUUID();
 
@@ -27,6 +28,69 @@ describe.skipIf(!hasTestDatabase())('messages Worker contracts on PostgreSQL', (
   afterAll(async () => {
     await sql?.end();
     await db?.drop();
+  });
+
+  it('distinguishes familiar contacts from the message just received and untrusted history', async () => {
+    const user = await insertUser(sql);
+    const thread = await insertThread(sql, { user_id: user });
+    const receive = (from, day, extra = {}) =>
+      insertMessage(sql, {
+        user_id: user,
+        thread_id: thread,
+        from_address: from + '@example.org',
+        from_name: 'Ada Lane',
+        created_at: new Date(Date.UTC(2026, 1, day)),
+        ...extra,
+      });
+    await receive('first', 1);
+    await receive('burst', 1);
+    await receive('burst', 1, { sent_at: new Date('2025-01-01') });
+    await receive('regular', 1);
+    await receive('regular', 2);
+    await receive('wrote', 1);
+    await receive('outbound', 1, {
+      is_sent: true,
+      recipients: sql.json({ to: [{ address: 'Wrote@example.org' }] }),
+    });
+    await receive('allowed', 1);
+    await receive('rejected', 1);
+    await receive('rejected', 2);
+    await sql`INSERT INTO sender_decisions(user_id,address,decision)
+       VALUES (${user},'allowed@example.org','accepted'), (${user},'rejected@example.org','blocked')`;
+    await receive('other', 1);
+    await insertMessage(sql, {
+      user_id: USER,
+      thread_id: await insertThread(sql, { user_id: USER }),
+      from_address: 'other@example.org',
+    });
+    await receive('junk', 1);
+    const spam = await receive('junk', 2, { from_name: 'Fake' });
+    await sql`INSERT INTO message_ai(message_id,status,spam_verdict) VALUES (${spam},'completed','spam')`;
+    await receive('junk', 3, { screening_status: 'held' });
+    await receive('junk', 4, { screening_status: 'blocked' });
+    await receive('junk', 5, { is_deleted: true });
+    const { contacts } = /** @type {any} */ (await (await getContacts(sql, user)).json());
+    expect(
+      contacts
+        .filter((c) => c.familiar)
+        .map((c) => c.address)
+        .sort(),
+    ).toEqual(['allowed@example.org', 'regular@example.org', 'wrote@example.org']);
+    expect(contacts).toContainEqual({
+      address: 'rejected@example.org',
+      name: 'Ada Lane',
+      familiar: false,
+    });
+    expect(contacts).toContainEqual({
+      address: 'first@example.org',
+      name: 'Ada Lane',
+      familiar: false,
+    });
+    expect(contacts).toContainEqual({
+      address: 'junk@example.org',
+      name: 'Ada Lane',
+      familiar: false,
+    });
   });
 
   it('GET /messages?id=: with a thread, attachments and unsubscribe, and bare', async () => {
