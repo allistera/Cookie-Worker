@@ -42,6 +42,7 @@ import {
   emailExpirySettings,
   emailExpiryUpdate,
   emailsList,
+  journalEmails,
   emailsState,
   searchEmails,
   searchResults,
@@ -91,6 +92,12 @@ export const contracts = /** @type {const} */ ({
   error: response({ worker: '*', method: 'GET', path: '*', status: 400, schema: errorBody }),
 
   'emails.list': response({ worker: EMAILS, method: 'GET', path: '/emails', schema: emailsList }),
+  'emails.journal': response({
+    worker: EMAILS,
+    method: 'GET',
+    path: '/emails/journal',
+    schema: journalEmails,
+  }),
   'emails.state': response({
     worker: EMAILS,
     method: 'GET',

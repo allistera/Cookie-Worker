@@ -1,5 +1,6 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
 import { createRouter } from '../../../shared/router.js';
+import { getJournalEmails } from './journal.js';
 import { handleList, handleState } from './emails.js';
 import { getEmailExpiry, putEmailExpiry } from './emailExpiry.js';
 import { getSpamRetention, putSpamRetention } from './spamRetention.js';
@@ -32,6 +33,7 @@ const withBody =
 const router = createRouter(
   /** @type {import('../../../shared/router.js').RouteTable<EmailsContext>} */ ({
     'GET /emails': ({ sql, userId, url }) => handleList(sql, userId, url),
+    'GET /emails/journal': ({ sql, userId, url }) => getJournalEmails(sql, userId, url),
     'GET /emails/state': ({ sql, userId }) => handleState(sql, userId),
     'GET /emails/spam-retention': ({ sql, userId }) => getSpamRetention(sql, userId),
     'PUT /emails/spam-retention': withBody(putSpamRetention),
