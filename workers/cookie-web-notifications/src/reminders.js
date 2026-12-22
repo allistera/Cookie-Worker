@@ -177,11 +177,11 @@ export async function deliverReminders(sql, options = {}) {
   // reminder window. Keep both delivery receipts so edits cannot resend it.
   // Chunk inserts to stay below the Postgres bind parameter limit.
   for (let i = 0; i < due.length; i += 500) {
-    await sql`INSERT INTO reminder_events AS r ${sql(due.slice(i, i + 500))}
+    await sql`INSERT INTO reminder_events ${sql(due.slice(i, i + 500))}
       ON CONFLICT (user_id, kind, source_id, occurrence_date, local_time, time_zone)
       DO UPDATE SET lead_minutes = EXCLUDED.lead_minutes, source_date = EXCLUDED.source_date,
         recurrence_rule = EXCLUDED.recurrence_rule, expires_at = EXCLUDED.expires_at
-      WHERE (r.lead_minutes, r.source_date, r.recurrence_rule)
+      WHERE (reminder_events.lead_minutes, reminder_events.source_date, reminder_events.recurrence_rule)
         IS DISTINCT FROM (EXCLUDED.lead_minutes, EXCLUDED.source_date, EXCLUDED.recurrence_rule)`;
   }
   const results = await Promise.allSettled([
