@@ -41,25 +41,6 @@ export function previewOptions(body) {
   }
 }
 
-// The same ownership rules as saving a rule: user labels only, and the
-// caller's own categories.
-/** @param {import('postgres').Sql} sql @param {string} userId @param {RuleAction[]} actions */
-export async function ownsPreviewTargets(sql, userId, actions) {
-  const labelIds = [...new Set(actions.flatMap((a) => (a.label_id ? [a.label_id] : [])))];
-  const categoryIds = [...new Set(actions.flatMap((a) => (a.category_id ? [a.category_id] : [])))];
-  if (labelIds.length) {
-    const labels = await sql`
-      SELECT id FROM labels WHERE user_id=${userId} AND kind='user' AND id = ANY(${labelIds}::uuid[])`;
-    if (labels.length !== labelIds.length) return false;
-  }
-  if (categoryIds.length) {
-    const categories = await sql`
-      SELECT id FROM email_categories WHERE user_id=${userId} AND id = ANY(${categoryIds}::uuid[])`;
-    if (categories.length !== categoryIds.length) return false;
-  }
-  return true;
-}
-
 // A match is already applied when every state-type action already holds.
 // Snooze, expiry, task and push change nothing a message shows, so they never
 // count, and a rule made only of them applies to every match.
@@ -69,7 +50,7 @@ function appliedPredicate(sql, actions) {
     switch (action.type) {
       case 'apply_label':
         return [
-          sql`EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id = ${action.label_id ?? null})`,
+          sql`EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id = ${action.label_id})`,
         ];
       case 'mark_done':
         return [sql`(m.is_archived AND NOT m.is_unread)`];
@@ -77,7 +58,7 @@ function appliedPredicate(sql, actions) {
         return [sql`m.is_starred`];
       case 'set_category':
         // Uncategorized mail must compare false, not NULL, or the counts skip it.
-        return [sql`m.category_id IS NOT DISTINCT FROM ${action.category_id ?? null}::uuid`];
+        return [sql`m.category_id IS NOT DISTINCT FROM ${action.category_id}::uuid`];
       default:
         return [];
     }

@@ -16,6 +16,7 @@ import {
   legacyRuleColumns,
   normalizeRuleActions,
 } from '../../../shared/ruleActions.js';
+import { ownsRuleActionTargets } from '../../../shared/ruleActionTargets.js';
 
 /** @typedef {import('../../../shared/ruleActions.js').RuleAction} RuleAction */
 
@@ -112,43 +113,6 @@ function parseActions(input) {
       { status: 400 },
     ),
   };
-}
-
-/**
- * Locks the labels and categories the actions name, and reports whether every
- * one is the caller's: a user label (not a system one) or one of their
- * categories. FOR KEY SHARE holds them until the transaction ends, so a
- * concurrent delete waits and then cascades the new action rows away instead
- * of slipping in between this check and the insert.
- *
- * @param {import('postgres').TransactionSql} tx
- * @param {string} userId
- * @param {RuleAction[]} actions
- */
-async function ownsActionTargets(tx, userId, actions) {
-  const labelIds = [
-    ...new Set(actions.flatMap((action) => (action.label_id ? [action.label_id] : []))),
-  ];
-  const categoryIds = [
-    ...new Set(actions.flatMap((action) => (action.category_id ? [action.category_id] : []))),
-  ];
-  if (labelIds.length > 0) {
-    const labels = await tx`
-      SELECT l.id FROM labels l
-      WHERE l.user_id = ${userId} AND l.kind = 'user' AND l.id = ANY(${labelIds}::uuid[])
-      FOR KEY SHARE
-    `;
-    if (labels.length !== labelIds.length) return false;
-  }
-  if (categoryIds.length > 0) {
-    const categories = await tx`
-      SELECT c.id FROM email_categories c
-      WHERE c.user_id = ${userId} AND c.id = ANY(${categoryIds}::uuid[])
-      FOR KEY SHARE
-    `;
-    if (categories.length !== categoryIds.length) return false;
-  }
-  return true;
 }
 
 /**
@@ -358,7 +322,8 @@ export async function createRule(sql, userId, body) {
     rule = await sql.begin(async (tx) => {
       await lockRules(tx, userId);
       if (kind === 'ai' && !(await hasRoomForAiRule(tx, userId))) return TOO_MANY_AI_RULES;
-      if (!(await ownsActionTargets(tx, userId, actions))) return UNKNOWN_TARGET;
+      if (!(await ownsRuleActionTargets(tx, userId, actions, { lock: true })))
+        return UNKNOWN_TARGET;
       const [inserted] = await tx`
         INSERT INTO label_rules
           (user_id, label_id, name, action, kind, prompt, match_type, enabled, time_zone)
@@ -531,7 +496,8 @@ export async function updateRule(sql, userId, body) {
         return TOO_MANY_AI_RULES;
       }
     }
-    if (actions && !(await ownsActionTargets(tx, userId, actions))) return UNKNOWN_TARGET;
+    if (actions && !(await ownsRuleActionTargets(tx, userId, actions, { lock: true })))
+      return UNKNOWN_TARGET;
     const [row] = await tx`
       UPDATE label_rules r
       SET name = ${hasName ? name : existing.name},

@@ -1,10 +1,10 @@
 import {
-  ownsPreviewTargets,
   previewJson,
   previewMessage,
   previewOptions,
   previewPage,
 } from '../../../shared/rulePreview.js';
+import { ownsRuleActionTargets } from '../../../shared/ruleActionTargets.js';
 import { normalizeConditions } from './labelRules.js';
 
 // SQL counterpart of mail-app-ingest/src/rules.js. Compare literal strings,
@@ -55,7 +55,7 @@ export async function previewRule(sql, userId, body) {
     !['all', 'any'].includes(body.match_type)
   )
     return previewJson({ error: 'Choose an action and valid rule conditions.' }, 400);
-  if (!(await ownsPreviewTargets(sql, userId, options.actions)))
+  if (!(await ownsRuleActionTargets(sql, userId, options.actions)))
     return previewJson({ error: 'Label not found.' }, 404);
   const join = body.match_type === 'any' ? sql`OR` : sql`AND`;
   const filter = conditions

@@ -234,7 +234,7 @@ describe('createRule', () => {
     // the label's ownership checked before the rule goes in.
     expect(sql.begin).toHaveBeenCalledOnce();
     expect(sql.calls[0].text).toMatch(/pg_advisory_xact_lock/);
-    expect(sql.calls[1].text).toMatch(/FROM labels[\s\S]*kind = 'user'/);
+    expect(sql.calls[1].text).toMatch(/FROM labels[\s\S]*kind = 'user'[\s\S]*FOR KEY SHARE/);
     expect(sql.calls[1].values).toEqual(expect.arrayContaining([USER_ID, [LABEL_ID]]));
     const insert = callWith(sql, 'INSERT INTO label_rules');
     // Stored as sent: Intl would resolve this to Asia/Calcutta.
