@@ -5,7 +5,11 @@
       "name": "cookie-web-ai",
       "tier": 1,
       "healthUrl": "https://ai-api.infinitywave.online/health",
-      "secrets": { "OPENAI_API_KEY": "OPENAI_API_KEY", "SENTRY_DSN": "SENTRY_DSN" }
+      "secrets": {
+        "OPENAI_API_KEY": "OPENAI_API_KEY",
+        "BLOB_READ_WRITE_TOKEN": "BLOB_READ_WRITE_TOKEN",
+        "SENTRY_DSN": "SENTRY_DSN"
+      }
     },
     {
       "name": "cookie-web-calendar",

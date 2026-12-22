@@ -1,8 +1,9 @@
+import { sniffFileType } from '../../../../shared/fileType.js';
 import { readFormBody, bodyErrorResponse } from '../../../../shared/read-body.js';
 // Uploaded files in the Documents tree. Metadata lives in document_files;
 // bytes live in the private R2 bucket bound as FILES, keyed by
-// <user_id>/<uuid> so a key never carries a client-supplied name. Bytes only
-// ever leave through getFileContent, which checks ownership first.
+// <user_id>/<uuid> so a key never carries a client-supplied name. Both downloads
+// and Document AI check ownership before reading the object.
 
 import { cleanText, fetchOwnedFolder } from '../documents/documents.js';
 import { containsPattern } from '../../../../shared/like-pattern.js';
@@ -26,29 +27,7 @@ export const INLINE_TYPES = new Set([
   'application/pdf',
 ]);
 
-/**
- * @param {ArrayBuffer} buffer
- * @returns {string | null}
- */
-export function sniffFileType(buffer) {
-  const b = new Uint8Array(buffer);
-  const starts = (/** @type {number[]} */ bytes) => bytes.every((v, i) => b[i] === v);
-  if (starts([0xff, 0xd8, 0xff])) return 'image/jpeg';
-  if (starts([0x89, 0x50, 0x4e, 0x47])) return 'image/png';
-  if (starts([0x47, 0x49, 0x46, 0x38])) return 'image/gif';
-  if (starts([0x25, 0x50, 0x44, 0x46, 0x2d])) return 'application/pdf';
-  if (
-    b.length >= 12 &&
-    starts([0x52, 0x49, 0x46, 0x46]) &&
-    b[8] === 0x57 &&
-    b[9] === 0x45 &&
-    b[10] === 0x42 &&
-    b[11] === 0x50
-  ) {
-    return 'image/webp';
-  }
-  return null;
-}
+export { sniffFileType };
 
 /**
  * RFC 6266 disposition with an ASCII fallback and an RFC 5987 UTF-8 name.
@@ -360,7 +339,7 @@ export async function uploadFile(request, sql, userId, env, deps) {
 }
 
 /**
- * GET /files/:id/content — the only way bytes leave the bucket.
+ * GET /files/:id/content — a user-initiated download or preview.
  * @param {import('postgres').Sql} sql @param {string} userId @param {string} id
  * @param {{FILES?: R2Bucket}} env
  */

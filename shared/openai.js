@@ -177,15 +177,30 @@ export function responsesBody({
  * and the body. The payload is returned as is: parseOutputJson then names an
  * incomplete or empty answer.
  *
- * @param {ResponsesBodyOptions & {apiKey: string, timeoutMs: number, fetchImpl?: typeof fetch}} options
+ * @param {ResponsesBodyOptions & {apiKey: string, timeoutMs: number, fetchImpl?: typeof fetch, privatePayload?: boolean}} options
  * @returns {Promise<any>}
  */
-export async function requestResponses({ apiKey, timeoutMs, fetchImpl = fetch, ...body }) {
+export async function requestResponses({
+  apiKey,
+  timeoutMs,
+  fetchImpl = fetch,
+  privatePayload,
+  ...body
+}) {
   return fetchWithTimeout(
     responsesUrl(),
     {
       method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        // Keep usage metrics while excluding sensitive content from gateway logs.
+        ...(privatePayload &&
+          baseUrl !== OPENAI_BASE_URL && {
+            'cf-aig-collect-log-payload': 'false',
+            'cf-aig-skip-cache': 'true',
+          }),
+      },
       body: JSON.stringify(responsesBody(body)),
     },
     async (response) => {

@@ -4,7 +4,11 @@
 // links. Workers have no DOM (and HTMLRewriter is a streaming Response API),
 // so this is one linear pass over the string with no regex backtracking.
 
-import { decodeEntities, parseCookieLink } from '../../../../shared/documentLinks.js';
+import {
+  decodeEntities,
+  documentFileId,
+  parseCookieLink,
+} from '../../../../shared/documentLinks.js';
 
 const ALLOWED_TAGS = new Set(['b', 'strong', 'i', 'em', 'u', 's', 'del', 'code', 'a', 'br']);
 // Elements whose content is dropped along with the tag, as DOMPurify does.
@@ -55,7 +59,7 @@ function escapeAttribute(value) {
 // mailto. Browsers drop tabs and newlines anywhere in a URL and control
 // characters or spaces at either end, so the same is done before the scheme
 // is read. A relative URL has no scheme and is dropped, except for the exact
-// Cookie in-app link shapes that parseCookieLink accepts.
+// Cookie in-app link shapes and uploaded file previews.
 /** @param {string} raw */
 function safeHref(raw) {
   const url = decodeEntities(raw).replace(/[\t\n\r]/g, '');
@@ -64,7 +68,7 @@ function safeHref(raw) {
   while (start < end && url.charCodeAt(start) <= 0x20) start += 1;
   while (end > start && url.charCodeAt(end - 1) <= 0x20) end -= 1;
   const clean = url.slice(start, end);
-  if (parseCookieLink(clean) !== null) return clean;
+  if (parseCookieLink(clean) !== null || documentFileId(clean)) return clean;
   const colon = clean.indexOf(':');
   if (colon === -1 || !SAFE_SCHEMES.has(clean.slice(0, colon).toLowerCase())) return null;
   return clean;
