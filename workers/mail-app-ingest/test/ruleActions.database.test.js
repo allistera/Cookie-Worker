@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { insertMessage, insertThread, insertUser } from '../../../test/database/fixtures.js';
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { legacyRuleColumns } from '../../../shared/ruleActions.js';
-import { enrichMessage } from '../src/enrich.js';
+import { enrichMessage, MAX_ENRICHMENT_ATTEMPTS } from '../src/enrich.js';
 import { releaseHeldTasks, releaseStaleHeldTasks } from '../src/ruleActions.js';
 import { applyLabelRules } from '../src/rules.js';
 
@@ -817,10 +817,22 @@ describe.skipIf(!hasTestDatabase())('AI rules and held tasks after classificatio
       WHERE message_id = ${messageId}`;
   }
 
-  it('stale follow-up released as not-spam', async () => {
+  /**
+   * The message_ai row store.js writes beside every message, as
+   * classification has left it.
+   * @param {string} messageId
+   * @param {Record<string, any>} fields
+   */
+  function classification(messageId, fields) {
+    return sql`
+      INSERT INTO message_ai ${sql({ message_id: messageId, provider: 'openai', ...fields })}`;
+  }
+
+  it('stale follow-up released as not-spam once classification gives up', async () => {
     await rule([{ type: 'create_task', task_due: 'none' }]);
     const id = await message();
     await store(id);
+    await classification(id, { status: 'failed', enrichment_attempts: MAX_ENRICHMENT_ATTEMPTS });
     await ageFollowups(id, 45);
 
     expect(await releaseStaleHeldTasks(sql)).toBe(1);
@@ -829,10 +841,43 @@ describe.skipIf(!hasTestDatabase())('AI rules and held tasks after classificatio
     expect(await sql`SELECT 1 FROM rule_task_followups`).toHaveLength(0);
   });
 
+  it('stale follow-up still awaiting classification is left alone', async () => {
+    await rule([{ type: 'create_task', task_due: 'none' }]);
+    const pending = await message();
+    const retrying = await message();
+    await store(pending);
+    await store(retrying);
+    await classification(pending, { status: 'pending' });
+    await classification(retrying, {
+      status: 'failed',
+      enrichment_attempts: MAX_ENRICHMENT_ATTEMPTS - 1,
+    });
+    await ageFollowups(pending, 40);
+    await ageFollowups(retrying, 40);
+
+    expect(await releaseStaleHeldTasks(sql)).toBe(0);
+
+    expect(await tasks()).toHaveLength(0);
+    expect(await sql`SELECT 1 FROM rule_task_followups`).toHaveLength(2);
+  });
+
+  it('follow-up held a day is released even while classification is pending', async () => {
+    await rule([{ type: 'create_task', task_due: 'none' }]);
+    const id = await message();
+    await store(id);
+    await classification(id, { status: 'pending' });
+    await ageFollowups(id, 25 * 60);
+
+    expect(await releaseStaleHeldTasks(sql)).toBe(1);
+
+    expect(await tasks()).toHaveLength(1);
+  });
+
   it('fresh follow-up left alone', async () => {
     await rule([{ type: 'create_task', task_due: 'none' }]);
     const id = await message();
     await store(id);
+    await classification(id, { status: 'completed', spam_verdict: 'inbox' });
     await ageFollowups(id, 5);
 
     expect(await releaseStaleHeldTasks(sql)).toBe(0);
@@ -845,7 +890,7 @@ describe.skipIf(!hasTestDatabase())('AI rules and held tasks after classificatio
     await rule([{ type: 'create_task', task_due: 'none' }]);
     const id = await message();
     await store(id);
-    await sql`INSERT INTO message_ai (message_id, status, spam_verdict) VALUES (${id}, 'failed', 'spam')`;
+    await classification(id, { status: 'completed', spam_verdict: 'spam' });
     await ageFollowups(id, 45);
 
     expect(await releaseStaleHeldTasks(sql)).toBe(0);
@@ -858,11 +903,33 @@ describe.skipIf(!hasTestDatabase())('AI rules and held tasks after classificatio
     await rule([{ type: 'create_task', task_due: 'none' }]);
     const id = await message();
     await store(id);
-    await sql`INSERT INTO message_ai (message_id, status, spam_verdict) VALUES (${id}, 'pending', 'review')`;
+    await classification(id, { status: 'completed', spam_verdict: 'review' });
     await ageFollowups(id, 45);
 
     expect(await releaseStaleHeldTasks(sql, 30)).toBe(1);
     expect(await releaseStaleHeldTasks(sql, 30)).toBe(0);
+  });
+
+  it('sweep skips a follow-up whose classification is being written', async () => {
+    await rule([{ type: 'create_task', task_due: 'none' }]);
+    const id = await message();
+    await store(id);
+    await classification(id, { status: 'completed', spam_verdict: 'inbox' });
+    await ageFollowups(id, 45);
+    // Enrichment holds the message_ai row until its transaction commits,
+    // possibly with a spam verdict.
+    const enrichment = await sql.reserve();
+    try {
+      await enrichment`BEGIN`;
+      await enrichment`SELECT 1 FROM message_ai WHERE message_id = ${id} FOR UPDATE`;
+
+      expect(await releaseStaleHeldTasks(sql)).toBe(0);
+    } finally {
+      await enrichment`ROLLBACK`;
+      enrichment.release();
+    }
+    expect(await sql`SELECT 1 FROM rule_task_followups`).toHaveLength(1);
+    expect(await releaseStaleHeldTasks(sql)).toBe(1);
   });
 
   it('a failing task insert is logged and never fails classification', async () => {

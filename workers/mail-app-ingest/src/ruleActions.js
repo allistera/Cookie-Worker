@@ -5,6 +5,8 @@
 
 import { actionsFromLegacy } from '../../../shared/ruleActions.js';
 import { validInvitationTimeZone } from '../../../shared/calendarInvitation.js';
+// enrich.js imports this module too; the constant is read only at call time.
+import { MAX_ENRICHMENT_ATTEMPTS } from './enrich.js';
 
 /**
  * @typedef {import('../../../shared/ruleActions.js').RuleAction & {id: string}} StoredRuleAction
@@ -230,11 +232,20 @@ export async function releaseHeldTasks(tx, messageUuid, verdict) {
 
 /**
  * The safety net for mail whose classification never completes (quota
- * deferral, permanent failure, OpenAI unavailable): releases follow-ups that
- * have been held longer than the cutoff, as not-spam unless the message has a
- * verdict on record. Opens its own transaction. Follow-ups another release
- * holds are skipped (FOR UPDATE SKIP LOCKED) and met again next tick; at most
- * 100 follow-ups, and so at most 100 messages, are taken per call.
+ * deferral, permanent failure, OpenAI unavailable): releases follow-ups held
+ * longer than the cutoff once classification has stopped trying, with the
+ * verdict on record, or as not-spam when there is none. Classification has
+ * stopped when the message_ai row is completed (an earlier release failed)
+ * or has failed MAX_ENRICHMENT_ATTEMPTS times; until then the retry sweep's
+ * outcome decides. OpenAI being unavailable counts no attempt, so a row can
+ * stay pending for good: after a day a follow-up is released whatever the
+ * row says.
+ *
+ * Opens its own transaction. Follow-ups or classification rows another
+ * transaction holds are skipped (FOR UPDATE SKIP LOCKED) and met again next
+ * tick: enrichment locks the message_ai row while it writes the verdict, so
+ * the sweep never acts on one about to change. At most 100 follow-ups, and so
+ * at most 100 messages, are taken per call.
  *
  * @param {import('postgres').Sql} sql
  * @param {number} [olderThanMinutes]
@@ -242,14 +253,21 @@ export async function releaseHeldTasks(tx, messageUuid, verdict) {
  */
 export async function releaseStaleHeldTasks(sql, olderThanMinutes = 30) {
   return sql.begin(async (tx) => {
+    // store.js writes message_ai with every message, so the inner join
+    // drops nothing.
     const stale = await tx`
       SELECT f.message_id, COALESCE(ai.spam_verdict, 'inbox') AS verdict
       FROM rule_task_followups f
-      LEFT JOIN message_ai ai ON ai.message_id = f.message_id
+      JOIN message_ai ai ON ai.message_id = f.message_id
       WHERE f.created_at < now() - make_interval(mins => ${olderThanMinutes})
+        AND (
+          ai.status = 'completed'
+          OR (ai.status = 'failed' AND ai.enrichment_attempts >= ${MAX_ENRICHMENT_ATTEMPTS})
+          OR f.created_at < now() - interval '24 hours'
+        )
       ORDER BY f.created_at
       LIMIT 100
-      FOR UPDATE OF f SKIP LOCKED
+      FOR UPDATE OF f, ai SKIP LOCKED
     `;
     /** @type {Map<string, string>} */
     const verdicts = new Map();
