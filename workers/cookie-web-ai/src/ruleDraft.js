@@ -1,7 +1,13 @@
 import { requestAiJson } from './aiTracing.js';
 import { DEFAULT_MODEL } from './openai.js';
 import { OpenAIOutputError, parseOutputJson } from '../../../shared/openai.js';
-import { normalizeRuleActions, RULE_ACTION_TYPES } from '../../../shared/ruleActions.js';
+import {
+  legacyRuleColumns,
+  normalizeRuleActions,
+  RULE_ACTION_TYPES,
+} from '../../../shared/ruleActions.js';
+
+/** @typedef {import('../../../shared/ruleActions.js').RuleAction} RuleAction */
 
 const FIELDS = ['subject', 'body', 'from', 'to'];
 const OPERATORS = ['contains', 'equals', 'starts_with', 'ends_with'];
@@ -130,11 +136,15 @@ function validateDraft(draft, labels, categories) {
   )
     throw new Error('Invalid conditions');
   // Return only supported rule fields; model output never becomes a write payload verbatim.
+  // The legacy action/label_id mirror is for a tab built before actions; an
+  // unresolved tag (label_id null, which legacyRuleColumns passes through)
+  // mirrors as label_id null.
   return {
     name: draft.name.trim(),
     kind: draft.kind,
     prompt: draft.kind === 'ai' ? draft.prompt.trim() : null,
     actions,
+    ...legacyRuleColumns(/** @type {RuleAction[]} */ (actions)),
     match_type: draft.match_type,
     conditions: draft.conditions.map((c) => ({
       field: c.field,

@@ -15,7 +15,12 @@ const draft = {
   match_type: 'all',
   conditions: [{ field: 'from', operator: 'equals', value: 'billing@example.com' }],
 };
-const expected = { ...draft, actions: [{ type: 'apply_label', label_id: label.id }] };
+const expected = {
+  ...draft,
+  actions: [{ type: 'apply_label', label_id: label.id }],
+  action: 'apply_label',
+  label_id: label.id,
+};
 const env = { OPENAI_API_KEY: 'test-key' };
 
 /** @param {any} [output] */
@@ -83,8 +88,8 @@ test('draft returns actions', async () => {
     { type: 'create_task', task_due: 'today' },
     { type: 'send_push' },
   ]);
-  expect(body.draft).not.toHaveProperty('action');
-  expect(body.draft).not.toHaveProperty('label_id');
+  // A tab built before actions reads the legacy mirror.
+  expect(body.draft).toMatchObject({ action: 'apply_label', label_id: label.id });
   const { schema } = JSON.parse(fetchMock.mock.calls[0][1].body).text.format;
   const rule = schema.properties.draft.anyOf[1];
   expect(rule.required).toEqual(Object.keys(rule.properties));
@@ -135,7 +140,7 @@ test('supports semantic matching and mark done without a label', async () => {
     env,
   );
   expect(await response.json()).toMatchObject({
-    draft: { ...semantic, actions: [{ type: 'mark_done' }] },
+    draft: { ...semantic, actions: [{ type: 'mark_done' }], action: 'mark_done', label_id: null },
   });
 });
 
@@ -150,7 +155,11 @@ test('allows an unresolved tag for the user to select during review', async () =
   );
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({
-    draft: { actions: [{ type: 'apply_label', label_id: null }, { type: 'star' }] },
+    draft: {
+      actions: [{ type: 'apply_label', label_id: null }, { type: 'star' }],
+      action: 'apply_label',
+      label_id: null,
+    },
   });
 });
 
