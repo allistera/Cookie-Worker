@@ -654,6 +654,45 @@ describe('GET /search?scope=', () => {
     });
   });
 
+  it.each([1, 4, 99])(
+    'interleaves raw results across pages with an indexed estimate of %i',
+    async (estimate) => {
+      const mail = Array.from({ length: 4 }, (_, i) => ({
+        id: 'm' + i,
+        _federation: { indexUid: 'messages' },
+      }));
+      const events = Array.from({ length: 4 }, (_, i) => ({
+        id: 'e' + i,
+        title: 'Roof',
+        date: '2025-01-01',
+        start: '09:00',
+        allDay: false,
+        location: null,
+      }));
+      for (const limit of [1, 3, 8]) {
+        const ids = [];
+        for (let offset = 0; offset < 8; offset += limit) {
+          const sql = createMockSql([events, mail]);
+          const federatedSearch = mockFederatedSearch(async (_env, _units, page) => ({
+            hits: mail.slice(page.offset, page.offset + page.limit),
+            estimatedTotalHits: estimate,
+          }));
+          const response = await handleSearch(
+            sql,
+            USER_ID,
+            url(`?q=roof&scope=all&offset=${offset}&limit=${limit}`),
+            ENV,
+            deps({ federatedSearch }),
+          );
+          const body = await response.json();
+          if (estimate === 4 || limit === 8) expect(body.estimatedTotalHits).toBe(8);
+          ids.push(...body.results.map((row) => row.id));
+        }
+        expect(ids).toEqual(['m0', 'e0', 'm1', 'm2', 'm3', 'e1', 'e2', 'e3']);
+      }
+    },
+  );
+
   it('queries all three indexes for scope=all with no operators', async () => {
     const federatedSearch = mockFederatedSearch(async () => ({ hits: [], estimatedTotalHits: 0 }));
     const sql = createMockSql([]);
@@ -959,9 +998,9 @@ describe('GET /search?scope=', () => {
       ],
       estimatedTotalHits: 2,
     }));
-    // fetchSearchEmails runs first (Promise.all order matches call order in
-    // source), then fetchSearchDocuments.
+    // Calendar candidates, then mail and document hydration.
     const sql = createMockSql([
+      [],
       [{ id: 'm1', subject: 'Roof' }],
       [{ id: 'd1', title: 'Roof plan', tags: [], starred: false, updated_at: 1 }],
     ]);
@@ -1047,7 +1086,8 @@ describe('GET /search?scope=', () => {
     );
 
     expect(response.status).toBe(503);
-    expect(sql).not.toHaveBeenCalled();
+    expect(sql).toHaveBeenCalledTimes(1);
+    expect(sql.calls[0].text).toContain('FROM calendar_events');
   });
 
   it('clamps limit to the max and falls back to defaults for junk input', async () => {

@@ -46,6 +46,50 @@ describe.skipIf(!hasTestDatabase())('search Worker contracts on PostgreSQL', () 
     expect(body.emails[0].expires_at).toEqual(expect.any(String));
   });
 
+  it('searches only owned, live events, including location and description, with literal terms and date bounds', async () => {
+    const other = await insertUser(sql);
+    for (const user of [USER, other]) {
+      const [calendar] =
+        await sql`INSERT INTO calendars (user_id,name,color) VALUES (${user},'Care','#123456') RETURNING id`;
+      await sql`INSERT INTO calendar_events (user_id,calendar,title,location,description,event_date,start_time,duration_minutes)
+        VALUES (${user},${calendar.id},'Dentist','Bath','50% paid','2025-04-03','09:30',45)`;
+    }
+    const search = async (/** @type {string} */ q) =>
+      expectContractResponse(
+        'search.results',
+        await handleSearch(
+          sql,
+          USER,
+          new URL('https://search.example/search?scope=events&q=' + encodeURIComponent(q)),
+          {},
+        ),
+      );
+    const result = await search('DENTIST bath 50% after:2025-04-03 before:2025-04-04');
+    expect(result.results).toEqual([
+      {
+        id: expect.any(String),
+        type: 'event',
+        title: 'Dentist',
+        date: '2025-04-03',
+        start: '09:30',
+        allDay: false,
+        location: 'Bath',
+      },
+    ]);
+    for (const q of [
+      'dentist before:2025-04-03',
+      'dentist after:2025-04-04',
+      '5% paid',
+      'tag:Work dentist',
+    ])
+      expect((await search(q)).results).toEqual([]);
+    await sql`UPDATE calendar_events SET title='Dentist checkup', start_time='00:00', duration_minutes=1440 WHERE user_id=${USER}`;
+    expect((await search('"dentist checkup"')).results).toMatchObject([{ allDay: true }]);
+    expect((await search('"dentist bath"')).results).toEqual([]);
+    await sql`DELETE FROM calendar_events WHERE user_id=${USER}`;
+    expect((await search('dentist')).results).toEqual([]);
+  });
+
   it('GET /search?scope=&q=: mail, document and task results, and a verified mail page', async () => {
     const [document] = await sql`
       INSERT INTO documents (user_id, title, tags) VALUES (${USER}, 'Trip plan', ${['travel']})
