@@ -49,7 +49,7 @@ send a push, so one rule handles what would otherwise be manual triage.
 | Set category | category | `messages.category_id = <category>`. The classifier only fills an empty category (enrich.js), so a conditions rule wins over it. An AI rule's category replaces the classifier's pick in the same transaction, but never a category the owner chose by hand (see below). |
 | Snooze | days, 1–30 | `messages.scheduled_for` = 08:00 in the rule's saved time zone, N days after arrival. |
 | Set expiry | type: code / promotion / other | Marks the message as that expiry type, so Email Expiry treats it per the owner's existing Settings for that type (if the type is turned off there, nothing is deleted — the editor says so). |
-| Create task | due: today / none | New `task_items` row in the Inbox (`project_id NULL`): content = subject (or "(no subject)"), description = sender + a link to the email in Cookie-Web. "Today" is the arrival date in the rule's time zone. |
+| Create task | due: today / none | New `task_items` row in the Inbox (`project_id NULL`): content = subject (or "(no subject)"), description = `From: <sender name> <address>` (Cookie-Web has no per-email link to point at). "Today" is the arrival date in the rule's time zone. |
 | Send push | — | The message notifies (browser + ntfy, if subscribed) even in a muted thread or a category with notifications off. Never for spam, blocked senders, or mail that is archived/snoozed. |
 
 ### Invalid combinations (blocked in the editor and rejected by the API)
