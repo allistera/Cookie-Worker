@@ -81,6 +81,20 @@ export const emailsList = object({
   userId: id.optional(),
 });
 
+/** GET /emails/journal */
+export const journalEmails = object({
+  emails: z.array(
+    object({
+      id,
+      subject: z.string().nullable(),
+      from_name: z.string().nullable(),
+      from_address: z.string(),
+      sent_at: timestamp,
+    }),
+  ),
+  truncated: z.boolean(),
+});
+
 /** GET /emails/state */
 export const emailsState = object({ ...mailboxCounts, userId: id });
 

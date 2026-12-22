@@ -223,6 +223,14 @@
       "path": "/emails/expiry",
       "$ref": "#/$defs/emails.expiry.update.request"
     },
+    "emails.journal": {
+      "kind": "response",
+      "status": 200,
+      "worker": "cookie-web-emails",
+      "method": "GET",
+      "path": "/emails/journal",
+      "$ref": "#/$defs/emails.journal"
+    },
     "emails.list": {
       "kind": "response",
       "status": 200,
@@ -2657,6 +2665,60 @@
       },
       "required": [
         "expiry"
+      ],
+      "additionalProperties": {}
+    },
+    "emails.journal": {
+      "type": "object",
+      "properties": {
+        "emails": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+              },
+              "subject": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from_name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from_address": {
+                "type": "string"
+              },
+              "sent_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+              }
+            },
+            "required": [
+              "id",
+              "subject",
+              "from_name",
+              "from_address",
+              "sent_at"
+            ],
+            "additionalProperties": {}
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "emails",
+        "truncated"
       ],
       "additionalProperties": {}
     },

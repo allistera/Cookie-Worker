@@ -159,6 +159,40 @@ describe('routing', () => {
     });
   });
 
+  test('GET /emails/journal scopes a long local day to the signed-in user and caps results', async () => {
+    mockQuery.mockResolvedValueOnce(Array.from({ length: 51 }, (_, id) => ({ id })));
+    const response = await worker.fetch(
+      request(
+        '/emails/journal?from=2026-11-01T04:00:00.000Z&to=2026-11-02T05:00:00.000Z&userId=other',
+      ),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(200);
+    expect(mockQuery.mock.calls[0].slice(1)).toEqual([
+      'user-1',
+      new Date('2026-11-01T04:00Z'),
+      new Date('2026-11-02T05:00Z'),
+      51,
+    ]);
+    const body = /** @type {any} */ (await response.json());
+    expect(body.truncated).toBe(true);
+    expect(body.emails).toHaveLength(50);
+  });
+
+  test.each(['', 'invalid', '2026-03-07T05:00:00.000Z', '2026-03-12T05:00:00.000Z'])(
+    'rejects invalid journal end %s without querying mail',
+    async (to) => {
+      const response = await worker.fetch(
+        request(`/emails/journal?from=2026-03-08T05:00:00.000Z&to=${to}`),
+        env,
+        ctx,
+      );
+      expect(response.status).toBe(400);
+      expect(mockQuery).not.toHaveBeenCalled();
+    },
+  );
+
   test('GET /emails/state dispatches to the state handler', async () => {
     mockQuery.mockResolvedValueOnce([{ unread: 3, presence: {} }]);
     const response = await worker.fetch(request('/emails/state'), env, ctx);
