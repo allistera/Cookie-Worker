@@ -35,6 +35,17 @@ occur here: the frontend saves the reviewed draft through `POST /labels/rules`
 only when **Create Rule** is clicked. Deploy `cookie-web-ai` before the updated
 frontend; no migration or new secret is needed.
 
+The Rule Simulator accepts the same draft criteria and action with an optional
+`after` cursor. `cookie-web-labels` handles `POST /labels/rules/preview` for
+conditions. The first page includes `total` and `affected` counts. Each page
+returns up to 20 matching summaries and a `nextCursor`. For AI prompts,
+`cookie-web-ai` handles `POST /rule-preview` and returns the number `checked`,
+matching summaries and a cursor. Each request evaluates up to five emails
+against the draft alone using the delivery classifier. The separate
+`rule-preview` quota allows two requests per minute per user. Both endpoints
+exclude sent, deleted, held, blocked and spam messages. Neither updates mail or
+rules. Deploy both HTTP Workers before Cookie-Web. No migration is needed.
+
 `cookie-web-ai` also provides authenticated `POST /compose-suggest` for the
 composer's writing suggestions (greyed-out text after the caret, accepted with
 Tab). The body is `{ "text": "Hi Sam,\nThanks for", "to": "…", "subject": "…",

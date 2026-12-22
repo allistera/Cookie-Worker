@@ -3,6 +3,7 @@ import { createRouter } from '../../../shared/router.js';
 import { createCategory, deleteCategory, listCategories, updateCategory } from './categories.js';
 import { createLabel, deleteLabel, listLabels, updateLabel } from './labels.js';
 import { createRule, deleteRule, listRules, updateRule } from './labelRules.js';
+import { previewRule } from './rulePreview.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
 
 /**
@@ -38,6 +39,7 @@ const router = createRouter(
     'PATCH /labels': withBody(updateLabel),
     'DELETE /labels': withBody(deleteLabel),
     'GET /labels/rules': ({ sql, userId }) => listRules(sql, userId),
+    'POST /labels/rules/preview': withBody(previewRule),
     'POST /labels/rules': withBody(createRule),
     'PATCH /labels/rules': withBody(updateRule),
     'DELETE /labels/rules': withBody(deleteRule),

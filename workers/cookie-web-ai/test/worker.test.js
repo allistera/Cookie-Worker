@@ -92,6 +92,7 @@ describe('auth and configuration', () => {
     ['/document', 'AI documents are not configured'],
     ['/document-chat', 'Document AI chat is not configured'],
     ['/rule-draft', 'AI rule generation is not configured'],
+    ['/rule-preview', 'AI rule preview is not configured'],
     ['/compose-suggest', 'Writing suggestions are not configured'],
     ['/reply-coverage', 'Reply coverage is not configured'],
     ['/meeting-follow-through', 'Meeting follow-through is not configured'],
@@ -211,6 +212,12 @@ describe('rate limiting', () => {
 });
 
 describe('routing', () => {
+  test('POST /rule-preview validates before AI quota', async () => {
+    const response = await worker.fetch(request('/rule-preview', { body: '{}' }), env, ctx);
+    expect(response.status).toBe(400);
+    expect(allowRequest).not.toHaveBeenCalled();
+  });
+
   test('POST /rule-draft uses authentication and handler validation before quota', async () => {
     const response = await worker.fetch(request('/rule-draft', { body: '{}' }), env, ctx);
     expect(response.status).toBe(400);
