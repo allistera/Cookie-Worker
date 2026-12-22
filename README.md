@@ -166,6 +166,15 @@ Hard-deleting its source removes the record.
 To run the PostgreSQL tests, run `npm run test:db -- commitment` (see
 [Database tests](#database-tests)). The tests use simulated model responses.
 
+## Impersonation Guard
+
+Deploy `cookie-web-messages` before Cookie-Web. No migration is needed.
+`GET /messages/contacts` adds `familiar` to each autocomplete entry.
+An exact sender decision takes precedence. Otherwise, a sent message or
+allowed, non-spam mail received on at least two separate UTC days establishes
+the address. Deleted messages are excluded. The browser uses that history to
+compare names and domains without treating every first-time sender as known.
+
 ## Private notes
 
 Apply `migrations/0129_private_notes.sql` before deploying `cookie-web-messages`,
