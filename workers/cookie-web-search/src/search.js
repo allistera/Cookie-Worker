@@ -1,10 +1,7 @@
-// Ported from Cookie-Web's api/search.js. Behaviorally identical (same
-// queries, same validation and quota order, same response shapes/status
-// codes) — only the (req, res) mutation style becomes returning a Response,
-// and configuration comes from the Worker env instead of process.env.
-// Retrieval is served by Meilisearch unconditionally: the old three-leg
-// Postgres path and its engine=postgres comparison handle are gone.
-
+// Meilisearch ranks mail, documents and tasks. Calendar results come
+// directly from owned Postgres rows and share the scoped page.
+import { localNow, searchEvents } from './events.js';
+import { validDate } from '../../cookie-web-calendar/src/availabilityTime.js';
 import { hasMailOnlyFilters, parseFederatedSearchQuery, parseSearchQuery } from './queryParse.js';
 import {
   MESSAGES_INDEX,
@@ -32,7 +29,7 @@ const MAX_SCOPED_LIMIT = 50;
 // Verified mail pagination scans only the first 1,000 indexed hits. Reaching
 // this bound is reported separately from a confirmed end of results.
 const VERIFIED_MAIL_SCAN_CAP = 1000;
-const SCOPES = new Set(['all', 'mail', 'documents', 'tasks']);
+const SCOPES = new Set(['all', 'mail', 'documents', 'tasks', 'events']);
 
 /**
  * @typedef {{
@@ -57,7 +54,7 @@ function invalidRequest(message) {
   return Response.json({ error: message }, { status: 400 });
 }
 
-// Meilisearch is the only retrieval engine, so a failure here is a 503 for
+// A failure retrieving indexed results is a 503 for
 // the user and worth a Sentry issue on its first occurrence rather than a
 // log line that reaches Workers Logs one request in five. A gateway blip
 // (502-504 or 520-530 from the tunnel, or the SDK's disguised parse error)
@@ -373,8 +370,16 @@ function parseScopedOffset(url) {
  * @param {any[]} emailRows
  * @param {any[]} documentRows
  * @param {any[]} [taskRows]
+ * @param {any[]} [eventRows]
  */
-export function mergeFederatedResults(hits, emailRows, documentRows, taskRows = []) {
+export function mergeFederatedResults(
+  hits,
+  emailRows,
+  documentRows,
+  taskRows = [],
+  eventRows = [],
+) {
+  const eventsById = new Map(eventRows.map((row) => [row.id, row]));
   const emailsById = new Map(emailRows.map((row) => [row.id, row]));
   const documentsById = new Map(documentRows.map((row) => [row.id, row]));
   const tasksById = new Map(taskRows.map((row) => [row.id, row]));
@@ -382,6 +387,7 @@ export function mergeFederatedResults(hits, emailRows, documentRows, taskRows = 
   return hits
     .map((hit) => {
       const indexUid = hit._federation?.indexUid;
+      if (indexUid === 'calendar_events') return eventsById.get(hit.id) ?? null;
       if (indexUid === MESSAGES_INDEX.name) {
         const row = emailsById.get(hit.id);
         return row ? { type: 'email', ...row } : null;
@@ -515,7 +521,7 @@ async function handleVerifiedMailPage(sql, userId, env, unit, query, limit, offs
   );
 }
 
-// GET /search?q=…&scope=all|mail|documents|tasks — federated mail + documents
+// GET /search?q=…&scope=all|mail|documents|tasks|events — federated mail + documents
 // + tasks search via Meilisearch's multi-search federation (shared/meili.js's
 // federatedSearch). Single-index scopes run the same federated path with a
 // single query unit rather than a separate one, so there is one merge/hydrate
@@ -534,7 +540,7 @@ async function handleVerifiedMailPage(sql, userId, env, unit, query, limit, offs
  */
 async function handleScopedSearch(sql, userId, url, env, scope, deps) {
   if (!SCOPES.has(scope)) {
-    return invalidRequest('scope must be one of: all, mail, documents, tasks');
+    return invalidRequest('scope must be one of: all, mail, documents, tasks, events');
   }
   setSpanAttributes({ 'cookie.search.scope': scope, 'cookie.search.federated': true });
 
@@ -594,6 +600,12 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
   const semantic = url.searchParams.get('mode') !== 'keyword' && Boolean(spec.text);
   setSpanAttributes({ 'cookie.search.mode': semantic ? 'hybrid' : 'keyword' });
 
+  const eventFilters = Object.keys(spec.filters).every(
+    (key) => key === 'before' || key === 'after',
+  );
+  const wantsEvents = (scope === 'events' || scope === 'all') && eventFilters;
+  if (wantsEvents && Object.values(spec.filters).some((value) => !validDate(value)))
+    return invalidRequest('Invalid event date');
   const units = [];
   if (scope === 'mail' || scope === 'all') {
     units.push({
@@ -638,7 +650,10 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
   }
 
   setSpanAttributes({
-    'cookie.search.legs': units.map((unit) => unit.descriptor.name).join(','),
+    'cookie.search.legs': [
+      ...units.map((unit) => unit.descriptor.name),
+      ...(wantsEvents ? ['calendar_events'] : []),
+    ].join(','),
   });
 
   if (verifiedPagination) {
@@ -646,10 +661,38 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
   }
 
   const timing = createTimings();
+  const events = wantsEvents
+    ? await timing.run('calendar', () =>
+        searchEvents(sql, userId, {
+          text: spec.text,
+          now: localNow(url.searchParams.get('timeZone')),
+          after: spec.filters.after,
+          before: spec.filters.before,
+        }),
+      )
+    : [];
+  if (scope === 'events') {
+    const results = events.slice(offset, offset + limit);
+    setSpanAttributes({
+      'cookie.search.mode': 'keyword',
+      'cookie.search.hits': results.length,
+      'cookie.search.hydrated': results.length,
+      'cookie.search.estimated_total': events.length,
+      'cookie.search.outcome': 'ok',
+    });
+    return timing.response(
+      Response.json({ query: q, results, estimatedTotalHits: events.length, limit, offset }),
+    );
+  }
+
+  // Slot one event after the first indexed hit in every group of four.
+  // Work in raw hits before hydration so a stale id cannot shift the next
+  // page. Once either side runs out, the other fills every remaining slot.
+  const indexedOffset = offset - Math.min(events.length, Math.floor((offset + 2) / 4));
   let federated;
   try {
     federated = await timing.run('meili', () =>
-      deps.federatedSearch(env, units, { userId, limit, offset }),
+      deps.federatedSearch(env, units, { userId, limit, offset: indexedOffset }),
     );
   } catch (error) {
     return timing.response(
@@ -659,6 +702,18 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
         mode: semantic ? 'hybrid' : 'keyword',
       }),
     );
+  }
+  if (events.length) {
+    let eventIndex = offset - Math.min(indexedOffset, federated.estimatedTotalHits);
+    let indexed = 0;
+    const hits = [];
+    for (let position = offset; hits.length < limit; position++) {
+      if (eventIndex < events.length && (position % 4 === 1 || indexed >= federated.hits.length)) {
+        hits.push({ id: events[eventIndex++].id, _federation: { indexUid: 'calendar_events' } });
+      } else if (indexed < federated.hits.length) hits.push(federated.hits[indexed++]);
+      else break;
+    }
+    federated = { hits, estimatedTotalHits: federated.estimatedTotalHits + events.length };
   }
   setSpanAttributes({
     'cookie.search.hits': federated.hits.length,
@@ -683,7 +738,7 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
     ]),
   );
 
-  const results = mergeFederatedResults(federated.hits, emailRows, documentRows, taskRows);
+  const results = mergeFederatedResults(federated.hits, emailRows, documentRows, taskRows, events);
   setSpanAttributes({ 'cookie.search.hydrated': results.length, 'cookie.search.outcome': 'ok' });
 
   return timing.response(

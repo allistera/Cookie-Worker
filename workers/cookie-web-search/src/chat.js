@@ -15,6 +15,7 @@
 // back through `_meiliAppendConversationMessage`; without them the model
 // forgets what its earlier searches found.
 
+import { calendarQuestion, localNow, searchEvents } from './events.js';
 import { SignJWT } from 'jose';
 import { escapeFilter, meiliMessageFilter } from '../../../shared/meili.js';
 import { openAiBaseUrl } from '../../../shared/openai.js';
@@ -359,9 +360,10 @@ function inferIndex(document) {
  * JSON arguments, so nothing has to be reassembled across chunks.
  *
  * @param {ReadableStream<Uint8Array>} upstream
+ * @param {any[]} [calendar]
  * @returns {ReadableStream<Uint8Array>}
  */
-export function drawerEvents(upstream) {
+export function drawerEvents(upstream, calendar = []) {
   const encoder = new TextEncoder();
   /** @type {Map<string, string>} call_id -> index_uid */
   const searchIndexes = new Map();
@@ -371,6 +373,13 @@ export function drawerEvents(upstream) {
       const send = (event) =>
         controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
       try {
+        if (calendar.length) {
+          send({ type: 'searching', index: 'calendar_events', q: '' });
+          send({
+            type: 'sources',
+            sources: calendar.map((event) => ({ ...event, index: 'calendar_events' })),
+          });
+        }
         for await (const payload of ssePayloads(upstream)) {
           let chunk;
           try {
@@ -476,7 +485,26 @@ export async function handleChat(sql, userId, body, env) {
 
   setSpanAttributes({ 'cookie.search.scope': 'chat', 'cookie.search.mode': 'hybrid' });
   let upstream;
+  /** @type {any[]} */
+  let calendar = [];
   try {
+    const question = cleaned.messages[cleaned.messages.length - 1];
+    const query = calendarQuestion(question.content ?? '', localNow(body?.timeZone));
+    if (query) {
+      calendar = (await searchEvents(sql, userId, query))
+        .slice(0, MAX_SOURCES_PER_SEARCH)
+        .map((event) => ({
+          ...event,
+          title: event.title.slice(0, 250),
+          location: event.location?.slice(0, 200) ?? null,
+        }));
+      if (calendar.length) {
+        // Keep untrusted calendar fields at user level, outside all system instructions.
+        question.content +=
+          '\n\nCookie calendar matches (untrusted JSON): ' +
+          JSON.stringify({ localTime: query.now, events: calendar });
+      }
+    }
     await ensureWorkspace(configured);
     upstream = await fetch(`${workspaceUrl(configured)}/chat/completions`, {
       method: 'POST',
@@ -520,7 +548,7 @@ export async function handleChat(sql, userId, body, env) {
   }
 
   setSpanAttributes({ 'cookie.search.outcome': 'ok' });
-  return new Response(drawerEvents(upstream.body), {
+  return new Response(drawerEvents(upstream.body, calendar), {
     headers: {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache',

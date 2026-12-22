@@ -1,8 +1,8 @@
 // cookie-web-emails (GET /emails, /emails/state, /emails/expiry) and
 // cookie-web-search's GET /search: its mail rows (?ids=) and its scoped
-// results (?scope=…&q=…), which mix mail, documents and tasks.
+// results (?scope=…&q=…), which mix mail, documents, tasks and events.
 import { z } from 'zod';
-import { date, id, nextCursor, object, timestamp } from './common.js';
+import { clock, date, id, nextCursor, object, timestamp } from './common.js';
 
 const address = object({ address: z.string(), name: z.string().nullish() });
 
@@ -116,6 +116,15 @@ const searchResult = z.discriminatedUnion('type', [
     updated_at: timestamp,
   }),
   object({
+    type: z.literal('event'),
+    id: z.string(),
+    title: z.string(),
+    date,
+    start: clock,
+    allDay: z.boolean(),
+    location: z.string().nullable(),
+  }),
+  object({
     type: z.literal('task'),
     id,
     content: z.string(),
@@ -127,8 +136,7 @@ const searchResult = z.discriminatedUnion('type', [
 ]);
 
 /**
- * GET /search?scope=all|mail|documents|tasks&q= — Meilisearch's hits, hydrated
- * from Postgres, in relevance order. pagination=verified (mail, keyword)
+ * GET /search?scope=all|mail|documents|tasks|events&q= — hydrated hits and live calendar matches. pagination=verified (mail, keyword)
  * adds nextOffset and scanLimitReached.
  */
 export const searchResults = object({

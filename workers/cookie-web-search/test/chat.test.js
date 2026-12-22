@@ -368,6 +368,54 @@ describe('handleChat', () => {
     );
   });
 
+  test('grounds the last dentist visit in live past occurrences and streams the same clickable source', async () => {
+    const fetchMock = stubFetch((url) =>
+      String(url).endsWith('/settings') ? okSettings() : new Response(sse(['data: [DONE]\n'])),
+    );
+    const event = {
+      id: 'a',
+      title: 'Dentist',
+      date: '2020-01-01',
+      start: '09:00',
+      allDay: false,
+      location: 'Bath',
+      recurrenceRule: 'MONTHLY;UNTIL=2021-03-02',
+    };
+    const sql = createMockSql([
+      [{ allowed: true }],
+      [event, { ...event, id: 'future', date: '2099-01-01', recurrenceRule: null }],
+    ]);
+    const question = 'When did I last see the dentist?';
+    const response = await handleChat(
+      sql,
+      USER,
+      { messages: [{ role: 'user', content: question }], timeZone: 'Europe/London' },
+      env,
+    );
+    expect(sql.calls[1].values).toEqual(expect.arrayContaining([USER, 'dentist']));
+    const body = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(body.messages[1].role).toBe('user');
+    expect(body.messages[1].content).toContain(question);
+    expect(body.messages[1].content).toContain('2021-03-01');
+    expect(body.messages[1].content).not.toContain('2099-01-01');
+    expect(await events(response)).toMatchObject([
+      { type: 'searching', index: 'calendar_events' },
+      {
+        type: 'sources',
+        sources: [
+          {
+            index: 'calendar_events',
+            id: 'a:2021-03-01',
+            date: '2021-03-01',
+            start: '09:00',
+            title: 'Dentist',
+          },
+        ],
+      },
+      { type: 'done' },
+    ]);
+  });
+
   test('honours the model override', async () => {
     const fetchMock = stubFetch((url) =>
       String(url).endsWith('/settings') ? okSettings() : new Response(sse(['data: [DONE]\n'])),

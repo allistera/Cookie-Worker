@@ -179,7 +179,7 @@ describe('a Meilisearch failure', () => {
 
 describe('what a federated search records', () => {
   it('lists the legs that ran and the totals Meilisearch reported', async () => {
-    const sql = createMockSql([[{ id: 'm1' }], [{ id: 'd1', title: 'Roof' }], []]);
+    const sql = createMockSql([[], [{ id: 'm1' }], [{ id: 'd1', title: 'Roof' }], []]);
     const federatedSearch = vi.fn(async () => ({
       hits: [
         ...federated([{ id: 'm1' }], 'messages'),
@@ -202,13 +202,15 @@ describe('what a federated search records', () => {
       'cookie.search.scope': 'all',
       'cookie.search.federated': true,
       'cookie.search.verified': false,
-      'cookie.search.legs': 'messages,documents,task_items',
+      'cookie.search.legs': 'messages,documents,task_items,calendar_events',
       'cookie.search.hits': 3,
       'cookie.search.estimated_total': 41,
       'cookie.search.hydrated': 2,
       'cookie.search.outcome': 'ok',
     });
-    expect(response.headers.get('Server-Timing')).toMatch(/^meili;dur=[\d.]+, hydrate;dur=[\d.]+$/);
+    expect(response.headers.get('Server-Timing')).toMatch(
+      /^calendar;dur=[\d.]+, meili;dur=[\d.]+, hydrate;dur=[\d.]+$/,
+    );
   });
 
   it('counts verified pagination batches and reports each stage once', async () => {
