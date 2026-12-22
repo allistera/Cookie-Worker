@@ -10,6 +10,7 @@ import { createWorkerSentry } from '../../../shared/sentry.js';
  *   AUTH0_DOMAIN?: string,
  *   AUTH0_AUDIENCE?: string,
  *   OPENAI_API_KEY?: string,
+ *   BLOB_READ_WRITE_TOKEN?: string,
  *   OPENAI_COMPOSE_MODEL?: string,
  *   OPENAI_SUMMARY_MODEL?: string,
  *   OPENAI_DOCUMENT_MODEL?: string,
@@ -22,12 +23,16 @@ export const { createSentryOptions, captureHandledException } = createWorkerSent
   service: 'cookie-web-ai',
   /**
    * The Hyperdrive connection string carries the database password and
-   * OPENAI_API_KEY is a real secret — both get scrubbed from anything that
+   * the model and storage keys are secrets. Scrub them from anything that
    * reaches Sentry.
    *
    * @param {AiEnv} env
    */
-  secrets: (env) => [env.HYPERDRIVE.connectionString, env.OPENAI_API_KEY],
+  secrets: (env) => [
+    env.HYPERDRIVE.connectionString,
+    env.OPENAI_API_KEY,
+    env.BLOB_READ_WRITE_TOKEN,
+  ],
   // The only Worker that traces: AI spans, scrubbed by sanitizeAiSpan, with no
   // trace headers added to outgoing requests.
   overrides: {

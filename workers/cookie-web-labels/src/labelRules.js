@@ -65,7 +65,7 @@ function normalizePrompt(value) {
 }
 
 /** @param {any} input */
-function normalizeConditions(input) {
+export function normalizeConditions(input) {
   if (!Array.isArray(input) || input.length === 0 || input.length > MAX_CONDITIONS) return null;
   const conditions = [];
   for (const raw of input) {

@@ -619,6 +619,76 @@ describe('routing — /task-labels', () => {
   });
 });
 
+describe('routing — /task-habits', () => {
+  test('private list, create, update, completion and delete use the Tasks API', async () => {
+    const path = '/task-habits';
+    const habit = { id: TASK_ID, name: 'Walk', revision: 1, schedules: [], completions: [] };
+    mockQuery.mockResolvedValueOnce([habit]);
+    const list = await worker.fetch(request(path), env, ctx);
+    expect(await list.json()).toEqual({ habits: [habit] });
+    expect(list.headers.get('Cache-Control')).toBe('private, no-store');
+    const send = (suffix, method, data) =>
+      worker.fetch(
+        request(path + suffix, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(data),
+        }),
+        env,
+        ctx,
+      );
+    mockQuery.mockResolvedValueOnce([habit]);
+    expect((await send('', 'POST', { name: 'Walk', timeZone: 'UTC', days: [1, 3] })).status).toBe(
+      201,
+    );
+    expect((await send('/' + TASK_ID, 'PATCH', {})).status).toBe(400);
+    expect((await send('/' + TASK_ID + '/completion', 'PUT', {})).status).toBe(400);
+    expect((await send('/' + TASK_ID, 'DELETE', {})).status).toBe(400);
+    expect((await send('/bad', 'DELETE', {})).status).toBe(404);
+  });
+});
+
+describe('routing — /task-templates', () => {
+  const path = '/task-templates';
+  const send = (suffix, method, data) =>
+    worker.fetch(
+      request(path + suffix, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      }),
+      env,
+      ctx,
+    );
+
+  test('lists only summaries and reads an individual template privately', async () => {
+    const summary = { id: TASK_ID, revision: 1, name: 'Report', count: 1 };
+    mockQuery.mockResolvedValueOnce([summary]);
+    const list = await worker.fetch(request(path), env, ctx);
+    expect(await list.json()).toEqual({ templates: [summary] });
+    expect(list.headers.get('Cache-Control')).toBe('private, no-store');
+    expect((await worker.fetch(request(path + '/' + TASK_ID), env, ctx)).status).toBe(404);
+    expect((await worker.fetch(request(path + '/unknown'), env, ctx)).status).toBe(404);
+  });
+
+  test('creates an outline and distinguishes capture, edit, delete and apply routes', async () => {
+    const outline = { name: 'Reporting', steps: [{ content: 'Write' }] };
+    const template = { ...outline, id: TASK_ID, revision: 1 };
+    mockQuery.mockResolvedValueOnce([template]);
+    const response = await send('', 'POST', outline);
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ template });
+    expect((await send('/capture', 'POST', { ids: [] })).status).toBe(400);
+    expect((await send('/' + TASK_ID, 'PATCH', outline)).status).toBe(400);
+    expect((await send('/' + TASK_ID, 'DELETE', {})).status).toBe(400);
+    expect((await send('/' + TASK_ID + '/apply', 'POST', {})).status).toBe(400);
+    expect(
+      (await send('/' + TASK_ID + '/apply', 'POST', { revision: 1, projectId: 'bad' })).status,
+    ).toBe(400);
+    expect((await send('/' + TASK_ID + '/apply', 'POST', { revision: 1 })).status).toBe(404);
+  });
+});
+
 describe('routing — /task-filters', () => {
   const filter = {
     id: '11111111-1111-4111-8111-111111111111',

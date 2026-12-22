@@ -35,6 +35,17 @@ occur here: the frontend saves the reviewed draft through `POST /labels/rules`
 only when **Create Rule** is clicked. Deploy `cookie-web-ai` before the updated
 frontend; no migration or new secret is needed.
 
+The Rule Simulator accepts the same draft criteria and action with an optional
+`after` cursor. `cookie-web-labels` handles `POST /labels/rules/preview` for
+conditions. The first page includes `total` and `affected` counts. Each page
+returns up to 20 matching summaries and a `nextCursor`. For AI prompts,
+`cookie-web-ai` handles `POST /rule-preview` and returns the number `checked`,
+matching summaries and a cursor. Each request evaluates up to five emails
+against the draft alone using the delivery classifier. The separate
+`rule-preview` quota allows two requests per minute per user. Both endpoints
+exclude sent, deleted, held, blocked and spam messages. Neither updates mail or
+rules. Deploy both HTTP Workers before Cookie-Web. No migration is needed.
+
 `cookie-web-ai` also provides authenticated `POST /compose-suggest` for the
 composer's writing suggestions (greyed-out text after the caret, accepted with
 Tab). The body is `{ "text": "Hi Sam,\nThanks for", "to": "…", "subject": "…",
@@ -1253,6 +1264,18 @@ After the first deployment, configure the domain's Cloudflare Email Routing catc
 
 See [RUNBOOK.md](RUNBOOK.md) for deployment checks, AI recovery, secret rotation, and rollback.
 
+### Habit tracking
+
+Apply `0144_task_habits.sql` before deploying `cookie-web-tasks`. The authenticated `GET /task-habits` response contains the caller's habits, dated schedules and ordered completion dates. `POST /task-habits` accepts a name, ISO weekdays in `days` (Monday 1 through Sunday 7), an IANA `timeZone` and an optional local `startDate`. `PATCH /task-habits/:id` takes the name, days, time zone, `paused` and current revision. Earlier schedules remain available to interpret past check-ins.
+
+`PUT /task-habits/:id/completion` sets `completed` for one scheduled `date` through the caller's local today. Include the time zone and schedule revision. The operation is idempotent and returns the updated habit. `DELETE /task-habits/:id` requires the revision and removes its history. Stale revisions return 409.
+
+### Task templates
+
+Apply `0143_task_templates.sql` before deploying `cookie-web-tasks`. The authenticated `/task-templates` routes store an ordered outline per template and owner. GET lists summaries, GET by ID reads an outline, POST saves a new one, and PATCH and DELETE by ID require the current revision. POST `/task-templates/capture` accepts selected task IDs and returns editable steps including descendants without writing data.
+
+POST `/task-templates/:id/apply` accepts the revision, a destination `projectId` (null for Inbox) and a local `startDate` for dated steps. It validates ownership and creates the group and any missing labels in one transaction. Each step belongs to the nearest preceding task one level up. The response includes the created root IDs and total row count. Only committed roots enter the search sync queue. Stale revisions return 409.
+
 ### Task recurrence
 
 Apply migration `0066_task_items_recurrence.sql` before deploying
@@ -1328,9 +1351,13 @@ New inbound emails are included in the inbox and unread badge only once `message
 
 ### Document AI chat
 
-`POST /document-chat` on `cookie-web-ai` accepts `{ instruction, document, history }`, with `document` either null or the current `{ id, title, blocks }` snapshot. Auth0 authentication, document ownership, CORS and the shared AI quota apply. The default model is `gpt-6.1-sol` with medium reasoning; `OPENAI_DOCUMENT_CHAT_MODEL` overrides it independently of other AI features ([model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-sol)).
+`POST /document-chat` on `cookie-web-ai` accepts `{ instruction, document, history, includeFiles? }`, with `document` either null or the current `{ id, title, blocks }` snapshot. Auth0 authentication, document ownership, CORS and the shared AI quota apply. The default model is `gpt-6.1-sol` with medium reasoning; `OPENAI_DOCUMENT_CHAT_MODEL` overrides it independently of other AI features ([model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-sol)).
 
-Responses contain a conversational reply and optionally a reviewable title/block proposal. The Worker never writes documents: Cookie-Web applies accepted proposals through normal autosave, refuses stale suggestions, and preserves existing non-text blocks exactly. Model content is escaped before conversion into Editor.js text blocks. Requests include the editor's live draft and the last 12 chat messages; linked attachments and image pixels are not fetched. Requests use `store: false` at OpenAI.
+Responses contain a conversational reply and optionally a reviewable title/block proposal. The Worker never writes documents: Cookie-Web applies accepted proposals through normal autosave, refuses stale suggestions, and preserves existing non-text blocks exactly. Model content is escaped before conversion into Editor.js text blocks. Requests include the editor's live draft and up to 12 chat messages. Requests use `store: false` at OpenAI.
+
+With `includeFiles: true`, the Worker checks the first six unique references in the current draft after verifying document ownership and quota. It checks `document_images` and `document_files` for the caller before reading private Blob paths and R2 objects. Supported images, PDFs, Office files and UTF-8 text go to the model with block references. The aggregate cap is 6 MiB including at most 100,000 bytes of text. The response reports `sources` and `moreFilesSkipped` when applicable. File content is excluded by default for clients that omit the flag. All Document AI turns, including follow-ups that may quote an upload, ask AI Gateway to [exclude log payloads](https://developers.cloudflare.com/ai-gateway/observability/logging/) and [skip the cache](https://developers.cloudflare.com/ai-gateway/features/caching/).
+
+Deploy `cookie-web-tasks` to retain relative `/documents/file/<uuid>` links in editor HTML and `cookie-web-ai` to read them before releasing the browser changes. The AI Worker uses the existing `cookie-files` bucket and `BLOB_READ_WRITE_TOKEN` GitHub secret. No database migration is needed.
 
 The route accepts bodies up to 1 MiB; each full draft is limited to 250,000 characters and 500 blocks, instructions to 8,000 characters, and history entries to 16,000 characters. Oversized drafts are rejected rather than truncated. OpenAI has a 90-second deadline and 16,000 output-token limit; incomplete responses are rejected without applying changes.
 

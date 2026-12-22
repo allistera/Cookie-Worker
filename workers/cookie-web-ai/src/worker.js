@@ -16,6 +16,7 @@ import {
 } from './meetingFollowThrough.js';
 import { COVERAGE_RATE_LIMIT, handleReplyCoverage } from './replyCoverage.js';
 import { handleRuleDraft } from './ruleDraft.js';
+import { handleRulePreview } from './rulePreview.js';
 import { handleComposeSuggest, SUGGEST_RATE_LIMIT } from './suggest.js';
 import { handleSummarize } from './summarize.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
@@ -51,6 +52,14 @@ const ROUTES = {
     notConfigured: 'AI rule generation is not configured',
     unavailable: 'AI rule generation is temporarily unavailable',
     tooMany: 'Too many rule generation requests, slow down',
+  },
+  'rule-preview': {
+    handler: handleRulePreview,
+    scope: 'rule-preview',
+    rateLimit: { limit: 2, windowMs: 60_000 },
+    notConfigured: 'AI rule preview is not configured',
+    unavailable: 'AI rule preview is temporarily unavailable',
+    tooMany: 'Too many AI previews. Please wait a minute and try again.',
   },
   compose: {
     handler: handleCompose,

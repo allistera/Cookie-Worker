@@ -12,6 +12,14 @@ const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-
 // appear unescaped in an id.
 const ENCODED_ID = "[A-Za-z0-9\\-_.!~*'()%]+";
 const DOCUMENT = new RegExp(`^/documents/(${UUID})$`);
+const FILE = new RegExp(`^/documents/file/(${UUID})$`);
+// Files open in the preview route. They are separate from the four kinds of
+// targets in the document_links index.
+/** @param {string} href */
+export function documentFileId(href) {
+  return FILE.exec(href)?.[1].toLowerCase() ?? null;
+}
+
 const EMAIL = new RegExp(`^/inbox\\?open=(${UUID})$`);
 const TASK = new RegExp(`^/tasks\\?task=(${ENCODED_ID})$`);
 const EVENT = new RegExp(`^/calendar\\?date=(\\d{4}-\\d{2}-\\d{2})&event=(${ENCODED_ID})$`);

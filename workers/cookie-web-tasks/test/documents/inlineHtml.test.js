@@ -223,3 +223,17 @@ describe('sanitizeDocumentBlocks', () => {
     expect(blocks[0].data.text).toBe('<a href="javascript:x()">x</a>');
   });
 });
+
+it('retains a file preview in a note and rejects lookalike relative URLs', () => {
+  const path = '/documents/file/11111111-1111-4111-8111-111111111111';
+  const link = `<a href="${path}">Invoice</a>`;
+  expect(sanitizeInlineHtml(link)).toBe(link);
+  for (const bad of [
+    path + '?folder=other',
+    path + '/extra',
+    '/documents/file/invalid',
+    '/' + path,
+  ]) {
+    expect(sanitizeInlineHtml(`<a href="${bad}">Invoice</a>`)).toBe('<a>Invoice</a>');
+  }
+});

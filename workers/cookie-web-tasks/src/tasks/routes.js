@@ -16,6 +16,7 @@ import {
   removeTaskDependency,
 } from './taskDependencies.js';
 import { getTaskFilters, putTaskFilters } from './taskFilters.js';
+import { deleteHabit, listHabits, saveHabit, setHabitCompletion } from './taskHabits.js';
 import {
   createTaskItem,
   deleteTaskItem,
@@ -24,17 +25,34 @@ import {
   updateTaskItem,
 } from './taskItems.js';
 import { createTaskLabel, deleteTaskLabel, getTaskLabels, updateTaskLabel } from './taskLabels.js';
+import {
+  applyTaskTemplate,
+  captureTaskTemplate,
+  deleteTaskTemplate,
+  getTaskTemplate,
+  listTaskTemplates,
+  saveTaskTemplate,
+} from './taskTemplates.js';
 import { getTasks, postTasks } from './tasks.js';
 
 /**
  * Tasks: /task-items (with reorder, generate and interpret), /projects,
- * /task-labels, /task-dependencies, /task-filters, /task-activity,
+ * /task-labels, /task-dependencies, /task-filters, /task-templates, /task-habits, /task-activity,
  * /task-progress, /task-goals, /task-comments (and /:id, /:id/attachment),
  * and GET/POST /tasks.
  *
  * @type {import('../routeContext.js').TasksRouteTable}
  */
 export const taskRoutes = {
+  'GET /task-habits': ({ sql, userId }) => listHabits(sql, userId),
+  'POST /task-habits': async ({ sql, userId, body }) => saveHabit(sql, userId, await body()),
+  'PATCH /task-habits/:id': async ({ sql, userId, params, body }) =>
+    saveHabit(sql, userId, await body(), params.id),
+  'DELETE /task-habits/:id': async ({ sql, userId, params, body }) =>
+    deleteHabit(sql, userId, params.id, await body()),
+  'PUT /task-habits/:id/completion': async ({ sql, userId, params, body }) =>
+    setHabitCompletion(sql, userId, params.id, await body()),
+
   'GET /task-activity': ({ sql, userId, url }) => getTaskActivity(sql, userId, url),
   'GET /task-progress': ({ sql, userId, url }) => getTaskProgress(sql, userId, url),
   'PUT /task-goals': async ({ sql, userId, body }) => putTaskGoals(sql, userId, await body()),
@@ -76,6 +94,19 @@ export const taskRoutes = {
   // revision (taskFilters.js), so the routes are GET and PUT only.
   'GET /task-filters': ({ sql, userId }) => getTaskFilters(sql, userId),
   'PUT /task-filters': async ({ sql, userId, body }) => putTaskFilters(sql, userId, await body()),
+
+  'GET /task-templates': ({ sql, userId }) => listTaskTemplates(sql, userId),
+  'POST /task-templates': async ({ sql, userId, body }) =>
+    saveTaskTemplate(sql, userId, await body({ maxBytes: 1024 * 1024 })),
+  'POST /task-templates/capture': async ({ sql, userId, body }) =>
+    captureTaskTemplate(sql, userId, await body()),
+  'GET /task-templates/:id': ({ sql, userId, params }) => getTaskTemplate(sql, userId, params.id),
+  'PATCH /task-templates/:id': async ({ sql, userId, params, body }) =>
+    saveTaskTemplate(sql, userId, await body({ maxBytes: 1024 * 1024 }), params.id),
+  'DELETE /task-templates/:id': async ({ sql, userId, params, body }) =>
+    deleteTaskTemplate(sql, userId, params.id, await body()),
+  'POST /task-templates/:id/apply': async ({ sql, userId, params, body, env }) =>
+    applyTaskTemplate(sql, userId, params.id, await body(), env),
 
   // A task's discussion thread (taskComments.js): the list under
   // ?task=<id>, one entry under /task-comments/:id, and its bytes under

@@ -9,9 +9,11 @@ import {
   AI_MODEL,
   CLASSIFICATION_MAX_OUTPUT_TOKENS,
   classifyEmail,
+  normalizePreview,
+} from '../../../shared/emailClassification.js';
+import {
   enrichMessage,
   isBlockedRegionError,
-  normalizePreview,
   PROMPT_VERSION,
   SPAM_THRESHOLD,
 } from '../src/enrich.js';

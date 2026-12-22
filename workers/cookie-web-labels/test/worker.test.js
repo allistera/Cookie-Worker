@@ -111,6 +111,17 @@ describe('routing', () => {
     expect(await response.json()).toEqual({ rules: [] });
   });
 
+  test('POST /labels/rules/preview validates the draft without creating a rule', async () => {
+    const response = await worker.fetch(
+      request('/labels/rules/preview', { method: 'POST', body: '{}' }),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
   test('GET /categories dispatches to listCategories', async () => {
     const response = await worker.fetch(request('/categories'), env, ctx);
     expect(response.status).toBe(200);
