@@ -28,10 +28,10 @@ function claimNotificationEvent(sql, userId, eventId) {
         SELECT 1 FROM effective_sender_decision(message.user_id, message.from_address) sender
           WHERE sender.decision = 'blocked'
       )
-      AND NOT EXISTS (
+      AND (event.force_notify OR NOT EXISTS (
         SELECT 1 FROM threads t
         WHERE t.id = message.thread_id AND t.user_id = ${userId} AND t.is_muted
-      )
+      ))
       AND (event.claimed_until IS NULL OR event.claimed_until < now())
       AND message.is_unread
       AND NOT message.is_sent
@@ -41,7 +41,8 @@ function claimNotificationEvent(sql, userId, eventId) {
       AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
       AND (ai.status IS DISTINCT FROM 'pending'
         OR ai.updated_at <= now() - interval '5 minutes')
-      AND (message.category_id IS NULL OR category.notifications_enabled)
+      AND (event.force_notify
+        OR (message.category_id IS NULL OR category.notifications_enabled))
     RETURNING event.event_id, event.claim_token, event.claimed_until,
               message.id AS message_id, message.from_name,
               message.from_address, message.subject
