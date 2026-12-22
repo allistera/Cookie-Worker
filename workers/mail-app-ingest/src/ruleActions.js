@@ -179,7 +179,7 @@ export async function applyRulePlan(tx, ctx, plan) {
       );
     }
 
-    if (plan.push) await forcePush(sp, userId, messageUuid);
+    if (plan.push) await forcePush(sp, userId, messageUuid, enriching);
   });
 }
 
@@ -400,11 +400,39 @@ function ruleTimeZone(value) {
  * created browser event gets the realtime ping the trigger would have sent,
  * and a failing ping never fails the transaction.
  *
+ * After classification (enriching) a missing browser event on an unmuted
+ * thread is not recreated: the trigger made one, and the browser acking it
+ * deletes it, so the owner has already been notified. Recreating it would
+ * notify them about the same mail twice.
+ *
  * @param {import('postgres').TransactionSql} tx
  * @param {string} userId
  * @param {string} messageUuid
+ * @param {boolean} enriching
  */
-async function forcePush(tx, userId, messageUuid) {
+async function forcePush(tx, userId, messageUuid, enriching) {
+  if (enriching) {
+    const [message] = await tx`
+      SELECT COALESCE(t.is_muted, false) AS muted
+      FROM messages m
+      LEFT JOIN threads t ON t.id = m.thread_id AND t.user_id = m.user_id
+      WHERE m.id = ${messageUuid} AND m.user_id = ${userId}
+        AND NOT m.is_sent AND NOT m.is_archived AND NOT m.is_deleted
+        AND (m.scheduled_for IS NULL OR m.scheduled_for <= now())
+    `;
+    if (!message) return;
+    if (!message.muted) {
+      await tx`
+        UPDATE browser_notification_events SET force_notify = true
+        WHERE message_id = ${messageUuid} AND NOT force_notify
+      `;
+      await tx`
+        UPDATE ntfy_notification_events SET force_notify = true
+        WHERE message_id = ${messageUuid} AND NOT force_notify
+      `;
+      return;
+    }
+  }
   const [event] = await tx`
     INSERT INTO browser_notification_events (user_id, message_id, force_notify)
     SELECT m.user_id, m.id, true FROM messages m
