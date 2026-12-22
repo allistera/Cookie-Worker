@@ -32,3 +32,29 @@ test('separates past and future using local time on the same day, including an o
   });
   expect(calendarQuestion('Tell me', now)).toBeNull();
 });
+
+test('a current all-day event stays upcoming and the cap follows expansion', async () => {
+  const now = '2026-06-01T11:00';
+  const current = {
+    id: 'holiday',
+    title: 'Holiday',
+    date: '2026-06-01',
+    allDay: true,
+    start: '00:00',
+    location: null,
+  };
+  const old = Array.from({ length: 500 }, (_, i) => ({
+    ...current,
+    id: 'old' + i,
+    date: '2010-01-01',
+    recurrenceRule: 'YEARLY;UNTIL=2015-01-01',
+  }));
+  const sql = createMockSql([[...old, current], [current], [current]]);
+  const matches = await searchEvents(sql, 'user', { now, text: 'holiday' });
+  expect(matches).toHaveLength(500);
+  expect(matches[0].id).toBe('holiday');
+  expect(await searchEvents(sql, 'user', { now, text: 'holiday', direction: 'past' })).toEqual([]);
+  expect(
+    await searchEvents(sql, 'user', { now, text: 'holiday', direction: 'future' }),
+  ).toMatchObject([{ id: 'holiday' }]);
+});

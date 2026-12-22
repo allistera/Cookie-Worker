@@ -83,6 +83,9 @@ describe.skipIf(!hasTestDatabase())('search Worker contracts on PostgreSQL', () 
       'tag:Work dentist',
     ])
       expect((await search(q)).results).toEqual([]);
+    await sql`UPDATE calendar_events SET title='Dentist checkup', start_time='00:00', duration_minutes=1440 WHERE user_id=${USER}`;
+    expect((await search('"dentist checkup"')).results).toMatchObject([{ allDay: true }]);
+    expect((await search('"dentist bath"')).results).toEqual([]);
     await sql`DELETE FROM calendar_events WHERE user_id=${USER}`;
     expect((await search('dentist')).results).toEqual([]);
   });

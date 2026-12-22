@@ -688,11 +688,16 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
   // Slot one event after the first indexed hit in every group of four.
   // Work in raw hits before hydration so a stale id cannot shift the next
   // page. Once either side runs out, the other fills every remaining slot.
-  const indexedOffset = offset - Math.min(events.length, Math.floor((offset + 2) / 4));
+  // Read enough preceding ids to locate the actual end of the indexed
+  // results. The estimated total can be wrong in either direction. The
+  // overlap is bounded by the number of events, even for a deep link.
+  const indexedOffset = Math.max(0, offset - events.length);
+  const preceding = offset - Math.min(events.length, Math.floor((offset + 2) / 4)) - indexedOffset;
+  const indexedLimit = limit + preceding;
   let federated;
   try {
     federated = await timing.run('meili', () =>
-      deps.federatedSearch(env, units, { userId, limit, offset: indexedOffset }),
+      deps.federatedSearch(env, units, { userId, limit: indexedLimit, offset: indexedOffset }),
     );
   } catch (error) {
     return timing.response(
@@ -704,8 +709,8 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
     );
   }
   if (events.length) {
-    let eventIndex = offset - Math.min(indexedOffset, federated.estimatedTotalHits);
-    let indexed = 0;
+    let indexed = Math.min(preceding, federated.hits.length);
+    let eventIndex = offset - indexedOffset - indexed;
     const hits = [];
     for (let position = offset; hits.length < limit; position++) {
       if (eventIndex < events.length && (position % 4 === 1 || indexed >= federated.hits.length)) {
@@ -713,7 +718,10 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
       } else if (indexed < federated.hits.length) hits.push(federated.hits[indexed++]);
       else break;
     }
-    federated = { hits, estimatedTotalHits: federated.estimatedTotalHits + events.length };
+    const seen = indexedOffset + federated.hits.length;
+    const total =
+      federated.hits.length < indexedLimit ? seen : Math.max(seen, federated.estimatedTotalHits);
+    federated = { hits, estimatedTotalHits: total + events.length };
   }
   setSpanAttributes({
     'cookie.search.hits': federated.hits.length,
