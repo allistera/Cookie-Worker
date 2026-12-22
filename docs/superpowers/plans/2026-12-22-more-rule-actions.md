@@ -49,6 +49,7 @@ stand-in API (`Cookie-Web/scripts/localApi/plugin.js`).
 ## File map
 
 Cookie-Worker:
+
 - `migrations/0145_rule_actions.sql`: the schema (Task 1)
 - `migrations/__tests__/rule-actions.test.js`: migration tests (Task 1)
 - `shared/ruleActions.js`: action validation and the plan merge, both pure (Task 2)
@@ -58,6 +59,7 @@ Cookie-Worker:
 - `workers/cookie-web-labels/src/labelRules.js`, `rulePreview.js`, `shared/rulePreview.js`, `workers/cookie-web-ai/src/rulePreview.js`, `ruleDraft.js` (Tasks 8–9)
 
 Cookie-Web:
+
 - `scripts/localApi/plugin.js`, `src/stores/mailSettingsActions.js` (Task 10)
 - `src/components/RuleActionList.vue` (new), `src/views/SettingsView.vue`, `src/components/RuleSimulator.vue`, `e2e/rules.spec.js` (Tasks 11–12)
 
@@ -66,10 +68,12 @@ Cookie-Web:
 ### Task 1: Migration 0145_rule_actions
 
 **Files:**
+
 - Create: `Cookie-Worker/migrations/0145_rule_actions.sql`
 - Test: `Cookie-Worker/migrations/__tests__/rule-actions.test.js` (follow `email-expiry.test.js`: `createDatabaseBefore` for the backfill, `createMigratedDatabase` for the rest)
 
 **Interfaces — Produces:**
+
 - `label_rule_actions(id uuid PK, rule_id uuid NOT NULL → label_rules ON DELETE CASCADE, type text NOT NULL CHECK (type IN <the 8 types>), label_id uuid → labels ON DELETE CASCADE, category_id uuid → email_categories ON DELETE CASCADE, days int CHECK (days BETWEEN 1 AND 30), expiry_type text CHECK (IN code/promotion/other), task_due text CHECK (IN today/none), position int NOT NULL DEFAULT 0)`. It has one CHECK `label_rule_actions_params_ck` so that each type has exactly its own parameter set: apply_label→label_id; set_category→category_id; snooze→days; set_expiry→expiry_type; create_task→task_due; the rest→all NULL. It also has a partial unique index on (rule_id, type) for the types that may appear once, a unique index on (rule_id, label_id) where label_id is not null, and an index on (rule_id, position).
 - `label_rules.time_zone text NOT NULL DEFAULT 'UTC' CHECK (length(time_zone) BETWEEN 1 AND 100)`
 - `messages.rule_expiry_type text CHECK (IN code/promotion/other)`
@@ -95,10 +99,12 @@ Cookie-Web:
 ### Task 2: Pure action validation and plan merge
 
 **Files:**
+
 - Create: `Cookie-Worker/shared/ruleActions.js`
 - Test: `Cookie-Worker/shared/__tests__/ruleActions.test.js` (or the repo's existing location for shared tests, `test/` if `shared/__tests__` does not exist)
 
 **Interfaces — Produces:**
+
 - `export const RULE_ACTION_TYPES` (the 8 strings, in order)
 - `export function normalizeRuleActions(input: unknown): RuleAction[] | null`, where `RuleAction = {type, label_id?, category_id?, days?, expiry_type?, task_due?}`. It keeps only the keys that type uses, enforces every Global Constraints rule, and returns null on any violation. Ids are checked with `validId`.
 - `export function legacyRuleColumns(actions: RuleAction[]): {action: 'apply_label'|'mark_done', label_id: string|null}`
@@ -122,11 +128,13 @@ Cookie-Web:
 ### Task 3: Load actions and apply them at storage time (conditions rules)
 
 **Files:**
+
 - Create: `Cookie-Worker/workers/mail-app-ingest/src/ruleActions.js`
 - Modify: `Cookie-Worker/workers/mail-app-ingest/src/rules.js` (`applyLabelRules`)
 - Test: `Cookie-Worker/workers/mail-app-ingest/test/ruleActions.database.test.js` (pattern: `workers/cookie-web-labels/test/rulePreview.database.test.js`); update `test/rules.test.js` mocks as needed
 
 **Interfaces:**
+
 - Consumes: `mergeRulePlans`, `actionsFromLegacy` (Task 2)
 - Produces:
   - `export async function loadRuleActions(tx, ruleIds: string[]): Promise<Map<ruleId, {timeZone, actions}>>`. A rule with zero action rows falls back to `actionsFromLegacy(action, label_id)`. A rule whose actions were all cascaded away has legacy columns that cannot act: its label FK is now SET NULL (Task 1), so `apply_label`/NULL yields `[]`. The exception is a rule mirrored as `mark_done`, which keeps its mark_done action row because nothing cascades it. So the fallback never resurrects a deleted action.
@@ -151,11 +159,13 @@ Cookie-Web:
 ### Task 4: AI rules apply actions; held tasks released after classification
 
 **Files:**
+
 - Modify: `Cookie-Worker/workers/mail-app-ingest/src/enrich.js` (the AI-rules query around line 146, the apply loop around lines 293–311, and the category fill at line 288)
 - Modify: `Cookie-Worker/workers/mail-app-ingest/src/ruleActions.js`
 - Test: `Cookie-Worker/workers/mail-app-ingest/test/ruleActions.database.test.js`, `test/enrich.test.js`
 
 **Interfaces — Produces:**
+
 - `export async function releaseHeldTasks(tx, messageUuid: string, verdict: 'spam'|'inbox'|string): Promise<number>`. It creates `task_items` for the message's follow-ups unless the verdict is `'spam'`, then deletes the follow-ups. Content and description follow Global Constraints. `due_date` is today in that rule's time zone when `task_due = 'today'`.
 - In enrich's success transaction:
   1. Merge the matched AI rules with `mergeRulePlans`.
@@ -183,6 +193,7 @@ Cookie-Web:
 ### Task 5: Sweep stale held tasks
 
 **Files:**
+
 - Modify: `Cookie-Worker/workers/mail-app-ingest/src/ruleActions.js`, `src/worker.js` (the scheduled handler, next to the recovery sweep)
 - Test: the DB test file plus `test/worker.test.js` (or wherever the scheduled handler is tested)
 
@@ -223,6 +234,7 @@ Cookie-Web:
 **Files:** Modify `Cookie-Worker/workers/cookie-web-labels/src/labelRules.js`. Test: `workers/cookie-web-labels/test/labelRules.test.js` plus a DB test if one exists for rules CRUD.
 
 **Interfaces:**
+
 - Consumes: `normalizeRuleActions`, `legacyRuleColumns`, `actionsFromLegacy` (Task 2)
 - Produces (the API contract Cookie-Web uses):
   - GET `/labels/rules` → each rule gains `actions: RuleAction[]` (ordered by position) and `time_zone`. `action` and `label_id` stay for old tabs.
@@ -242,6 +254,7 @@ Cookie-Web:
 **Files:** Modify `Cookie-Worker/shared/rulePreview.js` (`previewOptions`, `previewPage`), `workers/cookie-web-labels/src/rulePreview.js`, `workers/cookie-web-ai/src/rulePreview.js`, `workers/cookie-web-ai/src/ruleDraft.js`. Tests: `rulePreview.database.test.js`, `ruleDraft.test.js`.
 
 **Interfaces — Produces:**
+
 - `previewOptions(body)` accepts `actions` (via `normalizeRuleActions`) or the legacy pair, and returns `{actions, after}`.
 - `previewPage` sets `applied` to true when every state-type action already holds: the tag is present, done (archived and read), starred, the category matches. Snooze, expiry, task and push don't count towards `applied`. If a rule has only those, `applied` is false.
 - Each preview row gains `paper_trail: boolean` when the actions include set_expiry, so the simulator can show "won't expire: Paper Trail".
@@ -268,6 +281,7 @@ Cookie-Web:
 ### Task 11: Settings → Rules action list
 
 **Files:**
+
 - Create: `Cookie-Web/src/components/RuleActionList.vue`. Props: `modelValue: RuleAction[]`, `labels`, `categories`. Emits `update:modelValue`.
 - Modify: `src/views/SettingsView.vue`. Replace the "Then" select (around lines 1597–1616) with `<RuleActionList v-model="ruleDraft.actions">`. `blankRuleDraft()` starts with `actions: [{type:'apply_label', label_id:''}]`. `editRule` copies `rule.actions`. `ruleInput` sends `actions`. The rules list item (around lines 1373–1389) shows a summary joined with " · ".
 - Modify: `src/components/RuleSimulator.vue`. List each action under each match, and show "won't expire: Paper Trail" on flagged rows.

@@ -41,16 +41,16 @@ send a push, so one rule handles what would otherwise be manual triage.
 
 ## Actions and their exact behaviour
 
-| Action | Parameters | Effect on matching mail |
-|---|---|---|
-| Add tag | label | Unchanged: `message_labels` row, `source = 'rule'` (conditions) or `'ai'` (AI). |
-| Mark done | — | Unchanged: `is_archived = true, is_unread = false`. |
-| Star | — | `messages.is_starred = true`. |
-| Set category | category | `messages.category_id = <category>`. The classifier only fills an empty category (enrich.js), so a conditions rule wins over it. An AI rule's category replaces the classifier's pick in the same transaction, but never a category the owner chose by hand (see below). |
-| Snooze | days, 1–30 | `messages.scheduled_for` = 08:00 in the rule's saved time zone, N days after arrival. |
-| Set expiry | type: code / promotion / other | Marks the message as that expiry type, so Email Expiry treats it per the owner's existing Settings for that type (if the type is turned off there, nothing is deleted — the editor says so). |
-| Create task | due: today / none | New `task_items` row in the Inbox (`project_id NULL`): content = subject (or "(no subject)"), description = `From: <sender name> <address>` (Cookie-Web has no per-email link to point at). "Today" is the arrival date in the rule's time zone. |
-| Send push | — | The message notifies (browser + ntfy, if subscribed) even in a muted thread or a category with notifications off. Never for spam, blocked senders, or mail that is archived/snoozed. |
+| Action       | Parameters                     | Effect on matching mail                                                                                                                                                                                                                                                  |
+| ------------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Add tag      | label                          | Unchanged: `message_labels` row, `source = 'rule'` (conditions) or `'ai'` (AI).                                                                                                                                                                                          |
+| Mark done    | —                              | Unchanged: `is_archived = true, is_unread = false`.                                                                                                                                                                                                                      |
+| Star         | —                              | `messages.is_starred = true`.                                                                                                                                                                                                                                            |
+| Set category | category                       | `messages.category_id = <category>`. The classifier only fills an empty category (enrich.js), so a conditions rule wins over it. An AI rule's category replaces the classifier's pick in the same transaction, but never a category the owner chose by hand (see below). |
+| Snooze       | days, 1–30                     | `messages.scheduled_for` = 08:00 in the rule's saved time zone, N days after arrival.                                                                                                                                                                                    |
+| Set expiry   | type: code / promotion / other | Marks the message as that expiry type, so Email Expiry treats it per the owner's existing Settings for that type (if the type is turned off there, nothing is deleted — the editor says so).                                                                             |
+| Create task  | due: today / none              | New `task_items` row in the Inbox (`project_id NULL`): content = subject (or "(no subject)"), description = `From: <sender name> <address>` (Cookie-Web has no per-email link to point at). "Today" is the arrival date in the rule's time zone.                         |
+| Send push    | —                              | The message notifies (browser + ntfy, if subscribed) even in a muted thread or a category with notifications off. Never for spam, blocked senders, or mail that is archived/snoozed.                                                                                     |
 
 ### Invalid combinations (blocked in the editor and rejected by the API)
 
@@ -61,7 +61,7 @@ send a push, so one rule handles what would otherwise be manual triage.
   Several add-tag actions are allowed (different labels). Max 10 actions.
 
 - Snooze + set expiry (snoozed mail never expires: the expiry function
-  requires `scheduled_for IS NULL`). *Design call.*
+  requires `scheduled_for IS NULL`). _Design call._
 
 ### Which mail actions run on (design call)
 
@@ -107,23 +107,23 @@ and no provenance column is needed.
 ### Schema (one migration)
 
 - `label_rule_actions (id, rule_id → label_rules ON DELETE CASCADE, type,
-  label_id → labels ON DELETE CASCADE NULL, category_id → email_categories ON
-  DELETE CASCADE NULL, days int NULL, expiry_type text NULL, task_due text
-  NULL, position int)`, with a CHECK per type that exactly its parameters are
+label_id → labels ON DELETE CASCADE NULL, category_id → email_categories ON
+DELETE CASCADE NULL, days int NULL, expiry_type text NULL, task_due text
+NULL, position int)`, with a CHECK per type that exactly its parameters are
   set. RLS enabled + REVOKE ALL, like every other table.
 - Backfill one action row per existing rule from `label_rules.action` /
   `label_id`. Keep those two columns for now (read-compat for one deploy);
-  drop them in a later migration. *Builder: the old columns' CHECK
+  drop them in a later migration. _Builder: the old columns' CHECK
   constraints must be relaxed so new multi-action rules can leave them at a
-  neutral value.*
+  neutral value._
 - `label_rules.time_zone text` — the browser's IANA zone, sent on every rule
   save; used for snooze and task "today". Default `'UTC'` for backfilled rows.
 - Rule-set expiry must survive classification: enrich.js's `message_ai`
   upsert currently replaces `expiry_type` with the classifier's. Add a
   `messages.rule_expiry_type` (same CHECK) and make `message_expires_at()` use
-  `COALESCE(rule_expiry_type, ai.expiry_type)`. *Builder's call on exact
+  `COALESCE(rule_expiry_type, ai.expiry_type)`. _Builder's call on exact
   shape, as long as the classifier can't overwrite the rule's value and the
-  reader notice and sweep stay on the one shared function.*
+  reader notice and sweep stay on the one shared function._
 - Push-through: the notification-event trigger skips muted threads at insert,
   and the claim queries (`cookie-web-notifications` notificationEvents.js and
   ntfy.js) filter muted threads and categories with notifications off. Add a
