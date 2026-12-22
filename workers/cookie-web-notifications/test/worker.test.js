@@ -115,6 +115,30 @@ describe('auth', () => {
 });
 
 describe('routing', () => {
+  test('reminders default to off and reject invalid schedules and claims', async () => {
+    const response = await worker.fetch(request('/reminders'), env, ctx);
+    expect(await response.json()).toEqual({ eventMinutes: null, taskDue: false, timeZone: null });
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    for (const body of [
+      { eventMinutes: 0, taskDue: true, timeZone: 'UTC' },
+      { eventMinutes: 15, taskDue: true, timeZone: 'invalid' },
+    ]) {
+      expect(
+        (
+          await worker.fetch(
+            request('/reminders', { method: 'PUT', body: JSON.stringify(body) }),
+            env,
+            ctx,
+          )
+        ).status,
+      ).toBe(400);
+    }
+    expect(
+      (await worker.fetch(request('/reminder-event', { method: 'POST', body: '{}' }), env, ctx))
+        .status,
+    ).toBe(400);
+  });
+
   const SUBSCRIPTION_ROW = {
     server_url: 'https://ntfy.sh',
     topic: 'cookie-topic',

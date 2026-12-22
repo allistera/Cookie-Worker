@@ -1,6 +1,7 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
 import { createSql } from '../../../shared/db.js';
 import { createRouter } from '../../../shared/router.js';
+import { browserReminder, deliverReminders, reminderSettings } from './reminders.js';
 import { handleNotificationEvent } from './notificationEvents.js';
 import {
   DEFAULT_BASE_URL,
@@ -31,6 +32,11 @@ import { captureHandledException, createSentryOptions } from './sentry.js';
  */
 const router = createRouter(
   /** @type {import('../../../shared/router.js').RouteTable<NotificationsContext>} */ ({
+    'GET /reminders': ({ sql, userId }) => reminderSettings(sql, userId),
+    'PUT /reminders': async ({ sql, userId, body }) =>
+      reminderSettings(sql, userId, (await body()) ?? null),
+    'POST /reminder-event': async ({ sql, userId, body }) =>
+      browserReminder(sql, userId, await body()),
     'POST /ntfy/test': async ({ sql, userId, ntfy }) => {
       try {
         return Response.json(await sendNtfyTest(sql, userId, ntfy));
@@ -112,10 +118,17 @@ const { worker } = createApiWorker({
     async scheduled(_controller, env, ctx) {
       const sql = createSql(env.HYPERDRIVE.connectionString);
       ctx.waitUntil(
-        deliverPendingNtfy(sql, {
-          baseUrl: env.NTFY_BASE_URL || DEFAULT_BASE_URL,
-          tokenKey: env.NTFY_TOKEN_ENCRYPTION_KEY,
-        }).finally(() => sql.end({ timeout: 2 }).catch(() => undefined)),
+        Promise.allSettled([
+          deliverReminders(sql, { tokenKey: env.NTFY_TOKEN_ENCRYPTION_KEY }),
+          deliverPendingNtfy(sql, {
+            baseUrl: env.NTFY_BASE_URL || DEFAULT_BASE_URL,
+            tokenKey: env.NTFY_TOKEN_ENCRYPTION_KEY,
+          }),
+        ])
+          .then((results) => {
+            for (const result of results) if (result.status === 'rejected') throw result.reason;
+          })
+          .finally(() => sql.end({ timeout: 2 }).catch(() => undefined)),
       );
     },
   },
