@@ -264,6 +264,8 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
     matchedRules = matched.length;
 
     let superseded = false;
+    /** @type {string | null} */
+    let completedVerdict = null;
     await sql.begin(async (tx) => {
       // A user report or "Not spam" from the reader (cookie-web-messages
       // stamps the row provider = 'user') can commit while classification is
@@ -272,11 +274,21 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
       // a cleared Spam pill cannot come back — or the user's transaction
       // queues behind this one and has the last word.
       const [current] = await tx`
-        SELECT provider, spam_verdict FROM message_ai WHERE message_id = ${messageUuid} FOR UPDATE
+        SELECT provider, status, spam_verdict
+        FROM message_ai WHERE message_id = ${messageUuid} FOR UPDATE
       `;
       if (current?.provider === 'user') {
         superseded = true;
         await releaseHeldTasks(tx, messageUuid, current.spam_verdict || 'inbox');
+        return;
+      }
+      // An overlapping run (the inline one outlasting the recovery sweep's
+      // two-minute lease, or the other way round) already committed while
+      // this one waited on the lock. Its writes stand: repeating them would
+      // create every AI-rule task a second time, since task_items has no key
+      // to dedupe on.
+      if (current?.status === 'completed') {
+        completedVerdict = current.spam_verdict || 'inbox';
         return;
       }
       await tx`DELETE FROM message_labels WHERE message_id = ${messageUuid} AND source = 'ai'`;
@@ -362,6 +374,12 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
       await tx`UPDATE messages SET search_indexed_at = NULL WHERE id = ${messageUuid}`;
       await releaseHeldTasks(tx, messageUuid, verdict);
     });
+    if (completedVerdict !== null) {
+      console.log(
+        JSON.stringify({ event: 'ai_enrichment_already_completed', message_id: record.messageId }),
+      );
+      return { verdict: completedVerdict, selectedLabels: 0, matchedRules: 0, changed: false };
+    }
     if (superseded) {
       console.log(
         JSON.stringify({ event: 'ai_enrichment_superseded', message_id: record.messageId }),
@@ -414,7 +432,7 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
  * Matched AI rules act like their conditions counterparts (rules.js) through
  * the same plan, except their labels are source = 'ai' (they came from the
  * model and are rebuilt with the other AI labels) and carry the rule and its
- * match confidence as provenance. Spam gets no task. Mail already done gets
+ * match confidence as provenance. Spam gets no task or push. Mail already done gets
  * no snooze or push.
  *
  * @param {import('postgres').TransactionSql} tx
@@ -440,7 +458,12 @@ async function applyAiRules(tx, userId, messageUuid, matched, verdict, model) {
     plan.snoozeRuleId = null;
     plan.push = false;
   }
-  if (verdict === 'spam') plan.tasks = [];
+  // Spam gets no task and no push: the notification queries refuse spam
+  // anyway, but a forced event would still send the realtime ping.
+  if (verdict === 'spam') {
+    plan.tasks = [];
+    plan.push = false;
+  }
   const confidences = new Map(matched.map((rule) => [rule.id, rule.confidence]));
   for (const { labelId, ruleId } of plan.labels) {
     await tx`

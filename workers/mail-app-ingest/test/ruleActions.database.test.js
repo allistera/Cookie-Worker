@@ -593,6 +593,66 @@ describe.skipIf(!hasTestDatabase())('AI rules and held tasks after classificatio
     expect(await sql`SELECT 1 FROM rule_task_followups`).toHaveLength(0);
   });
 
+  it('overlapping enrichment runs create an AI-rule task once', async () => {
+    const ruleId = await aiRule([{ type: 'create_task', task_due: 'none' }]);
+    const id = await message();
+    await sql`
+      INSERT INTO message_ai (message_id, status, provider) VALUES (${id}, 'pending', 'openai')`;
+    // Both runs read the row as pending before either reaches its
+    // transaction: the model answers only once both have asked.
+    /** @type {() => void} */
+    let answer = () => undefined;
+    const bothAsked = new Promise((resolve) => {
+      answer = () => resolve(undefined);
+    });
+    let asked = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        asked += 1;
+        if (asked === 2) answer();
+        await bothAsked;
+        return {
+          ok: true,
+          json: async () => ({
+            output_text: JSON.stringify({
+              labels: [],
+              spam_verdict: 'inbox',
+              spam_score: 0.01,
+              spam_reason: 'legitimate',
+              priority: 'normal',
+              category_id: null,
+              rules: [{ id: ruleId, confidence: 0.95 }],
+              paper_trail: false,
+              expiry: { type: 'none', confidence: 1 },
+              preview: 'An invoice.',
+            }),
+          }),
+        };
+      }),
+    );
+    const run = () => enrichMessage(sql, { messageId: '<invoice>', ...record }, id, 'key');
+
+    const results = await Promise.all([run(), run()]);
+
+    expect(asked).toBe(2);
+    expect(results.map((result) => result.changed).sort()).toEqual([false, true]);
+    expect(results.map((result) => result.verdict)).toEqual(['inbox', 'inbox']);
+    expect(await tasks()).toHaveLength(1);
+  });
+
+  it('AI rule push never fires on spam', async () => {
+    const ruleId = await aiRule([{ type: 'send_push' }]);
+    const id = await message();
+    await sql`DELETE FROM browser_notification_events`;
+    await sql`TRUNCATE realtime.pings`;
+
+    await enrich(id, { ...matches(ruleId), spam_verdict: 'spam', spam_score: 0.99 });
+
+    expect(await sql`SELECT 1 FROM browser_notification_events`).toHaveLength(0);
+    expect(await sql`SELECT 1 FROM realtime.pings WHERE payload ? 'event_id'`).toHaveLength(0);
+  });
+
   it('AI rule category replaces the classifier pick', async () => {
     const picked = await category('Picked');
     const ruled = await category('Ruled');
