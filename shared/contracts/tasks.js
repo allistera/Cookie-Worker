@@ -133,4 +133,17 @@ export const taskItemUpdateRequest = object({
   // Preconditions for an automation's read-then-write.
   ifDueDate: date.nullable().optional(),
   ifOpen: z.boolean().optional(),
+  ifUnscheduled: z.boolean().optional(),
+});
+
+const duration = z.number().int().positive().nullable();
+export const eveningReview = object({
+  completed: z.number().int().nonnegative(),
+  cleared: z.number().int().nonnegative(),
+  outstanding: z.number().int().nonnegative(),
+  reminder: object({ title: z.string(), date }).nullable(),
+  reserved: z.array(object({ dueDate: date, dueTime: clock, durationMinutes: duration })),
+  candidates: z.array(
+    object({ id, content: z.string(), dueDate: date, durationMinutes: duration }),
+  ),
 });

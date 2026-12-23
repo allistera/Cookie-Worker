@@ -57,6 +57,7 @@ import {
   snoozeTasks,
 } from './messages.js';
 import {
+  eveningReview,
   taskItemCreateRequest,
   taskItemDetail,
   taskItemResponse,
@@ -226,6 +227,12 @@ export const contracts = /** @type {const} */ ({
     schema: draftStar,
   }),
 
+  'tasks.evening': response({
+    worker: TASKS,
+    method: 'GET',
+    path: '/tasks/evening',
+    schema: eveningReview,
+  }),
   'taskItems.list': response({
     worker: TASKS,
     method: 'GET',

@@ -1,4 +1,4 @@
-import { blockedByColumn } from './taskDependencies.js';
+import { blockedByColumn, isBlockedSql } from './taskDependencies.js';
 import { getTaskPage, getTaskDetail } from './taskPages.js';
 import { cleanText, isCalendarDate as isIsoCalendarDate } from '../../../../shared/text.js';
 // Cookie-owned tasks. Distinct from `tasks`, which holds the overnight
@@ -739,6 +739,13 @@ async function updateTaskItemUnlocked(sql, userId, body, env) {
       todoist_pending = CASE WHEN ${todoistAction !== null}::boolean THEN ${todoistAction} ELSE t.todoist_pending END,
       updated_at   = now()
     WHERE t.id = ${id} AND t.user_id = ${userId}
+      -- Plan Tomorrow must never replace a time or move a changed task.
+      ${
+        body.ifUnscheduled === true
+          ? sql`AND t.completed_at IS NULL AND t.due_time IS NULL
+          AND t.recurrence IS NULL AND NOT ${isBlockedSql(sql)}`
+          : sql``
+      }
       AND (NOT ${guardsSchedule}::boolean OR (
         t.due_date IS NOT DISTINCT FROM ${existing.dueDate ?? null}::date
         AND t.due_time IS NOT DISTINCT FROM ${existing.dueTime ?? null}::time
