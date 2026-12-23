@@ -386,7 +386,7 @@ describe('meiliMessageFilter', () => {
     expect(meiliMessageFilter({ in: 'all' })).toBe('is_deleted = false');
   });
 
-  // queryParse.js's FOLDERS are {inbox, sent, spam, snoozed, done, all} —
+  // cookie-web-search's mailQuery.js MAIL_FOLDERS are {inbox, sent, spam, snoozed, done, all} —
   // "done" is the archived folder, not "archived".
   it('in:done maps to is_archived = true', () => {
     expect(meiliMessageFilter({ in: 'done' })).toBe('is_deleted = false AND is_archived = true');
@@ -423,13 +423,13 @@ describe('meiliMessageFilter', () => {
   });
 
   // The one case where deleted mail is wanted: is_deleted flips to true
-  // instead of the default exclusion. Not a value queryParse.js's FOLDERS
+  // instead of the default exclusion. Not a value cookie-web-search's mailQuery.js MAIL_FOLDERS
   // produces today (see the file's own comment), but must stay correct.
   it('in:trash flips is_deleted to true instead of excluding it', () => {
     expect(meiliMessageFilter({ in: 'trash' })).toBe('is_deleted = true');
   });
 
-  // An unrecognized in: value (should never reach here — queryParse.js
+  // An unrecognized in: value (should never reach here — mailQuery.js
   // rejects it — but defensively) falls back to the same default as no
   // filter at all, never to something more permissive.
   it('falls back to the default exclusion for an unrecognized folder', () => {

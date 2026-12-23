@@ -59,7 +59,7 @@ describe('message search engine', () => {
   });
 
   // Was substring in Postgres; exact in Meilisearch, per the spec —
-  // queryParse.js's key is `from`, not `sender`.
+  // mailQuery.js's key is `from`, not `sender`.
   it('matches from: exactly', async () => {
     const search = mockSearch(async () => []);
     const sql = createMockSql([[]]);
@@ -99,7 +99,7 @@ describe('message search engine', () => {
     expect(MESSAGES_INDEX.filterable).toContain('to_address');
   });
 
-  // Every in: value queryParse.js's FOLDERS recognizes {inbox, sent, spam,
+  // Every in: value cookie-web-search's mailQuery.js MAIL_FOLDERS recognizes {inbox, sent, spam,
   // snoozed, done, all}, end to end through parseSearchQuery ->
   // meiliMessageFilter — the unit-level mapping is asserted exhaustively in
   // shared/test/meili.test.js; these confirm handleSearch actually wires the
@@ -635,18 +635,18 @@ describe('GET /search?scope=', () => {
     expect(response.status).toBe(400);
   });
 
-  it('returns the fixed empty shape for a query of only empty operators', async () => {
+  it('returns the fixed empty shape for a query of nothing to search for', async () => {
     const sql = createMockSql([]);
     const response = await handleSearch(
       sql,
       USER_ID,
-      url(`?q=${encodeURIComponent('from:""')}&scope=all`),
+      url(`?q=${encodeURIComponent('AND')}&scope=all`),
       ENV,
       deps(),
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      query: 'from:""',
+      query: 'AND',
       results: [],
       estimatedTotalHits: 0,
       limit: 20,
@@ -1124,5 +1124,178 @@ describe('GET /search?scope=', () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body).toEqual({ emails: [{ id: 'm1' }] });
+  });
+});
+
+describe('richer mail queries', () => {
+  const noHits = () => mockFederatedSearch(async () => ({ hits: [], estimatedTotalHits: 0 }));
+
+  it('runs OR across words as one federated search on the messages index', async () => {
+    const federatedSearch = mockFederatedSearch(async () => ({
+      hits: [{ id: 'm1', _federation: { indexUid: MESSAGES_INDEX.name } }],
+      estimatedTotalHits: 1,
+    }));
+    const sql = createMockSql([[{ id: 'm1' }]]);
+    const response = await handleSearch(
+      sql,
+      USER_ID,
+      url(`?q=${encodeURIComponent('(invoice OR receipt) from:shop@x.com')}`),
+      ENV,
+      deps({ federatedSearch }),
+    );
+    expect(response.status).toBe(200);
+    expect((await response.json()).emails).toEqual([{ id: 'm1' }]);
+    const units = federatedSearch.mock.calls[0][1];
+    expect(units.map((unit) => [unit.descriptor, unit.q])).toEqual([
+      [MESSAGES_INDEX, 'invoice'],
+      [MESSAGES_INDEX, 'receipt'],
+    ]);
+    expect(units[0].filter).toBe("from_address = 'shop@x.com' AND is_deleted = false");
+    expect(federatedSearch.mock.calls[0][2]).toMatchObject({ userId: USER_ID, limit: 20 });
+  });
+
+  it('keeps a plain query as one hybrid search, and -words keyword-only', async () => {
+    const hybridSearch = mockSearch(async () => []);
+    await handleSearch(createMockSql(), USER_ID, url('?q=invoice'), ENV, deps({ hybridSearch }));
+    expect(hybridSearch.mock.calls[0][2].semanticRatio).toBeUndefined();
+
+    await handleSearch(
+      createMockSql(),
+      USER_ID,
+      url(`?q=${encodeURIComponent('invoice -draft is:unread')}`),
+      ENV,
+      deps({ hybridSearch }),
+    );
+    expect(hybridSearch.mock.calls[1][2]).toMatchObject({
+      text: 'invoice -draft',
+      filter: 'is_unread = true AND is_deleted = false',
+      semanticRatio: 0,
+    });
+    expect(hybridSearch.mock.calls[1][2].sort).toBeUndefined();
+  });
+
+  it('sorts newest first when a branch has only -words', async () => {
+    const hybridSearch = mockSearch(async () => []);
+    await handleSearch(
+      createMockSql(),
+      USER_ID,
+      url('?q=-newsletter'),
+      ENV,
+      deps({ hybridSearch }),
+    );
+    expect(hybridSearch.mock.calls[0][2]).toMatchObject({
+      text: '-newsletter',
+      sort: ['sent_at:desc'],
+    });
+  });
+
+  it('sorts every branch newest first when no branch has words to rank by', async () => {
+    const federatedSearch = noHits();
+    await handleSearch(
+      createMockSql(),
+      USER_ID,
+      url(`?q=${encodeURIComponent('-newsletter OR -promo')}`),
+      ENV,
+      deps({ federatedSearch }),
+    );
+    expect(federatedSearch.mock.calls[0][1].map((unit) => unit.sort)).toEqual([
+      ['sent_at:desc'],
+      ['sent_at:desc'],
+    ]);
+
+    await handleSearch(
+      createMockSql([]),
+      USER_ID,
+      url(`?q=${encodeURIComponent('-newsletter OR -promo')}&scope=mail`),
+      ENV,
+      deps({ federatedSearch }),
+    );
+    expect(
+      federatedSearch.mock.calls[1][1].every((unit) => unit.sort?.[0] === 'sent_at:desc'),
+    ).toBe(true);
+  });
+
+  it('leaves mail unsorted when documents also run under scope=all', async () => {
+    const federatedSearch = noHits();
+    await handleSearch(
+      createMockSql([]),
+      USER_ID,
+      url(`?q=${encodeURIComponent('tag:Work')}&scope=all`),
+      ENV,
+      deps({ federatedSearch }),
+    );
+    const units = federatedSearch.mock.calls[0][1];
+    expect(units.map((unit) => unit.descriptor)).toEqual([MESSAGES_INDEX, DOCUMENTS_INDEX]);
+    expect(units.every((unit) => unit.sort === undefined)).toBe(true);
+  });
+
+  it('answers a malformed query with its message and code, on both endpoints', async () => {
+    for (const query of ['?q=invoice+OR', '?q=invoice+OR&scope=all']) {
+      const response = await handleSearch(createMockSql(), USER_ID, url(query), ENV, deps());
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: 'OR needs a search term on both sides.',
+        code: 'invalid_query',
+      });
+    }
+  });
+
+  it.each(['is:unread', 'a OR b', '-tag:News', 'larger:5M', 'filename:pdf'])(
+    'drops the non-mail legs of scope=all for %s',
+    async (query) => {
+      const federatedSearch = noHits();
+      const sql = createMockSql([]);
+      await handleSearch(
+        sql,
+        USER_ID,
+        url(`?q=${encodeURIComponent(query)}&scope=all`),
+        ENV,
+        deps({ federatedSearch }),
+      );
+      const units = federatedSearch.mock.calls[0][1];
+      expect(units.every((unit) => unit.descriptor === MESSAGES_INDEX)).toBe(true);
+      expect(sql.calls).toHaveLength(0); // no events or files lookups
+    },
+  );
+
+  it.each(['documents', 'tasks'])('returns nothing for scope=%s with OR', async (scope) => {
+    const response = await handleSearch(
+      createMockSql(),
+      USER_ID,
+      url(`?q=${encodeURIComponent('a OR b')}&scope=${scope}`),
+      ENV,
+      deps(),
+    );
+    expect((await response.json()).results).toEqual([]);
+  });
+
+  it('still searches documents with is:starred under scope=all', async () => {
+    const federatedSearch = noHits();
+    await handleSearch(
+      createMockSql([]),
+      USER_ID,
+      url(`?q=${encodeURIComponent('budget is:starred')}&scope=all`),
+      ENV,
+      deps({ federatedSearch }),
+    );
+    const units = federatedSearch.mock.calls[0][1];
+    expect(units.map((unit) => unit.descriptor)).toEqual([MESSAGES_INDEX, DOCUMENTS_INDEX]);
+    expect(units[0].filter).toBe('is_starred = true AND is_deleted = false');
+  });
+
+  it('pages a saved view over every OR branch', async () => {
+    const federatedSearch = noHits();
+    await handleSearch(
+      createMockSql([]),
+      USER_ID,
+      url(
+        `?q=${encodeURIComponent('(invoice OR receipt) in:inbox')}&scope=mail&mode=keyword&pagination=verified&limit=20`,
+      ),
+      ENV,
+      deps({ federatedSearch }),
+    );
+    const units = federatedSearch.mock.calls[0][1];
+    expect(units.map((unit) => unit.q)).toEqual(['invoice', 'receipt']);
+    expect(units.every((unit) => unit.semantic === false)).toBe(true);
   });
 });

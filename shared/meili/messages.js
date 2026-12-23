@@ -12,6 +12,40 @@ import { EMBEDDER, readableTime } from './embedder.js';
  *   `body_text`, `recipients` as jsonb ({to, cc, bcc} arrays), and an
  *   aggregated `labels` array of {name} objects when available.
  */
+// The whole message's size for larger:/smaller:, as Gmail measures it: the
+// raw MIME size, or when that wasn't recorded (sent mail, older rows) the
+// attachments' total, or 0.
+/** @param {any} msg */
+function messageSize(msg) {
+  const raw = Number(msg.raw_size);
+  if (msg.raw_size !== null && msg.raw_size !== undefined && Number.isFinite(raw)) return raw;
+  const attachments = Number(msg.attachment_bytes);
+  return msg.attachment_bytes !== null &&
+    msg.attachment_bytes !== undefined &&
+    Number.isFinite(attachments)
+    ? attachments
+    : 0;
+}
+
+// What filename: matches, lowercased: each attachment's full name, its
+// extension, and the words in its name. "Q3 Report.final.PDF" gives
+// "q3 report.final.pdf", "pdf", "q3", "report", "final".
+/** @param {unknown} names */
+export function attachmentTerms(names) {
+  const terms = new Set();
+  for (const name of Array.isArray(names) ? names : []) {
+    const lower = String(name ?? '')
+      .trim()
+      .toLowerCase();
+    if (!lower) continue;
+    terms.add(lower);
+    const dot = lower.lastIndexOf('.');
+    if (dot > 0 && dot < lower.length - 1) terms.add(lower.slice(dot + 1));
+    for (const word of lower.split(/[^\p{L}\p{N}]+/u)) if (word) terms.add(word);
+  }
+  return [...terms];
+}
+
 export const MESSAGES_INDEX = {
   name: 'messages',
   primaryKey: 'id',
@@ -30,6 +64,8 @@ export const MESSAGES_INDEX = {
     'to_address',
     'is_spam',
     'scheduled_for',
+    'size_bytes',
+    'attachment_terms',
   ],
   sortable: ['sent_at'],
   // Recency breaks ties only after all textual relevance rules.
@@ -118,6 +154,8 @@ export const MESSAGES_INDEX = {
       is_deleted: Boolean(msg.is_deleted) || ['held', 'blocked'].includes(msg.screening_status),
       has_attachments: Boolean(msg.has_attachments),
       is_spam: msg.spam_verdict === 'spam',
+      size_bytes: messageSize(msg),
+      attachment_terms: attachmentTerms(msg.attachment_names),
     };
   },
 };

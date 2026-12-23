@@ -6,7 +6,6 @@ import {
   savedQueryError,
   savedViewsError,
 } from '../src/savedViews.js';
-import { parseFederatedSearchQuery, parseSearchQuery } from '../src/queryParse.js';
 
 const A = 'user-a';
 const B = 'user-b';
@@ -50,40 +49,33 @@ describe('saved mail-view queries', () => {
     ).toBeNull();
     expect(savedQueryError('sender:client@example.com')).toBeNull();
     expect(savedQueryError('tag:"Project in:inbox Plans"')).toBeNull();
-    expect(parseSearchQuery('tag:"Project in:inbox Plans"').filters).toEqual({
-      tag: 'Project in:inbox Plans',
-    });
-  });
-
-  test('rejects a prefixed token that runtime search would interpret as a positive filter', () => {
-    expect(parseSearchQuery('-from:alice').filters).toEqual({ from: 'alice' });
-    expect(savedQueryError('-from:alice')).toContain('prefix');
   });
 
   test.each([
-    ['-is:starred', 'Remove the unsupported prefix before a search operator.'],
-    ['client-is:starred', 'client-is: is not a supported saved-view operator.'],
-    ['-IS:STARRED', 'Remove the unsupported prefix before a search operator.'],
-  ])(
-    'rejects prefixed %s rather than searching with a positive starred filter',
-    (query, reason) => {
-      expect(parseFederatedSearchQuery(query).filters).toEqual({ starred: true });
-      expect(savedQueryError(query)).toBe(reason);
-      expect(savedViewsError({ revision: 0, views: [{ ...view, query }] })).toBe(reason);
-    },
-  );
+    'from:a OR from:b',
+    '-from:alice',
+    'is:starred',
+    'is:unread (from:boss@x.com | from:accountant@x.com) -tag:Newsletters',
+    'invoice OR receipt',
+    'larger:5M filename:pdf',
+    'from:a sender:b',
+  ])('accepts %s', (query) => {
+    expect(savedQueryError(query)).toBeNull();
+  });
 
   test.each([
     ['after:2026-02-30', 'real date'],
     ['before:2026-13-01', 'real date'],
-    ['from:a sender:b', 'only once'],
-    ['from:a from:b', 'only once'],
-    ['from:a OR from:b', 'Boolean'],
     ['client-from:alice', 'client-from: is not a supported saved-view operator.'],
-    ['-in:done', 'prefix'],
+    ['-in:done', 'folder selector'],
+    ['(in:done OR tag:x)', 'folder selector'],
     ['has:images', 'has:attachment'],
-    ['in:unread invoice', 'folder selector'],
-    ['is:starred', 'not a supported'],
+    ['in:unread invoice', 'in: must be one of'],
+    ['is:important', 'is: must be starred, unread or read.'],
+    ['re:meeting', 're: is not a supported saved-view operator.'],
+    ['invoice OR', 'OR needs a search term on both sides.'],
+    ['(invoice', 'Close the bracket'],
+    ['AND', 'Enter search words or a supported filter.'],
     ['from:"Unclosed', 'quotation mark'],
   ])('explains unsupported query %s', (query, message) => {
     expect(savedQueryError(query)).toContain(message);

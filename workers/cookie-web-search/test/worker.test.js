@@ -107,12 +107,19 @@ describe('GET /search', () => {
     expect(mockQuery).not.toHaveBeenCalled();
   });
 
-  test('a query of only empty operators returns [] without spending quota', async () => {
-    const response = await worker.fetch(request('/search?q=from:%22%22'), env, ctx);
+  test('a query with nothing to search for returns [] without spending quota', async () => {
+    const response = await worker.fetch(request('/search?q=AND'), env, ctx);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ emails: [] });
     expect(allowRequest).not.toHaveBeenCalled();
     expect(mockQuery).not.toHaveBeenCalled();
+  });
+
+  test('an operator with no value is a query error, not an empty search', async () => {
+    const response = await worker.fetch(request('/search?q=from:%22%22'), env, ctx);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'from: needs a value.', code: 'invalid_query' });
+    expect(hybridSearch).not.toHaveBeenCalled();
   });
 
   // Meilisearch is the default engine and embeds/ranks server-side, so a

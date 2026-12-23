@@ -82,7 +82,7 @@ describe('what a mail search records', () => {
       'cookie.search.federated': false,
       'cookie.search.mode': 'hybrid',
       'cookie.search.has_text': true,
-      'cookie.search.filters': 0,
+      'cookie.search.branches': 1,
       'cookie.search.legs': 'messages',
       'cookie.search.hits': 2,
       // One hit no longer hydrates from Postgres: that gap is the stale-index signal.
@@ -105,7 +105,7 @@ describe('what a mail search records', () => {
 
     expect(attributes()).toMatchObject({
       'cookie.search.mode': 'keyword',
-      'cookie.search.filters': 1,
+      'cookie.search.branches': 1,
       'cookie.search.hits': 0,
       'cookie.search.hydrated': 0,
       'cookie.search.outcome': 'ok',
@@ -117,7 +117,7 @@ describe('what a mail search records', () => {
     await handleSearch(
       createMockSql(),
       USER_ID,
-      url(`?q=${encodeURIComponent('from:""')}`),
+      url(`?q=${encodeURIComponent('AND')}`),
       ENV,
       deps(),
     );

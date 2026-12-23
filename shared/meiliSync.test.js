@@ -76,6 +76,9 @@ describe('syncMessageToMeili', () => {
     expect(selectText).toContain('LEFT JOIN message_ai ai ON ai.message_id = m.id');
     expect(selectText).toContain('ai.spam_verdict');
     expect(selectText).toContain('m.scheduled_for');
+    expect(selectText).toContain('m.raw_size');
+    expect(selectText).toContain('AS attachment_bytes');
+    expect(selectText).toContain('AS attachment_names');
 
     expect(addDocuments).toHaveBeenCalledTimes(1);
     // addDocuments applies descriptor.toDocument internally, so the row
