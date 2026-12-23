@@ -4,6 +4,7 @@ import { handleSearch } from './search.js';
 import { handleAsk } from './ask.js';
 import { handleChat } from './chat.js';
 import { getSavedViews, putSavedViews } from './savedViews.js';
+import { handleTimeline } from './timeline.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
 
 import { configureOpenAi } from '../../../shared/openai.js';
@@ -19,7 +20,7 @@ import { configureOpenAi } from '../../../shared/openai.js';
  */
 
 /**
- * GET /search, GET/PUT /saved-views, POST /ask and POST /chat — all sharing
+ * GET /search, GET /timeline, GET/PUT /saved-views, POST /ask and POST /chat — all sharing
  * this Worker because they share Meilisearch retrieval (queryParse/meili, or
  * Meilisearch's own conversational search for chat) and, for ask and chat,
  * the 'ai' quota. Quota is claimed inside handleAsk and handleChat, not here:
@@ -32,6 +33,7 @@ const router = createRouter(
     'GET /search': ({ sql, userId, url, env }) => handleSearch(sql, userId, url, env),
     'POST /ask': async ({ sql, userId, env, body }) => handleAsk(sql, userId, await body(), env),
     'POST /chat': async ({ sql, userId, env, body }) => handleChat(sql, userId, await body(), env),
+    'GET /timeline': ({ sql, userId, url }) => handleTimeline(sql, userId, url),
     '/saved-views': {
       methods: {
         GET: ({ sql, userId }) => getSavedViews(sql, userId),

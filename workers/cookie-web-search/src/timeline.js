@@ -240,7 +240,9 @@ export async function loadTimeline(sql, userId, { from, to, timeZone, kinds, per
  * @returns {Promise<Response>}
  */
 export async function handleTimeline(sql, userId, url) {
+  // One person's activity: never cached, refusals included.
+  const headers = { 'Cache-Control': 'private, no-store' };
   const query = parseTimelineQuery(url);
-  if ('error' in query) return Response.json({ error: query.error }, { status: 400 });
-  return Response.json(await loadTimeline(sql, userId, query));
+  if ('error' in query) return Response.json({ error: query.error }, { status: 400, headers });
+  return Response.json(await loadTimeline(sql, userId, query), { headers });
 }
