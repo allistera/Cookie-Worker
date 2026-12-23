@@ -3,7 +3,11 @@
 -- can still parse it. Waking stamps the due time for Due Today.
 BEGIN;
 
-ALTER TABLE public.messages ADD COLUMN smart_snooze jsonb;
+-- created_at is transaction start, which can precede acquiring the ingest
+-- lock. Stamp actual insertion on new rows only. Setting the volatile
+-- default separately avoids rewriting existing mail during migration.
+ALTER TABLE public.messages ADD COLUMN smart_snooze jsonb, ADD COLUMN inserted_at timestamptz;
+ALTER TABLE public.messages ALTER COLUMN inserted_at SET DEFAULT clock_timestamp();
 CREATE INDEX messages_smart_snooze_idx ON public.messages
   (user_id, (smart_snooze->>'kind'), (split_part(smart_snooze->>'target', ':', 1)))
   WHERE smart_snooze IS NOT NULL;
@@ -17,7 +21,7 @@ BEGIN
     AND m.smart_snooze IS NOT NULL AND m.smart_snooze->>'kind' = 'reply'
     AND m.smart_snooze->>'target' = lower(btrim(NEW.from_address))
     -- Re-allowing older mail is not a new reply.
-    AND (TG_OP = 'INSERT' OR NEW.created_at > (m.smart_snooze->>'since')::timestamptz)
+    AND (TG_OP = 'INSERT' OR NEW.inserted_at > (m.smart_snooze->>'since')::timestamptz)
     AND m.scheduled_for > now();
   RETURN NULL;
 END;

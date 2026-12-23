@@ -82,6 +82,8 @@ describe.skipIf(!hasTestDatabase())('Smart Snooze', () => {
     await sql`UPDATE messages SET screening_status='allowed' WHERE id=${old}`;
     expect(await waiting(id)).toBe(true);
     const incoming = await insertMessage(sql, {
+      // Ingest may have started its transaction before the mailbox lock.
+      created_at: new Date('2020-01-01'),
       user_id: owner,
       thread_id: thread,
       from_address: address,
@@ -148,6 +150,11 @@ describe.skipIf(!hasTestDatabase())('Smart Snooze', () => {
     await snooze(id, { kind: 'reply', target: 'wait@example.com' });
     const result = await expectContractResponse('messages.patch', await snooze(id, null));
     expect(result.message.smart_snooze).toBeNull();
+    expect(await waiting(id)).toBe(false);
+    // The reader offers Unsnooze for both timed and conditional waits.
+    await patchMessage(sql, owner, { id, scheduled_for: '2099-01-01T12:00:00Z' });
+    expect(await waiting(id)).toBe(true);
+    expect((await snooze(id, null)).status).toBe(200);
     expect(await waiting(id)).toBe(false);
     expect((await list('limit=1')).emails[0].id).toBe(id);
   });
