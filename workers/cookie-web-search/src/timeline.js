@@ -107,9 +107,14 @@ export async function loadTimeline(sql, userId, { from, to, timeZone, kinds, per
   const [mail, tasks, edits, created] = await Promise.all([
     wanted(['mail_received', 'mail_sent'])
       ? sql`
-        SELECT m.id, m.is_sent, m.sent_at, m.subject, m.from_name, m.from_address, m.recipients
+        SELECT m.id, m.is_sent, m.sent_at, m.subject, m.from_name, m.from_address, rc.recipients
         FROM messages m
         LEFT JOIN message_ai ai ON ai.message_id = m.id
+        -- Old ingest rows can hold recipients double-encoded as a JSON string.
+        CROSS JOIN LATERAL (
+          SELECT CASE WHEN jsonb_typeof(m.recipients) = 'string'
+                      THEN (m.recipients #>> '{}')::jsonb ELSE m.recipients END AS recipients
+        ) rc
         WHERE m.user_id = ${userId}
           AND m.screening_status = 'allowed'
           AND m.sent_at >= (${from}::date)::timestamp AT TIME ZONE ${timeZone}
@@ -123,9 +128,9 @@ export async function loadTimeline(sql, userId, { from, to, timeZone, kinds, per
             OR lower(btrim(m.from_address)) = ${person}
             OR EXISTS (
               SELECT 1 FROM jsonb_array_elements(
-                CASE WHEN jsonb_typeof(m.recipients->'to') = 'array' THEN m.recipients->'to' ELSE '[]'::jsonb END
-                || CASE WHEN jsonb_typeof(m.recipients->'cc') = 'array' THEN m.recipients->'cc' ELSE '[]'::jsonb END
-                || CASE WHEN jsonb_typeof(m.recipients->'bcc') = 'array' THEN m.recipients->'bcc' ELSE '[]'::jsonb END
+                CASE WHEN jsonb_typeof(rc.recipients->'to') = 'array' THEN rc.recipients->'to' ELSE '[]'::jsonb END
+                || CASE WHEN jsonb_typeof(rc.recipients->'cc') = 'array' THEN rc.recipients->'cc' ELSE '[]'::jsonb END
+                || CASE WHEN jsonb_typeof(rc.recipients->'bcc') = 'array' THEN rc.recipients->'bcc' ELSE '[]'::jsonb END
               ) AS r(entry)
               WHERE lower(btrim(CASE WHEN jsonb_typeof(r.entry) = 'string'
                 THEN r.entry #>> '{}' ELSE r.entry->>'address' END)) = ${person}))
@@ -272,20 +277,30 @@ export function timelineQuestion(question, now) {
   const oneDay = (/** @type {string} */ from) => ({ from, to: addDays(from, 1) });
   const monday = addDays(today, -((weekday(today) + 6) % 7));
 
-  const date = text.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1];
-  if (date) return dayNumber(date) === null ? null : oneDay(date);
-  if (/\btoday\b/.test(text)) return oneDay(today);
-  if (/\byesterday\b/.test(text)) return oneDay(addDays(today, -1));
-  if (/\bthis week\b/.test(text)) return { from: monday, to: addDays(today, 1) };
-  if (/\blast week\b/.test(text)) return { from: addDays(monday, -7), to: monday };
-  const named = text.match(
-    /\b(last )?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/,
-  );
-  if (named) {
-    // "last Tuesday" is the most recent Tuesday before today; a bare
-    // weekday may be today.
-    const back = (weekday(today) - WEEKDAYS.indexOf(named[2]) + 7) % 7;
-    return oneDay(addDays(today, -(back === 0 && named[1] ? 7 : back)));
+  // The first day the question names wins: "yesterday, not today" is yesterday.
+  /** @type {Array<[RegExp, (match: RegExpMatchArray) => {from: string, to: string} | null]>} */
+  const cues = [
+    [/\b(\d{4}-\d{2}-\d{2})\b/, (m) => (dayNumber(m[1]) === null ? null : oneDay(m[1]))],
+    [/\btoday\b/, () => oneDay(today)],
+    [/\byesterday\b/, () => oneDay(addDays(today, -1))],
+    [/\bthis week\b/, () => ({ from: monday, to: addDays(today, 1) })],
+    [/\blast week\b/, () => ({ from: addDays(monday, -7), to: monday })],
+    [
+      /\b(last )?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/,
+      (m) => {
+        // "last Tuesday" is the most recent Tuesday before today; a bare
+        // weekday may be today.
+        const back = (weekday(today) - WEEKDAYS.indexOf(m[2]) + 7) % 7;
+        return oneDay(addDays(today, -(back === 0 && m[1] ? 7 : back)));
+      },
+    ],
+  ];
+  /** @type {{index: number, toWindow: (match: RegExpMatchArray) => {from: string, to: string} | null, match: RegExpMatchArray} | null} */
+  let first = null;
+  for (const [pattern, toWindow] of cues) {
+    const match = text.match(pattern);
+    if (match && (first === null || /** @type {number} */ (match.index) < first.index))
+      first = { index: /** @type {number} */ (match.index), toWindow, match };
   }
-  return null;
+  return first ? first.toWindow(first.match) : null;
 }

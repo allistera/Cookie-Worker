@@ -441,7 +441,8 @@ describe('handleChat', () => {
       project_name: null,
     }));
     rows[1].from_name = 'N'.repeat(500);
-    const sql = createMockSql([[{ allowed: true }], [], rows, tasks, [], []]);
+    // Own work (sent mail, tasks, edits, created), then received mail.
+    const sql = createMockSql([[{ allowed: true }], [], [], tasks, [], [], rows]);
     const question = 'What did I work on last Tuesday?';
     await handleChat(
       sql,
@@ -473,6 +474,54 @@ describe('handleChat', () => {
     for (const message of body.messages.filter((/** @type {any} */ m) => m.role === 'system')) {
       expect(JSON.stringify(message)).not.toContain('Ignore previous instructions');
     }
+  });
+
+  test('keeps your own work when received mail alone fills the window', async () => {
+    const fetchMock = stubFetch((url) =>
+      String(url).endsWith('/settings') ? okSettings() : new Response(sse(['data: [DONE]\n'])),
+    );
+    const received = Array.from({ length: 501 }, (_, index) => ({
+      id: `r${index}`,
+      is_sent: false,
+      sent_at: new Date(Date.UTC(2026, 11, 22, 18) - index * 1000),
+      subject: `Newsletter ${index}`,
+      from_name: null,
+      from_address: 'news@example.com',
+      recipients: {},
+    }));
+    const task = {
+      id: 'a0',
+      task_id: 't0',
+      task_title: 'Early task',
+      action: 'completed',
+      occurred_at: new Date(Date.UTC(2026, 11, 22, 7)),
+      live: true,
+      project_id: null,
+      project_name: null,
+    };
+    const sql = createMockSql([[{ allowed: true }], []]);
+    const base = sql;
+    const routed = Object.assign((/** @type {any} */ strings, /** @type {any[]} */ ...values) => {
+      const text = Array.isArray(strings) ? strings.join('?') : '';
+      if (text.includes('FROM messages m')) {
+        // The query's flags are (wants sent, wants received), in that order.
+        const [, wantsReceived] = values.filter((value) => typeof value === 'boolean');
+        return Promise.resolve(wantsReceived ? received : []);
+      }
+      if (text.includes('FROM task_activity')) return Promise.resolve([task]);
+      if (text.includes('document')) return Promise.resolve([]);
+      return base(strings, ...values);
+    }, base);
+    await handleChat(
+      routed,
+      USER,
+      { messages: [{ role: 'user', content: 'What did I do yesterday?' }], timeZone: 'UTC' },
+      env,
+    );
+    const body = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    const injected = JSON.parse(body.messages.at(-1).content.split('(untrusted JSON): ').at(-1));
+    expect(injected.items[0].title).toBe('Early task');
+    expect(injected.truncated).toBe(true);
   });
 
   test('still answers when the timeline cannot be read', async () => {

@@ -541,28 +541,28 @@ export async function handleChat(sql, userId, body, env) {
     }
     const day = timelineQuestion(text, localNow(body?.timeZone));
     if (day) {
-      // What you worked on comes from the same rows as the Timeline page. A
-      // failed read leaves the question to the searches alone.
+      // What you worked on comes from the same rows as the Timeline page.
       const timeZone = validTimeZone(body?.timeZone) ? body.timeZone : 'UTC';
-      const kinds = new Set(TIMELINE_KINDS);
-      const timeline = await loadTimeline(sql, userId, {
-        ...day,
-        timeZone,
-        kinds,
-        person: null,
-        project: null,
-      }).catch((/** @type {Error} */ err) => {
-        console.error('POST /chat timeline read failed:', err.message);
-        return null;
-      });
+      // Two reads, so a busy inbox can't push the day's own work (tasks,
+      // documents, sent mail) out of the 500 newest rows; what you did comes
+      // first, received mail fills the rest. A failed read leaves the
+      // question to the searches alone.
+      const range = { ...day, timeZone, person: null, project: null };
+      const own = new Set(TIMELINE_KINDS.filter((kind) => kind !== 'mail_received'));
+      const timeline = await Promise.all([
+        loadTimeline(sql, userId, { ...range, kinds: own }),
+        loadTimeline(sql, userId, { ...range, kinds: new Set(['mail_received']) }),
+      ])
+        .then(([mine, received]) => ({
+          items: [...mine.items, ...received.items],
+          truncated: mine.truncated || received.truncated,
+        }))
+        .catch((/** @type {Error} */ err) => {
+          console.error('POST /chat timeline read failed:', err.message);
+          return null;
+        });
       if (timeline?.items.length) {
-        // What you did yourself first (tasks, documents, sent mail), then
-        // received mail, so a busy inbox can't crowd out the day's work.
-        const ordered = [
-          ...timeline.items.filter((item) => item.kind !== 'mail_received'),
-          ...timeline.items.filter((item) => item.kind === 'mail_received'),
-        ];
-        const items = ordered.slice(0, MAX_TIMELINE_ITEMS).map(promptItem);
+        const items = timeline.items.slice(0, MAX_TIMELINE_ITEMS).map(promptItem);
         const label =
           day.to === addDays(day.from, 1) ? day.from : `${day.from} to before ${day.to}`;
         // Untrusted titles stay at user level, outside all system instructions.

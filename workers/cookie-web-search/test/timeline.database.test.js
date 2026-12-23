@@ -119,6 +119,21 @@ describe.skipIf(!hasTestDatabase())('timeline on PostgreSQL', () => {
     expect(byCc.items.map((item) => item.ref)).toEqual([sent]);
   });
 
+  it('reads recipients stored as a JSON string by old ingest', async () => {
+    const id = await message({
+      subject: 'Old send',
+      is_sent: true,
+      sent_at: new Date('2026-12-12T09:00:00Z'),
+      recipients: sql.json(JSON.stringify({ to: [{ name: 'Ann', address: 'ann@example.com' }] })),
+    });
+    const { items } = await loadTimeline(
+      sql,
+      USER,
+      parsed('from=2026-12-12&to=2026-12-13&timeZone=UTC&person=ann@example.com'),
+    );
+    expect(items).toMatchObject([{ ref: id, person: { name: 'Ann', address: 'ann@example.com' } }]);
+  });
+
   it('lists task activity with its project, but not edits', async () => {
     const [{ id: project }] = await sql`
       INSERT INTO task_projects (user_id, name) VALUES (${USER}, 'Website') RETURNING id`;

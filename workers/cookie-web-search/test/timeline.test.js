@@ -238,6 +238,9 @@ describe('timelineQuestion', () => {
     ['What have I been doing this week?', '2026-12-21', '2026-12-24'],
     ['What did I work on 2026-12-01?', '2026-12-01', '2026-12-02'],
     ['So, what did I actually get done yesterday', '2026-12-22', '2026-12-23'],
+    // The first day named wins over a later aside.
+    ['What did I work on yesterday, not today?', '2026-12-22', '2026-12-23'],
+    ['What did I do on Monday rather than last week?', '2026-12-21', '2026-12-22'],
   ])('reads %s', (question, from, to) => {
     expect(timelineQuestion(question, NOW)).toEqual({ from, to });
   });
