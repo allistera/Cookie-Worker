@@ -467,7 +467,7 @@ The region is named rather than left to Smart Placement (`"mode": "smart"`), whi
 - Mail: `list_emails`, `get_message`, `search_mail`, `ask_mail`, `list_contacts`
 - Organise: `update_message` (flags, archive, snooze, labels; label changes go to `cookie-web-messages` as one `update_labels` request), `list_labels`, `create_label`, `update_label`, `delete_label`
 - Drafts and send: `list_drafts`, `get_draft`, `save_draft` (partial updates are merged over the stored draft; changing text without html clears the formatted body), `delete_draft`, `send_email` (optionally scheduled; requires a `requestId` reused for retries and changed for each intentional new email, and a `confirmation` the owner creates in Cookie for that email, see [Agent send confirmations](#agent-send-confirmations)), `list_scheduled`, `cancel_scheduled` (returns the recipients and subject, not the body)
-- Calendar: `list_calendars`, `list_events` (50 events by default, with `repeat`, `repeatUntil`, `repeatDays`, `tone` and `seriesDate` ready to resend), `create_event`, `update_event` (replaces every field and edits the whole series; `repeat` and `tone` are required and `date` must be the series start, which `list_events` returns as `seriesDate`), `delete_event` (deletes the whole series)
+- Calendar: `list_calendars`, `list_events` (50 events by default, with `repeat`, `repeatUntil`, `repeatDays`, optional `repeatInterval` and `repeatMonthly`, `tone` and `seriesDate` ready to resend), `create_event`, `update_event` (replaces every field and edits the whole series by default, `repeat` and `tone` are required and `date` must be the series start, which `list_events` returns as `seriesDate`), `delete_event` (defaults to the whole series). For a single date, pass `scope: "occurrence"` with the original occurrence ID to either write tool. For edits, set `repeat: "none"` and supply the desired date.
 - Tasks: `list_tasks` (a project, the inbox, today, `label:<name>` or a saved filter as `filter:<id>`), `get_task` (one task with its sub-tasks), `list_tasks_by_date` (due in a range of up to 100 days), `search_tasks` (open tasks only), `create_task`, `update_task`, `delete_task`, `list_task_comments` (read only; an attachment is named, not returned), `list_task_labels`, `list_task_filters`, `list_projects`, `create_project`, `update_project`, `delete_project` (takes its sub-projects and tasks with it)
 - Documents: `list_documents`, `search_documents`, `get_document` (raw blocks on request, with embedded data left out and `blocksLossy` set when they must not be written back), `create_document` (content is written in a second step; the document is removed if that fails), `update_document`, `delete_document`
 
@@ -930,6 +930,19 @@ Wrangler logs local forwarding instead of delivering. Posting the fixture again 
 | `SENTRY_ENVIRONMENT`             | Variable | Sentry environment name.                                                                                                                                                                                                                                                                           |
 
 The database password belongs to Hyperdrive, not Worker secrets. GitHub Actions passes production secrets to Wrangler during deployment.
+
+### Calendar repeats
+
+Apply migration `0148_calendar_repeats.sql` before deploying Calendar, Notifications and Search.
+On `/calendar-events`, set `repeat: "weekly"` with `repeatInterval: 2` for alternate
+weeks (1–12, Monday starts the week), optionally with `repeatDays`. For monthly
+events, `repeatMonthly: "-1FR"` selects the last Friday. Use 1–4 for the first
+through fourth weekday. The start date is a lower bound and the end date is inclusive.
+
+PATCH or DELETE a native occurrence ID (`<seriesId>:YYYY-MM-DD`) to skip its original
+date. PATCH takes a complete non-repeating event and creates a separate event in
+the same transaction. A stale occurrence returns 409. Use the bare series ID and
+series start date to edit the repeating event. Detached events remain independent.
 
 ### Private calendar feeds
 

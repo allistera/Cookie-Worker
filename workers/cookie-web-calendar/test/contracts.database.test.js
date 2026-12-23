@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { insertUser } from '../../../test/database/fixtures.js';
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { expectContractResponse } from '../../../shared/test/contracts.js';
-import { createEvent, listEvents } from '../src/calendarEvents.js';
+import { createEvent, listEvents, updateEvent, deleteEvent } from '../src/calendarEvents.js';
 
 const USER = crypto.randomUUID();
 
@@ -50,5 +50,60 @@ describe.skipIf(!hasTestDatabase())('calendar Worker contracts on PostgreSQL', (
     );
     expect(body.events.length).toBeGreaterThan(4);
     expect(body.events).toContainEqual(expect.objectContaining({ seriesDate: '2026-03-02' }));
+  });
+
+  it('detaches only a real, owned occurrence and preserves the rest of the series', async () => {
+    const [calendar] = await sql`
+      INSERT INTO calendars (user_id, name, color) VALUES (${USER}, 'Reviews', '#1a73e8') RETURNING id`;
+    const fields = {
+      calendar: calendar.id,
+      title: 'Review',
+      date: '2026-01-02',
+      start: '09:30',
+      duration: 45,
+    };
+    const create = await createEvent(sql, USER, {
+      ...fields,
+      repeat: 'monthly',
+      repeatMonthly: '-1FR',
+    });
+    expect(create.status).toBe(201);
+    const { event } = await create.json();
+    const id = event.id + ':2026-02-27';
+    const move = { ...fields, id, date: '2026-03-01', start: '13:00' };
+    expect((await deleteEvent(sql, crypto.randomUUID(), { id })).status).toBe(404);
+    expect((await updateEvent(sql, USER, { ...move, id: event.id + ':2026-02-20' })).status).toBe(
+      409,
+    );
+    expect((await updateEvent(sql, USER, { ...move, calendar: crypto.randomUUID() })).status).toBe(
+      404,
+    );
+    const moved = await updateEvent(sql, USER, move);
+    expect(moved.status).toBe(200);
+    expect(await moved.json()).toMatchObject({
+      event: {
+        id: expect.not.stringMatching(event.id),
+        date: move.date,
+        start: move.start,
+        recurrenceRule: null,
+      },
+    });
+    expect((await updateEvent(sql, USER, move)).status).toBe(409);
+    expect((await deleteEvent(sql, USER, { id: event.id + ':2026-03-27' })).status).toBe(200);
+    const url = new URL(
+      `https://calendar.example/calendar-events?from=2026-01-01&to=2026-04-30&calendar=${calendar.id}`,
+    );
+    const body = await expectContractResponse(
+      'calendarEvents.list',
+      await listEvents(sql, USER, url),
+    );
+    expect(body.events).toHaveLength(3);
+    expect(body.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ date: '2026-01-30', start: '09:30', seriesId: event.id }),
+        expect.objectContaining({ date: '2026-03-01', start: '13:00', recurrenceRule: null }),
+        expect.objectContaining({ date: '2026-04-24', start: '09:30', seriesId: event.id }),
+      ]),
+    );
   });
 });

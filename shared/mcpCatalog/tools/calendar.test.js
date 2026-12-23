@@ -421,12 +421,30 @@ describe('calendar tools', () => {
       expect.objectContaining({ calendar: 'google:me@example.com', timeZone: 'Europe/London' }),
     );
 
+    await expect(
+      call(
+        'cookie_update_event',
+        {
+          ...google,
+          id: 'google:me@example.com:evt@2026-10-06',
+          date: '2026-10-06',
+          scope: 'occurrence',
+          timeZone: 'UTC',
+          repeat: 'none',
+          tone: null,
+        },
+        api,
+      ),
+    ).rejects.toThrow(/seriesDate/);
+    expect(api.calendar.patch).not.toHaveBeenCalled();
+
     api.calendar.patch.mockResolvedValue({ event: { id: 'google:me@example.com:evt' } });
     await call(
       'cookie_update_event',
       {
         ...google,
         id: 'google:me@example.com:evt@2026-10-06',
+        scope: 'occurrence',
         timeZone: 'UTC',
         repeat: 'none',
         tone: null,
@@ -448,6 +466,42 @@ describe('calendar tools', () => {
       id: 'google:me@example.com:evt',
     });
     expect(deleted.id).toBe('google:me@example.com:evt');
+  });
+
+  test('explicit occurrence scope preserves the original slot on move and delete', async () => {
+    const api = fakeApi();
+    const id = `${SERIES}:2026-10-12`;
+    api.calendar.patch.mockResolvedValue({ event: eventRow });
+    api.calendar.delete.mockResolvedValue({ ok: true });
+    await call(
+      'cookie_update_event',
+      {
+        ...fields,
+        id,
+        scope: 'occurrence',
+        repeat: 'none',
+        repeatDays: ['MO'],
+        repeatInterval: 2,
+        allDay: true,
+        start: '00:00',
+        durationMinutes: 1440,
+        tone: null,
+        date: '2026-10-13',
+      },
+      api,
+    );
+    expect(api.calendar.patch).toHaveBeenCalledWith(
+      '/calendar-events',
+      expect.objectContaining({ id, date: '2026-10-13', repeat: 'none', allDay: true }),
+    );
+    const sent = api.calendar.patch.mock.calls[0][1];
+    expect(sent).not.toHaveProperty('repeatDays');
+    expect(sent).not.toHaveProperty('repeatInterval');
+    await call('cookie_delete_event', { id, scope: 'occurrence' }, api);
+    expect(api.calendar.delete).toHaveBeenCalledWith('/calendar-events', { id });
+    await expect(
+      call('cookie_delete_event', { id: SERIES, scope: 'occurrence' }, api),
+    ).rejects.toThrow(ToolInputError);
   });
 
   test('cookie_delete_event deletes the whole series for an occurrence id', async () => {

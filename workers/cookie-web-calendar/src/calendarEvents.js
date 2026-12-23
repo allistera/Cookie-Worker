@@ -8,6 +8,7 @@ import {
   buildRecurrenceRule,
   expandEventsPage,
   parseRangeParams,
+  validRepeatPattern,
   WEEKDAY_CODES,
 } from './recurrence.js';
 import { generateCalendarEventDraft } from './calendarAi.js';
@@ -73,6 +74,7 @@ function validEventFields(body, { maxDescription = MAX_DESCRIPTION } = {}) {
     (location && location.length > MAX_LOCATION) ||
     (description && description.length > maxDescription) ||
     !REPEAT_FREQUENCIES.has(repeat) ||
+    !validRepeatPattern(repeat, body.repeatInterval, body.repeatMonthly) ||
     (repeatUntil && !validDate(repeatUntil)) ||
     (repeatDaysRaw &&
       (repeat !== 'weekly' ||
@@ -90,8 +92,22 @@ function validEventFields(body, { maxDescription = MAX_DESCRIPTION } = {}) {
     repeat,
     repeat === 'none' ? null : repeatUntil,
     repeatDays,
+    body.repeatInterval,
+    body.repeatMonthly,
   );
-  return { title, description, location, date, start, duration, calendar, tone, recurrenceRule };
+  const allDay = body.allDay === true && start === '00:00' && duration % 1440 === 0;
+  return {
+    title,
+    description,
+    location,
+    date,
+    start,
+    duration,
+    calendar,
+    tone,
+    recurrenceRule,
+    allDay,
+  };
 }
 
 // A calendar id in the request body must actually belong to the caller —
@@ -100,7 +116,7 @@ function validEventFields(body, { maxDescription = MAX_DESCRIPTION } = {}) {
 // that makes this ownership check authoritative in the database and closes
 // resolve-then-write races.
 /**
- * @param {import('postgres').Sql} sql
+ * @param {import('postgres').Sql | import('postgres').TransactionSql} sql
  * @param {string} userId
  * @param {string} calendarId
  */
@@ -135,7 +151,7 @@ async function fetchNormalizedEvents(sql, userId, range, calendar) {
     SELECT ce.id, ce.title, ce.description, ce.location, ce.event_date AS date,
            ce.start_time AS start, ce.duration_minutes AS duration,
            COALESCE(c.id::text, ce.calendar::text) AS calendar, ce.tone,
-           ce.recurrence_rule AS "recurrenceRule", ce.all_day AS "allDay",
+           ce.excluded_dates AS "excludedDates", ce.recurrence_rule AS "recurrenceRule", ce.all_day AS "allDay",
            ce.is_auto_scheduled AS "autoScheduled"
     FROM calendar_events ce
     LEFT JOIN calendars c
@@ -256,6 +272,15 @@ export async function createEvent(sql, userId, body, env = /** @type {any} */ ({
     }
     return createGoogleEvent(sql, userId, googleFields, timeZone, env);
   }
+  return createNativeEvent(sql, userId, body);
+}
+
+/**
+ * @param {import('postgres').Sql | import('postgres').TransactionSql} sql
+ * @param {string} userId
+ * @param {any} body
+ */
+async function createNativeEvent(sql, userId, body) {
   const fields = validEventFields(body);
   if (!fields) {
     return Response.json({ error: 'Invalid event fields' }, { status: 400 });
@@ -275,7 +300,7 @@ export async function createEvent(sql, userId, body, env = /** @type {any} */ ({
     INSERT INTO calendar_events
       (user_id, title, description, location, event_date, start_time, duration_minutes, calendar, tone, recurrence_rule, all_day)
     SELECT ${userId}, ${fields.title}, ${fields.description}, ${fields.location}, ${fields.date},
-           ${fields.start}, ${fields.duration}, ${calendar.id}, ${fields.tone}, ${fields.recurrenceRule}, false
+           ${fields.start}, ${fields.duration}, ${calendar.id}, ${fields.tone}, ${fields.recurrenceRule}, ${fields.allDay}
     WHERE EXISTS (SELECT 1 FROM users WHERE id = ${userId})
     RETURNING id, title, description, location, event_date AS date, start_time AS start,
               duration_minutes AS duration, calendar, tone, recurrence_rule AS "recurrenceRule", all_day AS "allDay",
@@ -285,6 +310,45 @@ export async function createEvent(sql, userId, body, env = /** @type {any} */ ({
     return Response.json({ error: 'User not found' }, { status: 404 });
   }
   return Response.json({ event }, { status: 201 });
+}
+
+/**
+ * Lock the master so simultaneous moves cannot both detach the same slot.
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string} occurrenceId
+ * @param {any} [replacement]
+ */
+async function changeOccurrence(sql, userId, occurrenceId, replacement) {
+  const [id, date, ...extra] = occurrenceId.split(':');
+  if (
+    !validId(id) ||
+    !validDate(date) ||
+    extra.length ||
+    (replacement && (isGoogleId(replacement.calendar) || (replacement.repeat ?? 'none') !== 'none'))
+  ) {
+    return Response.json({ error: 'Invalid occurrence' }, { status: 400 });
+  }
+  return sql.begin(async (tx) => {
+    const [master] = await tx`
+      SELECT ce.id, ce.event_date AS date, ce.start_time AS start,
+             ce.recurrence_rule AS "recurrenceRule", ce.excluded_dates AS "excludedDates",
+             c.subscription_url IS NOT NULL AS "isSubscribed"
+      FROM calendar_events ce JOIN calendars c ON c.id=ce.calendar AND c.user_id=ce.user_id
+      WHERE ce.id=${id} AND ce.user_id=${userId} FOR UPDATE OF ce
+    `;
+    if (!master) return Response.json({ error: 'Event not found' }, { status: 404 });
+    if (master.isSubscribed) return Response.json({ error: READ_ONLY_ERROR }, { status: 403 });
+    const page = expandEventsPage([master], undefined, { from: date, to: date });
+    if (page.events[0]?.id !== occurrenceId) {
+      return Response.json({ error: 'This occurrence no longer exists.' }, { status: 409 });
+    }
+    const created = replacement ? await createNativeEvent(tx, userId, replacement) : null;
+    if (created && !created.ok) return created;
+    await tx`UPDATE calendar_events SET excluded_dates=array_append(excluded_dates,${date}),updated_at=now()
+      WHERE id=${id} AND user_id=${userId}`;
+    return Response.json(created ? await created.json() : { ok: true });
+  });
 }
 
 /**
@@ -302,6 +366,8 @@ export async function updateEvent(sql, userId, body, env = /** @type {any} */ ({
     }
     return updateGoogleEvent(sql, userId, String(body.id), googleFields, timeZone, env);
   }
+  if (typeof body.id === 'string' && body.id.includes(':'))
+    return changeOccurrence(sql, userId, body.id, body);
   const id = validId(body.id) ? String(body.id) : null;
   const fields = id ? validEventFields(body) : null;
   if (!fields) {
@@ -340,7 +406,8 @@ export async function updateEvent(sql, userId, body, env = /** @type {any} */ ({
         calendar = ${calendar.id},
         tone = ${fields.tone},
         recurrence_rule = ${fields.recurrenceRule},
-        all_day = false,
+        excluded_dates = CASE WHEN ${fields.recurrenceRule}::text IS NULL THEN '{}'::text[] ELSE ce.excluded_dates END,
+        all_day = ${fields.allDay},
         updated_at = now()
     WHERE ce.id = ${id} AND ce.user_id = ${userId}
     RETURNING ce.id, ce.title, ce.description, ce.location, ce.event_date AS date,
@@ -362,6 +429,8 @@ export async function updateEvent(sql, userId, body, env = /** @type {any} */ ({
  */
 export async function deleteEvent(sql, userId, body, env = /** @type {any} */ ({})) {
   if (isGoogleId(body.id)) return deleteGoogleEvent(sql, userId, String(body.id), env);
+  if (typeof body.id === 'string' && body.id.includes(':'))
+    return changeOccurrence(sql, userId, body.id);
   const id = validId(body.id) ? String(body.id) : null;
   if (!id) {
     return Response.json({ error: 'id is required' }, { status: 400 });

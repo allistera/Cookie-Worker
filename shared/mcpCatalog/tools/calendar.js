@@ -1,3 +1,4 @@
+import { parseRecurrenceRule } from '../../../workers/cookie-web-calendar/src/recurrence.js';
 import * as z from 'zod';
 import { ToolInputError } from '../results.js';
 import { provided, READ_ONLY } from './common.js';
@@ -14,19 +15,15 @@ const GOOGLE_ALL_DAY_ROW = /@\d{4}-\d{2}-\d{2}$/;
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
 const OCCURRENCE_ID = /^[^:]+:(\d{4}-\d{2}-\d{2})$/;
-// The stored rule is the calendar API's own small format (see
-// cookie-web-calendar/src/recurrence.js), not RFC 5545.
-const RECURRENCE_RULE =
-  /^(DAILY|WEEKLY|MONTHLY|YEARLY)(?:;BYDAY=([A-Z,]+))?(?:;UNTIL=(\d{4}-\d{2}-\d{2}))?$/;
 const REPEATS = /** @type {const} */ (['none', 'daily', 'weekly', 'monthly', 'yearly']);
 const WEEKDAYS = /** @type {const} */ (['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']);
 const TONES = /** @type {const} */ (['default', 'dark', 'conflict', 'accepted', 'suggested']);
 
 const TIMES =
   'Times are local wall-clock times with no timezone. ' +
-  'Editing or deleting a recurring event affects the whole series. ' +
+  'Edits and deletes default to the whole series. For just one date, pass scope occurrence and the original occurrence id. ' +
   'Google Calendar events (ids starting with google:) need timeZone, repeat none, and are ' +
-  'edited one occurrence at a time.';
+  'edited one occurrence at a time. For a Google all-day row with an @date suffix, use seriesId and seriesDate for the event start.';
 
 const timeZone = z
   .string()
@@ -62,11 +59,29 @@ const eventFields = z.object({
     .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM')
     .describe('Start time, 24-hour HH:MM, local wall-clock time'),
   durationMinutes: z.number().int().min(1).max(43_200),
+  allDay: z
+    .boolean()
+    .optional()
+    .describe(
+      'Resend allDay to preserve date-only Cookie events. Use 00:00 and a whole number of days in minutes.',
+    ),
   calendar: z.string().describe('Calendar id from cookie_list_calendars (or a legacy slug)'),
   timeZone,
   description: z.string().max(8000).optional(),
   location: z.string().max(200).optional(),
   repeat: z.enum(REPEATS).default('none'),
+  repeatInterval: z
+    .number()
+    .int()
+    .min(1)
+    .max(12)
+    .optional()
+    .describe('Weeks between weekly repeats'),
+  repeatMonthly: z
+    .string()
+    .regex(/^(-1|[1-4])(MO|TU|WE|TH|FR|SA|SU)$/)
+    .optional()
+    .describe('Monthly weekday e.g. -1FR for last Friday'),
   repeatUntil: date.nullable().optional().describe('Last date of the series, YYYY-MM-DD'),
   repeatDays: z
     .array(z.enum(WEEKDAYS))
@@ -102,23 +117,30 @@ function toEventBody(fields) {
  * @param {unknown} rule
  */
 function decodeRecurrence(rule) {
-  const match = typeof rule === 'string' ? rule.match(RECURRENCE_RULE) : null;
+  const match = parseRecurrenceRule(rule);
   if (!match) return { repeat: 'none', repeatUntil: null, repeatDays: null };
   return {
-    repeat: match[1].toLowerCase(),
-    repeatUntil: match[3] ?? null,
-    repeatDays: match[2] ? match[2].split(',') : null,
+    repeat: match.freq.toLowerCase(),
+    repeatUntil: match.until,
+    repeatDays: match.byday,
+    ...(match.interval > 1 ? { repeatInterval: match.interval } : {}),
+    ...(match.monthly ? { repeatMonthly: match.monthly } : {}),
   };
 }
 
 /**
- * Occurrence ids look like `<seriesUuid>:<YYYY-MM-DD>`, but the write API only
- * accepts the series row id. A Google event id is sent as is, minus the
+ * Keep whole-series writes as the default for existing tools and automations.
+ * A Google event id is sent as is, minus the
  * all-day row suffix.
  * @param {string} id
  */
-function seriesIdOf(id) {
+function writeId(id, scope = 'series') {
   if (isGoogleId(id)) return id.replace(GOOGLE_ALL_DAY_ROW, '');
+  if (scope === 'occurrence') {
+    if (!OCCURRENCE_ID.test(id) || !UUID.test(id.split(':')[0]))
+      throw new ToolInputError('Use the original Cookie occurrence id from cookie_list_events');
+    return id;
+  }
   const series = id.split(':')[0];
   if (!UUID.test(series)) {
     throw new ToolInputError('id must be an event id from cookie_list_events');
@@ -201,6 +223,8 @@ export const tools = [
             tone: z.string().nullable().optional(),
             recurrenceRule: z.string().nullable().optional(),
             repeat: z.enum(REPEATS),
+            repeatInterval: z.number().optional(),
+            repeatMonthly: z.string().optional(),
             repeatUntil: z.string().nullable(),
             repeatDays: z.array(z.string()).nullable(),
             allDay: z.boolean().optional(),
@@ -228,8 +252,7 @@ export const tools = [
         events: all.slice(0, limit).map((/** @type {any} */ e) => ({
           id: e.id,
           seriesId: e.seriesId,
-          // Only occurrences of a recurring series carry it: the series start
-          // that cookie_update_event needs as date.
+          // The original start of a Cookie series or a multi-day Google event.
           ...(e.seriesDate === undefined ? {} : { seriesDate: e.seriesDate }),
           title: e.title,
           date: e.date,
@@ -266,10 +289,11 @@ export const tools = [
     description:
       'Replaces every field of an event (including repeat and tone), so first read its current ' +
       'values with cookie_list_events and resend the ones you keep. Accepts an event or occurrence ' +
-      'id; for a recurring event, pass the seriesDate from cookie_list_events as date (the series ' +
+      'id. With scope occurrence, use repeat none and the desired date. Otherwise, for a recurring event, pass the seriesDate from cookie_list_events as date (the series ' +
       'start), not the occurrence date (for the first occurrence, pass its seriesId as id). ' +
       TIMES,
     inputSchema: eventFields.extend({
+      scope: z.enum(['series', 'occurrence']).optional(),
       id: z.string().describe('Event id, or an occurrence id (<seriesId>:<YYYY-MM-DD>)'),
       // Required here: a default would silently strip recurrence from a series.
       repeat: z.enum(REPEATS).describe('Resend the event’s current repeat to keep it'),
@@ -287,17 +311,29 @@ export const tools = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    async run({ id, ...fields }, api) {
+    async run({ id, scope, ...fields }, api) {
       assertGoogleFields({ id, ...fields });
-      // The API moves the whole series to the given date, so an occurrence's
-      // own date would silently shift the series start.
-      if (OCCURRENCE_ID.exec(id)?.[1] === fields.date) {
+      if (isGoogleId(id) && GOOGLE_ALL_DAY_ROW.test(id) && id.endsWith(`@${fields.date}`)) {
+        throw new ToolInputError(
+          'This date is part of a multi-day Google event. Use seriesId with seriesDate to keep the start, or seriesId with a new date to move it.',
+        );
+      }
+      if (scope === 'occurrence') {
+        if (fields.repeat !== 'none')
+          throw new ToolInputError('Use repeat none to edit a single occurrence');
+        // A copied list result may still carry its parent's repeat options.
+        delete fields.repeatDays;
+        delete fields.repeatInterval;
+        delete fields.repeatMonthly;
+        delete fields.repeatUntil;
+      } else if (OCCURRENCE_ID.exec(id)?.[1] === fields.date) {
+        // Resending an occurrence date would silently move the series start.
         throw new ToolInputError(
           'For a recurring event, pass its seriesDate as date; editing changes the whole series',
         );
       }
       const body = await api.calendar.patch('/calendar-events', {
-        id: seriesIdOf(id),
+        id: writeId(id, scope),
         ...toEventBody(/** @type {any} */ (fields)),
       });
       return { event: body.event };
@@ -306,16 +342,17 @@ export const tools = [
   {
     name: 'cookie_delete_event',
     title: 'Delete a calendar event',
-    description: `Permanently deletes an event. Passing an occurrence id deletes the whole series. ${TIMES}`,
+    description: `Permanently deletes an event. Use scope occurrence to remove just one date. ${TIMES}`,
     inputSchema: z.object({
+      scope: z.enum(['series', 'occurrence']).optional(),
       id: z.string().describe('Event id, or an occurrence id (<seriesId>:<YYYY-MM-DD>)'),
     }),
     outputSchema: z.object({ deleted: z.literal(true), id: z.string() }),
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
-    async run({ id }, api) {
-      const series = seriesIdOf(id);
-      await api.calendar.delete('/calendar-events', { id: series });
-      return { deleted: true, id: series };
+    async run({ id, scope }, api) {
+      const target = writeId(id, scope);
+      await api.calendar.delete('/calendar-events', { id: target });
+      return { deleted: true, id: target };
     },
   },
 ];

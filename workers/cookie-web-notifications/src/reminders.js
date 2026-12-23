@@ -35,7 +35,7 @@ export async function reminderSettings(sql, userId, body) {
 export function dueReminders(sources, now) {
   const windows = new Map();
   const due = [];
-  for (const source of sources) {
+  for (const { excluded_dates: excludedDates, ...source } of sources) {
     const { time_zone: zone, lead_minutes: lead, local_time: time } = source;
     const key = `${zone}:${lead}`;
     if (!windows.has(key)) {
@@ -61,6 +61,7 @@ export function dueReminders(sources, now) {
         date: source.source_date,
         start: time,
         recurrenceRule: source.recurrence_rule,
+        excludedDates,
       };
       if (!expandEventsPage([series], new Date(now), { from: date, to: date }).events.length)
         continue;
@@ -171,7 +172,9 @@ export async function deliverReminders(sql, options = {}) {
   // Retain expired keys through a repeated hour for deduplication.
   await sql`DELETE FROM reminder_events WHERE expires_at < now() - interval '1 day'`;
   const sources = await sql`SELECT user_id, kind, source_id, source_date, local_time,
-    recurrence_rule, lead_minutes, time_zone FROM reminder_sources ORDER BY user_id, kind, source_id`;
+    recurrence_rule, lead_minutes, time_zone,
+    (SELECT e.excluded_dates FROM calendar_events e WHERE e.user_id=s.user_id AND s.kind='event' AND e.id=s.source_id) AS excluded_dates
+    FROM reminder_sources s ORDER BY user_id, kind, source_id`;
   const due = dueReminders(sources, Date.now());
   // Refresh the schedule when a pending occurrence moves to another
   // reminder window. Keep both delivery receipts so edits cannot resend it.

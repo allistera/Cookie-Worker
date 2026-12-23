@@ -1,3 +1,4 @@
+import { validRepeatPattern } from './recurrence.js';
 import { parseOutputJson, requestResponses } from '../../../shared/openai.js';
 import { validDate, validTime } from './availabilityTime.js';
 // Ported from Cookie-Web's api/_lib/calendar-ai.js. Behaviorally identical —
@@ -36,6 +37,7 @@ export function normalizeCalendarEventDraft(value) {
     duration < 1 ||
     duration > 30 * 24 * 60 ||
     !REPEAT_FREQUENCIES.has(repeat) ||
+    !validRepeatPattern(repeat, value.repeatInterval, value.repeatMonthly) ||
     (repeatUntil && !validDate(repeatUntil)) ||
     repeatDays.some((/** @type {string} */ day) => !WEEKDAY_CODES.has(day))
   ) {
@@ -51,6 +53,8 @@ export function normalizeCalendarEventDraft(value) {
     start,
     duration,
     repeat,
+    ...(value.repeatInterval > 1 ? { repeatInterval: value.repeatInterval } : {}),
+    ...(value.repeatMonthly ? { repeatMonthly: value.repeatMonthly } : {}),
     repeatUntil: repeat === 'none' ? null : repeatUntil,
     repeatDays: weeklyDays.length ? weeklyDays : null,
   };
@@ -108,6 +112,18 @@ export async function generateCalendarEventDraft(
           duration: { type: 'integer' },
           repeat: { type: 'string', enum: ['none', 'daily', 'weekly', 'monthly', 'yearly'] },
           repeatUntil: { type: 'string' },
+          repeatInterval: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 12,
+            description:
+              'Number of weeks for weekly repeats, e.g. 2 for every other week. Otherwise 1.',
+          },
+          repeatMonthly: {
+            type: 'string',
+            description:
+              'For monthly ordinal weekdays use 1 to 4 or -1 for last followed by MO TU WE TH FR SA or SU, e.g. -1FR for last Friday. Otherwise empty string.',
+          },
           repeatDays: {
             type: 'array',
             items: { type: 'string', enum: ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'] },
@@ -123,6 +139,8 @@ export async function generateCalendarEventDraft(
           'repeat',
           'repeatUntil',
           'repeatDays',
+          'repeatInterval',
+          'repeatMonthly',
         ],
         additionalProperties: false,
       },

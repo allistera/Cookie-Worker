@@ -1,7 +1,8 @@
 import { validId } from '../../../shared/pagination.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
-import { WEEKDAY_CODES } from './recurrence.js';
+import { addDays } from './availabilityTime.js';
+import { expandEventsPage, parseRecurrenceRule } from './recurrence.js';
 
 export const FEED_PATH = '/calendar-feed.ics';
 const TOKEN_RE = /^[0-9a-f]{64}$/;
@@ -115,15 +116,19 @@ function eventLines(event) {
   // UTC arithmetic only: stored native times are floating wall times, not
   // UTC instants. The exported DTSTART/DTEND intentionally have no Z/TZID.
   const start = new Date(`${event.date}T${event.allDay ? '00:00' : event.start}:00Z`);
-  const parts = String(event.recurrenceRule ?? '').split(';');
-  const frequency = parts[0];
-  const byday = parts.find((part) => part.startsWith('BYDAY='))?.slice(6);
-  const until = parts.find((part) => part.startsWith('UNTIL='))?.slice(6);
+  const parsed = parseRecurrenceRule(event.recurrenceRule);
+  const frequency = parsed?.freq;
+  const byday = parsed?.monthly || parsed?.byday?.join(',');
+  const until = parsed?.until;
   if (byday) {
-    const weekdays = byday.split(',');
-    while (!weekdays.includes(WEEKDAY_CODES[start.getUTCDay()])) {
-      start.setUTCDate(start.getUTCDate() + 1);
-    }
+    // DTSTART must satisfy BYDAY even when the anchor doesn't. Leave skipped
+    // dates in the rule and emit them separately as EXDATE.
+    const [first] = expandEventsPage([{ ...event, excludedDates: [] }], start, {
+      from: event.date,
+      to: addDays(event.date, 90),
+    }).events;
+    if (!first) return [];
+    start.setTime(Date.parse(`${first.date}T${event.allDay ? '00:00' : event.start}:00Z`));
   }
   if (until && start.toISOString().slice(0, 10) > until) return [];
   const end = new Date(
@@ -146,7 +151,8 @@ function eventLines(event) {
   if (frequency) {
     // Cookie clamps month ends (31 Jan -> 28 Feb -> 31 Mar) and leap-day
     // anniversaries. A bare RFC MONTHLY/YEARLY rule would skip those dates.
-    let rule = `FREQ=${byday ? 'WEEKLY' : frequency}`;
+    let rule = `FREQ=${parsed.byday ? 'WEEKLY' : frequency}`;
+    if (parsed.interval > 1) rule += `;INTERVAL=${parsed.interval}`;
     if (byday) rule += `;BYDAY=${byday}`;
     else if (frequency === 'MONTHLY' && start.getUTCDate() >= 29) {
       rule += `;BYMONTHDAY=${start.getUTCDate()},-1;BYSETPOS=1`;
@@ -155,6 +161,12 @@ function eventLines(event) {
     }
     if (until) rule += `;UNTIL=${until.replace(/-/g, '')}${event.allDay ? '' : 'T235959'}`;
     lines.push(`RRULE:${rule}`);
+    for (const date of event.excludedDates ?? []) {
+      const day = date.replaceAll('-', '');
+      lines.push(
+        event.allDay ? `EXDATE;VALUE=DATE:${day}` : `EXDATE:${day}${dateTime(start).slice(8)}`,
+      );
+    }
   }
   lines.push('END:VEVENT');
   return lines;
@@ -191,7 +203,7 @@ export async function readCalendarFeed(sql, request) {
   const rows = await sql`
     SELECT c.name AS "calendarName", ce.id, ce.title, ce.description, ce.location,
            ce.event_date AS date, ce.start_time AS start, ce.duration_minutes AS duration,
-           ce.all_day AS "allDay", ce.recurrence_rule AS "recurrenceRule",
+           ce.all_day AS "allDay", ce.recurrence_rule AS "recurrenceRule", ce.excluded_dates AS "excludedDates",
            ce.updated_at AS "updatedAt"
     FROM calendar_feeds f
     JOIN calendars c ON c.id = f.calendar_id AND c.user_id = f.user_id
