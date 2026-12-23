@@ -77,6 +77,7 @@ describe('getAttachmentLibrary', () => {
       null,
       null,
       null,
+      null,
       ATTACHMENT_PAGE_SIZE + 1,
     ]);
   });
@@ -190,7 +191,7 @@ describe('getAttachmentLibrary', () => {
     );
 
     expect(await response.json()).toEqual({ attachments: [], nextCursor: null });
-    expect(sql.calls[0].values.slice(6, 9)).toEqual([
+    expect(sql.calls[0].values.slice(7, 10)).toEqual([
       '2026-11-20T08:00:00.123456Z',
       '2026-11-20T08:00:00.123456Z',
       ATTACHMENT_ID,
@@ -249,6 +250,7 @@ describe('getAttachmentLibrary', () => {
       false,
       '%lease%',
       '%lease%',
+      'lease',
       '2026-11-20T08:00:00.123456Z',
       '2026-11-20T08:00:00.123456Z',
       ATTACHMENT_ID,

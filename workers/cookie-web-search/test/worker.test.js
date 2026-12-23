@@ -238,6 +238,27 @@ describe('POST /ask', () => {
     expect(await response.json()).toEqual({ error: 'Too many questions, slow down' });
   });
 
+  test('answers from a matching attachment when the message body has no matching words', async () => {
+    mockQuery
+      .mockResolvedValueOnce([
+        {
+          id: 'file',
+          message_id: 'm',
+          name: 'Trip.pdf',
+          page_number: 3,
+          snippet: 'Orchard delivery 4729',
+        },
+      ])
+      .mockResolvedValueOnce([{ id: 'm', subject: 'Trip', from_name: 'Ada' }]);
+    const response = await worker.fetch(
+      request('/ask', { method: 'POST', body: JSON.stringify({ question: 'Orchard delivery?' }) }),
+      env,
+      ctx,
+    );
+    expect(await response.json()).toMatchObject({ sources: [{ id: 'm' }] });
+    expect(vi.mocked(fetch).mock.calls[0][1]?.body).toContain('Orchard delivery 4729');
+  });
+
   test('returns the no-results answer when retrieval finds nothing', async () => {
     const response = await worker.fetch(
       request('/ask', { method: 'POST', body: JSON.stringify({ question: 'anything new?' }) }),
@@ -254,8 +275,14 @@ describe('POST /ask', () => {
 
   test('retrieves via Meilisearch and answers from the hydrated rows', async () => {
     hybridSearch.mockResolvedValue([{ id: 'm1' }]);
-    mockQuery.mockResolvedValueOnce([
-      { id: 'm1', from_name: 'Bob', from_address: 'bob@example.com', subject: 'Roof', sent_at: 1 },
+    mockQuery.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      {
+        id: 'm1',
+        from_name: 'Bob',
+        from_address: 'bob@example.com',
+        subject: 'Roof',
+        sent_at: 1,
+      },
     ]);
     const response = await worker.fetch(
       request('/ask', {

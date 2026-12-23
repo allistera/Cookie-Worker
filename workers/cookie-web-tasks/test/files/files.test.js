@@ -149,7 +149,7 @@ describe('listFiles', () => {
     });
     expect(sql.calls[0].text).toContain('name ILIKE');
     expect(sql.calls[0].text).not.toContain('folder_id IS NULL');
-    expect(sql.calls[0].values).toEqual([USER, '%Notes%', FILE_SEARCH_LIMIT + 1]);
+    expect(sql.calls[0].values).toEqual([USER, '%Notes%', 'Notes', FILE_SEARCH_LIMIT + 1]);
   });
   it('matches q as typed: % and _ are not wildcards', async () => {
     const sql = createMockSql([[]]);

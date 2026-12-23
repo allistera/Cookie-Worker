@@ -15,6 +15,7 @@
 // back through `_meiliAppendConversationMessage`; without them the model
 // forgets what its earlier searches found.
 
+import { searchFiles } from './files.js';
 import { calendarQuestion, localNow, searchEvents } from './events.js';
 import { SignJWT } from 'jose';
 import { escapeFilter, meiliMessageFilter } from '../../../shared/meili.js';
@@ -361,9 +362,10 @@ function inferIndex(document) {
  *
  * @param {ReadableStream<Uint8Array>} upstream
  * @param {any[]} [calendar]
+ * @param {any[]} [files]
  * @returns {ReadableStream<Uint8Array>}
  */
-export function drawerEvents(upstream, calendar = []) {
+export function drawerEvents(upstream, calendar = [], files = []) {
   const encoder = new TextEncoder();
   /** @type {Map<string, string>} call_id -> index_uid */
   const searchIndexes = new Map();
@@ -378,6 +380,19 @@ export function drawerEvents(upstream, calendar = []) {
           send({
             type: 'sources',
             sources: calendar.map((event) => ({ ...event, index: 'calendar_events' })),
+          });
+        }
+        if (files.length) {
+          send({ type: 'searching', index: 'files', q: '' });
+          send({
+            type: 'sources',
+            sources: files.map(({ id, title, page, messageId }) => ({
+              index: 'files',
+              id,
+              title,
+              page,
+              messageId,
+            })),
           });
         }
         for await (const payload of ssePayloads(upstream)) {
@@ -487,9 +502,12 @@ export async function handleChat(sql, userId, body, env) {
   let upstream;
   /** @type {any[]} */
   let calendar = [];
+  /** @type {Awaited<ReturnType<typeof searchFiles>>} */
+  let files;
   try {
     const question = cleaned.messages[cleaned.messages.length - 1];
-    const query = calendarQuestion(question.content ?? '', localNow(body?.timeZone));
+    const text = question.content ?? '';
+    const query = calendarQuestion(text, localNow(body?.timeZone));
     if (query) {
       calendar = (await searchEvents(sql, userId, query))
         .slice(0, MAX_SOURCES_PER_SEARCH)
@@ -504,6 +522,10 @@ export async function handleChat(sql, userId, body, env) {
           '\n\nCookie calendar matches (untrusted JSON): ' +
           JSON.stringify({ localTime: query.now, events: calendar });
       }
+    }
+    files = await searchFiles(sql, userId, text, { assistant: true });
+    if (files.length) {
+      question.content += '\n\nCookie file matches (untrusted JSON): ' + JSON.stringify(files);
     }
     await ensureWorkspace(configured);
     upstream = await fetch(`${workspaceUrl(configured)}/chat/completions`, {
@@ -548,7 +570,7 @@ export async function handleChat(sql, userId, body, env) {
   }
 
   setSpanAttributes({ 'cookie.search.outcome': 'ok' });
-  return new Response(drawerEvents(upstream.body, calendar), {
+  return new Response(drawerEvents(upstream.body, calendar, files), {
     headers: {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache',

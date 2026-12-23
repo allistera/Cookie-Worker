@@ -416,6 +416,45 @@ describe('handleChat', () => {
     ]);
   });
 
+  test('provides file excerpts as untrusted user data and streams only source metadata', async () => {
+    const fetchMock = stubFetch((url) =>
+      String(url).endsWith('/settings') ? okSettings() : new Response(sse(['data: [DONE]\n'])),
+    );
+    const sql = createMockSql([
+      [{ allowed: true }],
+      [],
+      [
+        {
+          id: 'receipt',
+          message_id: 'mail',
+          name: 'Receipt.pdf',
+          page_number: 2,
+          snippet: 'Orchard delivery 4729',
+        },
+      ],
+    ]);
+    const response = await handleChat(
+      sql,
+      USER,
+      { messages: [{ role: 'user', content: 'What is the orchard delivery number?' }] },
+      env,
+    );
+    const body = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(body.messages[1].role).toBe('user');
+    expect(body.messages[1].content).toContain('Cookie file matches (untrusted JSON)');
+    expect(body.messages[1].content).toContain('Orchard delivery 4729');
+    expect(await events(response)).toEqual([
+      { type: 'searching', index: 'files', q: '' },
+      {
+        type: 'sources',
+        sources: [
+          { index: 'files', id: 'receipt', messageId: 'mail', title: 'Receipt.pdf', page: 2 },
+        ],
+      },
+      { type: 'done' },
+    ]);
+  });
+
   test('honours the model override', async () => {
     const fetchMock = stubFetch((url) =>
       String(url).endsWith('/settings') ? okSettings() : new Response(sse(['data: [DONE]\n'])),
