@@ -364,7 +364,7 @@ const TOO_MANY = 'This search has too many OR alternatives. Simplify it.';
  * exactly as before. null for anything else.
  * @param {Node} ast
  */
-function simpleShape(ast) {
+function legacyQuery(ast) {
   const leaves = ast.type === 'and' ? ast.children : [ast];
   /** @type {Record<string, any>} */
   const filters = {};
@@ -395,7 +395,7 @@ export function compileMailQuery(ast) {
       positive: branch.text.some((text) => !text.startsWith('-')),
       negated: branch.text.some((text) => text.startsWith('-')),
     }));
-    return { ok: true, branches, simple: simpleShape(ast) };
+    return { ok: true, branches, simple: legacyQuery(ast) };
   } catch (error) {
     if (error instanceof QueryError) return { ok: false, error: error.message };
     throw error;
