@@ -25,16 +25,25 @@ export async function snoozeTasks(sql, userId, params) {
 /** @param {import('postgres').Sql} sql */
 export async function smartSnooze(sql, userId, body, onChanged) {
   const { id, smart_snooze: condition } = body;
-  if (!validId(id) || Object.keys(body).length !== 2 || typeof condition?.target !== 'string') {
+  if (
+    !validId(id) ||
+    Object.keys(body).length !== 2 ||
+    (condition !== null && typeof condition?.target !== 'string')
+  ) {
     return invalid();
   }
-  const { kind, target, timeZone } = condition;
+  const { kind, target, timeZone } = condition ?? {};
   const result = await sql.begin(async (tx) => {
+    /** @type {string | null} */
     let until = '9999-01-01T00:00:00.000Z';
     let snooze;
     // Lock the source before the message so a concurrent completion or
     // calendar edit either precedes validation or sees the new wait.
-    if (kind === 'reply') {
+    if (condition === null) {
+      // Return immediately, using the same clock as the inbox predicate.
+      until = null;
+      snooze = null;
+    } else if (kind === 'reply') {
       const address = target.trim().toLowerCase();
       if (address.length > 320 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) return invalid();
       // The same lock as inbound thread assignment.
@@ -72,10 +81,18 @@ export async function smartSnooze(sql, userId, body, onChanged) {
       snooze = { kind, target: target.toLowerCase(), title: event.title, timeZone };
     } else return invalid();
 
-    const [message] = await tx`UPDATE messages m SET scheduled_for=${until}::timestamptz,
-        smart_snooze=${tx.json(snooze)}, search_indexed_at=NULL
+    const [message] =
+      await tx`UPDATE messages m SET scheduled_for=coalesce(${until}::timestamptz, now()),
+        smart_snooze=${
+          snooze === null
+            ? tx`NULL`
+            : kind === 'reply'
+              ? tx`${tx.json(snooze)}::jsonb || jsonb_build_object('since', clock_timestamp())`
+              : tx`${tx.json(snooze)}::jsonb`
+        }, search_indexed_at=NULL
       FROM message_ai ai WHERE m.id=${id} AND m.user_id=${userId}
         AND NOT m.is_sent AND NOT m.is_archived AND NOT m.is_deleted AND m.screening_status='allowed'
+        AND (${condition !== null} OR m.scheduled_for > now())
         AND ai.message_id=m.id AND ai.status='completed' AND ai.spam_verdict IS DISTINCT FROM 'spam'
       RETURNING m.id, m.is_unread, m.is_starred, m.is_archived, m.is_deleted, m.scheduled_for, m.smart_snooze`;
     if (!message) return Response.json({ error: 'Message not found' }, { status: 404 });

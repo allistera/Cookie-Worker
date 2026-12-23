@@ -60,7 +60,7 @@ describe.skipIf(!hasTestDatabase())('Smart Snooze', () => {
     expect(await waiting(id)).toBe(true);
     expect((await list('folder=snoozed')).emails[0].smart_snooze.target).toBe(address);
     const [result] = await fetchSearchEmails(sql, owner, [id]);
-    expect(result.smart_snooze).toEqual({ kind: 'reply', target: address });
+    expect(result.smart_snooze).toMatchObject({ kind: 'reply', target: address });
     await reply();
     expect(await waiting(id)).toBe(false);
     const [awake] = await fetchSearchEmails(sql, owner, [id]);
@@ -71,8 +71,16 @@ describe.skipIf(!hasTestDatabase())('Smart Snooze', () => {
   it('counts a screened reply only once it joins the visible conversation', async () => {
     const { id, thread } = await mail();
     const address = 'screened@example.org';
+    const old = await insertMessage(sql, {
+      user_id: owner,
+      thread_id: thread,
+      from_address: address,
+    });
+    await sql`UPDATE messages SET screening_status='blocked' WHERE id=${old}`;
     await sql`INSERT INTO sender_decisions(user_id,address,decision) VALUES(${owner},${address},'blocked')`;
     await snooze(id, { kind: 'reply', target: address });
+    await sql`UPDATE messages SET screening_status='allowed' WHERE id=${old}`;
+    expect(await waiting(id)).toBe(true);
     const incoming = await insertMessage(sql, {
       user_id: owner,
       thread_id: thread,
@@ -133,6 +141,15 @@ describe.skipIf(!hasTestDatabase())('Smart Snooze', () => {
     await sql`UPDATE calendar_events SET excluded_dates=ARRAY['2099-07-08'] WHERE id=${event.id}`;
     expect(await waiting(id)).toBe(false);
     expect((await snooze(id, condition)).status).toBe(409);
+  });
+
+  it('returns a snooze to the top of the inbox using the database clock', async () => {
+    const { id } = await mail();
+    await snooze(id, { kind: 'reply', target: 'wait@example.com' });
+    const result = await expectContractResponse('messages.patch', await snooze(id, null));
+    expect(result.message.smart_snooze).toBeNull();
+    expect(await waiting(id)).toBe(false);
+    expect((await list('limit=1')).emails[0].id).toBe(id);
   });
 
   it('a normal reschedule replaces a wait, while unrelated edits leave it alone', async () => {

@@ -167,7 +167,8 @@ Migration 0151 adds an optional condition to a received message. Deploy
 For `reply`, supply an email address. For `task`, use an open task ID from
 `GET /messages/snooze-tasks?message=<id>&q=<text>`. For `event`, supply a
 stored timed event or occurrence ID and the browser's IANA `timeZone`.
-A regular `scheduled_for` patch replaces the condition. Null cancels it.
+A regular `scheduled_for` patch replaces the condition. Set `smart_snooze` to
+null to return mail to Due Today using the server clock.
 
 An allowed inbound message in the same thread from that address, a task
 completion (including a recurring occurrence) or deleting a task sets

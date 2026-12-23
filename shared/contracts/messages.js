@@ -110,7 +110,7 @@ export const messagePatchRequest = z.union([
     is_deleted: flag,
     is_spam: flag,
     is_kept: flag,
-    smart_snooze: smartSnooze.optional(),
+    smart_snooze: smartSnooze.nullish(),
     scheduled_for: scheduledFor,
   }),
   object({
@@ -134,7 +134,7 @@ export const messagePatch = z.union([
       is_archived: z.boolean(),
       is_deleted: z.boolean(),
       scheduled_for: timestamp.nullable(),
-      smart_snooze: smartSnooze.optional(),
+      smart_snooze: smartSnooze.nullish(),
       // Echoed only when the request carried it.
       is_spam: z.boolean().optional(),
     }),

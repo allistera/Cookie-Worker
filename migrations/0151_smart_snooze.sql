@@ -16,6 +16,8 @@ BEGIN
   WHERE m.user_id = NEW.user_id AND m.thread_id = NEW.thread_id AND m.id <> NEW.id
     AND m.smart_snooze IS NOT NULL AND m.smart_snooze->>'kind' = 'reply'
     AND m.smart_snooze->>'target' = lower(btrim(NEW.from_address))
+    -- Re-allowing older mail is not a new reply.
+    AND (TG_OP = 'INSERT' OR NEW.created_at > (m.smart_snooze->>'since')::timestamptz)
     AND m.scheduled_for > now();
   RETURN NULL;
 END;
