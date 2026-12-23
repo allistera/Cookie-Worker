@@ -147,7 +147,7 @@ PDFium or word-extractor. On PDF pages with no text or little text and images,
 it runs Tesseract with bundled English data. A run processes up to 40 PDF pages
 or two scans before saving its position. The limits are 25 MiB per object,
 100,000 characters per PDF page, one million per Word document and 16 MiB of
-expanded DOCX XML. Password-protected or corrupt files may yield no text.
+expanded DOCX XML and relationships (48 MiB across all archive entries). Password-protected or corrupt files may yield no text.
 A failed attempt retries after ten minutes. Items with `attempts = 3` and
 `next_attempt_at IS NULL` are parked. For a transient failure, reset `attempts`
 to zero and `next_attempt_at` to `now()` on the affected `file_search_items`

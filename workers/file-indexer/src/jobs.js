@@ -20,7 +20,7 @@ async function claim(sql) {
        SET lease_token = gen_random_uuid(), attempts = i.attempts + 1,
            next_attempt_at = CASE WHEN i.attempts < 2 THEN now() + interval '10 minutes' END
       FROM pending p WHERE i.id = p.id
-    RETURNING p.*, i.next_page, i.lease_token
+    RETURNING p.*, i.next_page, i.lease_token, i.attempts
   `;
   return job;
 }
@@ -85,7 +85,7 @@ async function save(sql, job, result) {
 /**
  * @param {import('postgres').Sql} sql
  * @param {{FILES:Pick<R2Bucket,'get'>,BLOB_READ_WRITE_TOKEN:string}} env
- * @param {(bytes:Uint8Array,start:number)=>Promise<{pages:{page:number|null,text:string}[],next:number|null,scanned:number}>} extract
+ * @param {(bytes:Uint8Array,start:number,retry:boolean)=>Promise<{pages:{page:number|null,text:string}[],next:number|null,scanned:number}>} extract
  */
 export async function processBatch(sql, env, extract) {
   const counts = { processed: 0, failed: 0 };
@@ -94,7 +94,7 @@ export async function processBatch(sql, env, extract) {
     if (!job) break;
     try {
       const bytes = await download(job, env);
-      const result = await extract(bytes, job.next_page);
+      const result = await extract(bytes, job.next_page, job.attempts > 1);
       await save(sql, job, result);
       counts.processed++;
       if (result.scanned || result.next !== null || bytes.length > 5 * 1024 * 1024) break;

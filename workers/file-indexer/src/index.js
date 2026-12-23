@@ -8,7 +8,9 @@ export default {
   async scheduled(_event, env) {
     const sql = createSql(env.HYPERDRIVE.connectionString);
     try {
-      const counts = await processBatch(sql, env, (bytes, start) => extract(bytes, start, engines));
+      const counts = await processBatch(sql, env, (bytes, start, retry) =>
+        extract(bytes, start, engines, retry),
+      );
       if (counts.processed || counts.failed) console.log('File indexing batch', counts);
     } finally {
       await endSql(sql);

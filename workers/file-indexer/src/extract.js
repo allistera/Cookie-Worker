@@ -56,7 +56,11 @@ function clean(text, limit = MAX_CHARS) {
 }
 
 /** @param {Uint8Array} bytes @param {number} start @param {Engines} engines */
-async function pdfPages(bytes, start, engines) {
+async function pdfPages(bytes, start, engines, retry) {
+  // A prior attempt may have exhausted the isolate's CPU or memory.
+  // Checkpoint every page on retry and shrink the raster before OCR.
+  const pageLimit = retry ? 1 : MAX_PAGES_PER_TICK;
+  const maxSide = retry ? 1350 : 1800;
   const library = await PDFiumLibrary.init({ instantiateWasm: instantiate(engines.pdf) });
   let doc, ocr;
   const pages = [];
@@ -68,10 +72,7 @@ async function pdfPages(bytes, start, engines) {
     let i = start;
     for (
       ;
-      i < total &&
-      i < start + MAX_PAGES_PER_TICK &&
-      scanned < MAX_OCR_PER_TICK &&
-      chars < MAX_CHARS;
+      i < total && i < start + pageLimit && scanned < MAX_OCR_PER_TICK && chars < MAX_CHARS;
       i++
     ) {
       const page = doc.getPage(i);
@@ -81,7 +82,7 @@ async function pdfPages(bytes, start, engines) {
         const scan = text.length < 50 && Array.from(page.objects()).some((o) => o.type === 'image');
         if (scan || !text) {
           const { originalWidth: w, originalHeight: h } = page.getOriginalSize();
-          const scale = Math.min(3, 1800 / Math.max(w, h));
+          const scale = Math.min(3, maxSide / Math.max(w, h));
           if (w * scale >= 1 && h * scale >= 1) {
             ocr ??= await recognizer(engines);
             const bitmap = await page.render({ colorSpace: 'Gray', scale });
@@ -110,24 +111,66 @@ async function pdfPages(bytes, start, engines) {
 /** @param {Buffer} bytes @returns {Promise<void>} */
 function checkWordArchive(bytes) {
   return new Promise((resolve, reject) => {
-    fromBuffer(bytes, { lazyEntries: true }, (error, archive) => {
+    fromBuffer(bytes, { lazyEntries: true, validateEntrySizes: false }, (error, archive) => {
       if (error) return reject(error);
+      // Bound the sum of all entries, including relationships and media.
+      const names = new Set();
       let xmlBytes = 0;
-      let document = false;
+      let totalBytes = 0;
       archive.on('error', reject);
       archive.on('entry', (entry) => {
-        if (entry.fileName === 'word/document.xml') document = true;
-        if (/\.xml$/i.test(entry.fileName)) xmlBytes += entry.uncompressedSize;
-        if (archive.entryCount > 4096 || xmlBytes > 16 * 1024 * 1024 || entry.isEncrypted()) {
+        totalBytes += entry.uncompressedSize;
+        if (/\.(xml|rels)$/i.test(entry.fileName)) xmlBytes += entry.uncompressedSize;
+        if (
+          archive.entryCount > 4096 ||
+          totalBytes > 48 * 1024 * 1024 ||
+          xmlBytes > 16 * 1024 * 1024 ||
+          (entry.compressionMethod === 0 && entry.compressedSize !== entry.uncompressedSize) ||
+          entry.isEncrypted() ||
+          names.has(entry.fileName)
+        ) {
           archive.close();
           reject(new Error('Unsupported Word archive'));
           return;
         }
-        archive.readEntry();
+        names.add(entry.fileName);
+        // Count actual output one stream at a time. The size-checking
+        // stream in yauzl 2 can stall on mismatch under nodejs_compat,
+        // so do the check before handing the archive to word-extractor.
+        if (entry.compressionMethod === 0) {
+          archive.readEntry();
+          return;
+        }
+        archive.openReadStream(entry, (err, stream) => {
+          if (err) {
+            archive.close();
+            reject(err);
+            return;
+          }
+          stream.once('error', (error) => {
+            archive.close();
+            reject(error);
+          });
+          let actual = 0;
+          stream.on('data', (chunk) => {
+            actual += chunk.length;
+            if (actual > entry.uncompressedSize) {
+              stream.destroy();
+              archive.close();
+              reject(new Error('Word entry size mismatch'));
+            }
+          });
+          stream.once('end', () => {
+            if (actual !== entry.uncompressedSize) {
+              archive.close();
+              reject(new Error('Word entry size mismatch'));
+            } else archive.readEntry();
+          });
+        });
       });
       archive.on('end', () => {
         archive.close();
-        if (document) resolve();
+        if (names.has('word/document.xml')) resolve();
         else reject(new Error('Missing Word document'));
       });
       archive.readEntry();
@@ -136,12 +179,16 @@ function checkWordArchive(bytes) {
 }
 
 /** @param {Uint8Array} bytes @param {number} start @param {Engines} engines */
-export async function extract(bytes, start, engines) {
+export async function extract(bytes, start, engines, retry = false) {
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (buffer.subarray(0, 5).toString() === '%PDF-') return pdfPages(buffer, start, engines);
-  if (buffer.length < 512 || ![0xd0cf11e0, 0x504b0304].includes(buffer.readUInt32BE()))
+  const signature = buffer.length >= 4 ? buffer.readUInt32BE() : null;
+  if (signature === 0x504b0304) {
+    await checkWordArchive(buffer);
+  } else if (signature !== 0xd0cf11e0 || buffer.length < 512) {
+    // Let PDFium resolve cross-reference offsets in the original byte stream.
+    if (buffer.subarray(0, 1024).includes('%PDF-')) return pdfPages(buffer, start, engines, retry);
     throw new Error('Unsupported file signature');
-  if (buffer.readUInt32BE() === 0x504b0304) await checkWordArchive(buffer);
+  }
   const doc = await new WordExtractor().extract(buffer);
   const text = clean(
     [

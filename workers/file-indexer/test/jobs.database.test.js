@@ -131,7 +131,7 @@ describe.skipIf(!hasTestDatabase())('search inside files on PostgreSQL', () => {
       return { pages: [{ page: 3, text: 'obsolete' }], next: null, scanned: 1 };
     });
     await processBatch(sql, env, extractor);
-    expect(extractor).toHaveBeenCalledWith(expect.any(Uint8Array), 2);
+    expect(extractor).toHaveBeenCalledWith(expect.any(Uint8Array), 2, false);
     expect(await sql`SELECT * FROM file_search_chunks`).toHaveLength(0);
     for (let i = 0; i < 3; i++) {
       await sql`UPDATE file_search_items SET next_attempt_at=now()`;
