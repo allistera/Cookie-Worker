@@ -95,7 +95,19 @@ function validEventFields(body, { maxDescription = MAX_DESCRIPTION } = {}) {
     body.repeatInterval,
     body.repeatMonthly,
   );
-  return { title, description, location, date, start, duration, calendar, tone, recurrenceRule };
+  const allDay = body.allDay === true && start === '00:00' && duration % 1440 === 0;
+  return {
+    title,
+    description,
+    location,
+    date,
+    start,
+    duration,
+    calendar,
+    tone,
+    recurrenceRule,
+    allDay,
+  };
 }
 
 // A calendar id in the request body must actually belong to the caller —
@@ -288,7 +300,7 @@ async function createNativeEvent(sql, userId, body) {
     INSERT INTO calendar_events
       (user_id, title, description, location, event_date, start_time, duration_minutes, calendar, tone, recurrence_rule, all_day)
     SELECT ${userId}, ${fields.title}, ${fields.description}, ${fields.location}, ${fields.date},
-           ${fields.start}, ${fields.duration}, ${calendar.id}, ${fields.tone}, ${fields.recurrenceRule}, false
+           ${fields.start}, ${fields.duration}, ${calendar.id}, ${fields.tone}, ${fields.recurrenceRule}, ${fields.allDay}
     WHERE EXISTS (SELECT 1 FROM users WHERE id = ${userId})
     RETURNING id, title, description, location, event_date AS date, start_time AS start,
               duration_minutes AS duration, calendar, tone, recurrence_rule AS "recurrenceRule", all_day AS "allDay",
@@ -395,7 +407,7 @@ export async function updateEvent(sql, userId, body, env = /** @type {any} */ ({
         tone = ${fields.tone},
         recurrence_rule = ${fields.recurrenceRule},
         excluded_dates = CASE WHEN ${fields.recurrenceRule}::text IS NULL THEN '{}'::text[] ELSE ce.excluded_dates END,
-        all_day = false,
+        all_day = ${fields.allDay},
         updated_at = now()
     WHERE ce.id = ${id} AND ce.user_id = ${userId}
     RETURNING ce.id, ce.title, ce.description, ce.location, ce.event_date AS date,

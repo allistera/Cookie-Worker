@@ -21,7 +21,7 @@ const TONES = /** @type {const} */ (['default', 'dark', 'conflict', 'accepted', 
 
 const TIMES =
   'Times are local wall-clock times with no timezone. ' +
-  'Editing or deleting a recurring event affects the whole series. ' +
+  'Edits and deletes default to the whole series. For just one date, pass scope occurrence and the original occurrence id. ' +
   'Google Calendar events (ids starting with google:) need timeZone, repeat none, and are ' +
   'edited one occurrence at a time.';
 
@@ -123,12 +123,17 @@ function decodeRecurrence(rule) {
 }
 
 /**
- * Occurrence ids look like `<seriesUuid>:<YYYY-MM-DD>`, but the write API only
- * accepts the series row id. A Google event id is sent as is, minus the
+ * Keep whole-series writes as the default for existing tools and automations.
+ * A Google event id is sent as is, minus the
  * all-day row suffix.
  * @param {string} id
  */
-function seriesIdOf(id) {
+function writeId(id, scope = 'series') {
+  if (scope === 'occurrence') {
+    if (!OCCURRENCE_ID.test(id) || !UUID.test(id.split(':')[0]))
+      throw new ToolInputError('Use the original Cookie occurrence id from cookie_list_events');
+    return id;
+  }
   if (isGoogleId(id)) return id.replace(GOOGLE_ALL_DAY_ROW, '');
   const series = id.split(':')[0];
   if (!UUID.test(series)) {
@@ -279,10 +284,11 @@ export const tools = [
     description:
       'Replaces every field of an event (including repeat and tone), so first read its current ' +
       'values with cookie_list_events and resend the ones you keep. Accepts an event or occurrence ' +
-      'id; for a recurring event, pass the seriesDate from cookie_list_events as date (the series ' +
+      'id. With scope occurrence, use repeat none and the desired date. Otherwise, for a recurring event, pass the seriesDate from cookie_list_events as date (the series ' +
       'start), not the occurrence date (for the first occurrence, pass its seriesId as id). ' +
       TIMES,
     inputSchema: eventFields.extend({
+      scope: z.enum(['series', 'occurrence']).optional(),
       id: z.string().describe('Event id, or an occurrence id (<seriesId>:<YYYY-MM-DD>)'),
       // Required here: a default would silently strip recurrence from a series.
       repeat: z.enum(REPEATS).describe('Resend the event’s current repeat to keep it'),
@@ -300,17 +306,19 @@ export const tools = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    async run({ id, ...fields }, api) {
+    async run({ id, scope, ...fields }, api) {
       assertGoogleFields({ id, ...fields });
       // The API moves the whole series to the given date, so an occurrence's
       // own date would silently shift the series start.
-      if (OCCURRENCE_ID.exec(id)?.[1] === fields.date) {
+      if (scope === 'occurrence' && fields.repeat !== 'none')
+        throw new ToolInputError('Use repeat none to edit a single occurrence');
+      if (scope !== 'occurrence' && OCCURRENCE_ID.exec(id)?.[1] === fields.date) {
         throw new ToolInputError(
           'For a recurring event, pass its seriesDate as date; editing changes the whole series',
         );
       }
       const body = await api.calendar.patch('/calendar-events', {
-        id: seriesIdOf(id),
+        id: writeId(id, scope),
         ...toEventBody(/** @type {any} */ (fields)),
       });
       return { event: body.event };
@@ -319,16 +327,17 @@ export const tools = [
   {
     name: 'cookie_delete_event',
     title: 'Delete a calendar event',
-    description: `Permanently deletes an event. Passing an occurrence id deletes the whole series. ${TIMES}`,
+    description: `Permanently deletes an event. Use scope occurrence to remove just one date. ${TIMES}`,
     inputSchema: z.object({
+      scope: z.enum(['series', 'occurrence']).optional(),
       id: z.string().describe('Event id, or an occurrence id (<seriesId>:<YYYY-MM-DD>)'),
     }),
     outputSchema: z.object({ deleted: z.literal(true), id: z.string() }),
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
-    async run({ id }, api) {
-      const series = seriesIdOf(id);
-      await api.calendar.delete('/calendar-events', { id: series });
-      return { deleted: true, id: series };
+    async run({ id, scope }, api) {
+      const target = writeId(id, scope);
+      await api.calendar.delete('/calendar-events', { id: target });
+      return { deleted: true, id: target };
     },
   },
 ];

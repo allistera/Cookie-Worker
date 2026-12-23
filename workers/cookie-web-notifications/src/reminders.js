@@ -35,7 +35,7 @@ export async function reminderSettings(sql, userId, body) {
 export function dueReminders(sources, now) {
   const windows = new Map();
   const due = [];
-  for (const source of sources) {
+  for (const { excluded_dates: excludedDates, ...source } of sources) {
     const { time_zone: zone, lead_minutes: lead, local_time: time } = source;
     const key = `${zone}:${lead}`;
     if (!windows.has(key)) {
@@ -61,7 +61,7 @@ export function dueReminders(sources, now) {
         date: source.source_date,
         start: time,
         recurrenceRule: source.recurrence_rule,
-        excludedDates: source.excluded_dates,
+        excludedDates,
       };
       if (!expandEventsPage([series], new Date(now), { from: date, to: date }).events.length)
         continue;

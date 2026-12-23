@@ -44,6 +44,7 @@ describe('calendar event writes', () => {
       id,
       'accepted',
       'WEEKLY;BYDAY=MO,FR',
+      false,
       'owner',
     ]);
   });

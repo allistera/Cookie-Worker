@@ -120,6 +120,10 @@ test.skipIf(!hasTestDatabase())(
       await run();
       expect((await claim(event)).status).toBe(200);
       await sql`UPDATE reminder_events SET claimed_until = null`;
+      await sql`UPDATE calendar_events SET excluded_dates = ARRAY[${event.occurrence_date}]::text[] WHERE id = ${event.source_id}`;
+      expect((await claim(event)).status).toBe(204);
+      await run();
+      expect((await claim(event)).status).toBe(204);
       await sql`DELETE FROM calendar_events WHERE id = ${event.source_id}`;
       for (const row of rows) expect((await claim(row)).status).toBe(204);
       await run();

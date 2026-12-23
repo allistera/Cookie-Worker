@@ -450,6 +450,27 @@ describe('calendar tools', () => {
     expect(deleted.id).toBe('google:me@example.com:evt');
   });
 
+  test('explicit occurrence scope preserves the original slot on move and delete', async () => {
+    const api = fakeApi();
+    const id = `${SERIES}:2026-10-12`;
+    api.calendar.patch.mockResolvedValue({ event: eventRow });
+    api.calendar.delete.mockResolvedValue({ ok: true });
+    await call(
+      'cookie_update_event',
+      { ...fields, id, scope: 'occurrence', repeat: 'none', tone: null, date: '2026-10-13' },
+      api,
+    );
+    expect(api.calendar.patch).toHaveBeenCalledWith(
+      '/calendar-events',
+      expect.objectContaining({ id, date: '2026-10-13', repeat: 'none' }),
+    );
+    await call('cookie_delete_event', { id, scope: 'occurrence' }, api);
+    expect(api.calendar.delete).toHaveBeenCalledWith('/calendar-events', { id });
+    await expect(
+      call('cookie_delete_event', { id: SERIES, scope: 'occurrence' }, api),
+    ).rejects.toThrow(ToolInputError);
+  });
+
   test('cookie_delete_event deletes the whole series for an occurrence id', async () => {
     const api = fakeApi();
     api.calendar.delete.mockResolvedValue({ ok: true });
