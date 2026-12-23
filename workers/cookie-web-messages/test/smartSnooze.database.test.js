@@ -63,6 +63,21 @@ describe.skipIf(!hasTestDatabase())('Smart Snooze', () => {
     expect((await list('limit=1')).emails[0].id).toBe(id);
   });
 
+  it('counts a screened reply only once it joins the visible conversation', async () => {
+    const { id, thread } = await mail();
+    const address = 'screened@example.org';
+    await sql`INSERT INTO sender_decisions(user_id,address,decision) VALUES(${owner},${address},'blocked')`;
+    await snooze(id, { kind: 'reply', target: address });
+    const incoming = await insertMessage(sql, {
+      user_id: owner,
+      thread_id: thread,
+      from_address: address,
+    });
+    expect(await waiting(id)).toBe(true);
+    await sql`UPDATE messages SET screening_status='allowed' WHERE id=${incoming}`;
+    expect(await waiting(id)).toBe(false);
+  });
+
   it('checks ownership, tracks repeating and ordinary tasks and releases deleted tasks', async () => {
     const { id } = await mail();
     const [task, foreign] =
@@ -102,7 +117,7 @@ describe.skipIf(!hasTestDatabase())('Smart Snooze', () => {
       VALUES (${owner},${calendar.id},'Team','2099-07-01','23:30',90,'WEEKLY') RETURNING id`;
     const condition = {
       kind: 'event',
-      target: event.id + ':2099-07-08',
+      target: event.id.toUpperCase() + ':2099-07-08',
       timeZone: 'Europe/London',
     };
     expect((await snooze(id, { ...condition, target: event.id + ':2099-07-09' })).status).toBe(409);

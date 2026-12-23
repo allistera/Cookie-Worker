@@ -24,6 +24,12 @@ CREATE TRIGGER messages_wake_snooze_on_reply AFTER INSERT ON public.messages
   FOR EACH ROW WHEN (NOT NEW.is_sent AND NOT NEW.is_deleted AND NEW.screening_status = 'allowed')
   EXECUTE FUNCTION public.wake_snooze_on_reply();
 
+-- Like thread read-through, screening releases count as new arrivals.
+CREATE TRIGGER messages_wake_snooze_on_release AFTER UPDATE OF screening_status ON public.messages
+  FOR EACH ROW WHEN (NOT NEW.is_sent AND NOT NEW.is_deleted
+    AND OLD.screening_status <> 'allowed' AND NEW.screening_status = 'allowed')
+  EXECUTE FUNCTION public.wake_snooze_on_reply();
+
 CREATE FUNCTION public.wake_snooze_on_task() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN

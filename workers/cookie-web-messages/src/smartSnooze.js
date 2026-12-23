@@ -61,7 +61,8 @@ export async function smartSnooze(sql, userId, body, onChanged) {
       if (!event || Boolean(event.recurrenceRule) !== Boolean(day)) return unavailable();
       if (
         day &&
-        expandEventsPage([event], undefined, { from: day, to: day }).events[0]?.id !== target
+        expandEventsPage([event], undefined, { from: day, to: day }).events[0]?.id !==
+          target.toLowerCase()
       )
         return unavailable();
       const [end] = await tx`SELECT snooze_event_end(${day ?? event.date}, ${event.start},
