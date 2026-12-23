@@ -42,7 +42,7 @@
 
 **Files:**
 
-- Create: `migrations/0151_document_versions_user_time.sql` (`CREATE INDEX document_versions_user_time_idx ON public.document_versions (user_id, edited_at DESC);` in a transaction, matching neighbours' style)
+- Create: `migrations/0152_document_versions_user_time.sql` (`CREATE INDEX document_versions_user_time_idx ON public.document_versions (user_id, edited_at DESC);` in a transaction, matching neighbours' style)
 - Create: `workers/cookie-web-search/src/timeline.js`
 - Test: `workers/cookie-web-search/test/timeline.test.js`
 
