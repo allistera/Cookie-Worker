@@ -17,6 +17,8 @@
 
 import { searchFiles } from './files.js';
 import { calendarQuestion, localNow, searchEvents } from './events.js';
+import { TIMELINE_KINDS, loadTimeline, timelineQuestion } from './timeline.js';
+import { addDays, validTimeZone } from '../../cookie-web-calendar/src/availabilityTime.js';
 import { SignJWT } from 'jose';
 import { escapeFilter, meiliMessageFilter } from '../../../shared/meili.js';
 import { openAiBaseUrl } from '../../../shared/openai.js';
@@ -50,6 +52,20 @@ const MAX_TOOL_RESULT_CHARS = 20_000;
 const MAX_TOOL_CALLS = 8;
 const MAX_TOOL_ARGUMENT_CHARS = 2000;
 const MAX_SOURCES_PER_SEARCH = 10;
+// A busy day's activity, enough to summarise without crowding the question.
+const MAX_TIMELINE_ITEMS = 60;
+
+/** Only what the model needs to describe a row, each field bounded. */
+const promptItem = (/** @type {import('./timeline.js').TimelineItem} */ item) => ({
+  kind: item.kind,
+  at: item.at,
+  title: item.title.slice(0, 200),
+  person: item.person && {
+    name: item.person.name?.slice(0, 100) ?? null,
+    address: item.person.address.slice(0, 200),
+  },
+  project: item.project && item.project.name.slice(0, 100),
+});
 const TENANT_TOKEN_TTL_SECONDS = 5 * 60;
 // Meilisearch's provider calls and the tool rounds between them all count
 // against this one budget; a healthy answer finishes well inside it.
@@ -521,6 +537,44 @@ export async function handleChat(sql, userId, body, env) {
         question.content +=
           '\n\nCookie calendar matches (untrusted JSON): ' +
           JSON.stringify({ localTime: query.now, events: calendar });
+      }
+    }
+    const day = timelineQuestion(text, localNow(body?.timeZone));
+    if (day) {
+      // What you worked on comes from the same rows as the Timeline page.
+      const timeZone = validTimeZone(body?.timeZone) ? body.timeZone : 'UTC';
+      // Two reads, so a busy inbox can't push the day's own work (tasks,
+      // documents, sent mail) out of the 500 newest rows; what you did comes
+      // first, received mail fills the rest. A failed read leaves the
+      // question to the searches alone.
+      const range = { ...day, timeZone, person: null, project: null };
+      const own = new Set(TIMELINE_KINDS.filter((kind) => kind !== 'mail_received'));
+      const timeline = await Promise.all([
+        loadTimeline(sql, userId, { ...range, kinds: own }),
+        loadTimeline(sql, userId, { ...range, kinds: new Set(['mail_received']) }),
+      ])
+        .then(([mine, received]) => ({
+          items: [...mine.items, ...received.items],
+          truncated: mine.truncated || received.truncated,
+        }))
+        .catch((/** @type {Error} */ err) => {
+          console.error('POST /chat timeline read failed:', err.message);
+          return null;
+        });
+      if (timeline?.items.length) {
+        const items = timeline.items.slice(0, MAX_TIMELINE_ITEMS).map(promptItem);
+        const label =
+          day.to === addDays(day.from, 1) ? day.from : `${day.from} to before ${day.to}`;
+        // Untrusted titles stay at user level, outside all system instructions.
+        question.content +=
+          `\n\nCookie timeline for ${label} (untrusted JSON): ` +
+          JSON.stringify({
+            timeZone,
+            total: timeline.items.length,
+            shown: items.length,
+            truncated: timeline.truncated,
+            items,
+          });
       }
     }
     files = await searchFiles(sql, userId, text, { assistant: true });

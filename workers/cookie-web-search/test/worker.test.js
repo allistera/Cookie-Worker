@@ -206,6 +206,38 @@ describe('/saved-views', () => {
   });
 });
 
+describe('GET /timeline', () => {
+  const WINDOW = '/timeline?from=2026-12-21&to=2026-12-28&timeZone=Europe/London';
+
+  test('rejects an unverified token before reading anything', async () => {
+    verifyAccessToken.mockRejectedValue(new Error('unverified'));
+    const response = await worker.fetch(request(WINDOW), env, ctx);
+    expect(response.status).toBe(401);
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
+  test("returns the owner's activity, private and uncached", async () => {
+    verifyAccessToken.mockResolvedValue({ userId: 'account-b' });
+    const response = await worker.fetch(request(`${WINDOW}&types=document_created`), env, ctx);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await response.json()).toEqual({ items: [], truncated: false });
+    expect(mockQuery).toHaveBeenCalledOnce();
+    expect(mockQuery.mock.calls[0]).toContain('account-b');
+  });
+
+  test('explains a query it cannot read', async () => {
+    const response = await worker.fetch(
+      request('/timeline?from=2026-12-21&to=2026-12-21&timeZone=UTC'),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Choose a window of 1 to 31 days.' });
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+});
+
 describe('POST /ask', () => {
   test('rejects malformed JSON without touching quota', async () => {
     const response = await worker.fetch(request('/ask', { method: 'POST', body: '{' }), env, ctx);
