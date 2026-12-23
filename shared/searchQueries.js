@@ -40,6 +40,9 @@ export function messagesPage(sql, { afterId, limit }) {
       m.sent_at, m.scheduled_for, m.is_unread, m.is_starred, m.is_archived, m.is_sent, m.is_deleted,
       m.screening_status, ai.spam_verdict,
       EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id) AS has_attachments,
+      m.raw_size,
+      (SELECT sum(a.size_bytes) FROM attachments a WHERE a.message_id = m.id) AS attachment_bytes,
+      ARRAY(SELECT a.filename FROM attachments a WHERE a.message_id = m.id AND a.filename IS NOT NULL) AS attachment_names,
       COALESCE(
         json_agg(json_build_object('name', l.name) ORDER BY l.name)
           FILTER (WHERE l.id IS NOT NULL),
@@ -101,6 +104,9 @@ export function messagesDriftPage(sql, { limit }) {
       m.sent_at, m.scheduled_for, m.is_unread, m.is_starred, m.is_archived, m.is_sent, m.is_deleted,
       m.screening_status, ai.spam_verdict,
       EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id) AS has_attachments,
+      m.raw_size,
+      (SELECT sum(a.size_bytes) FROM attachments a WHERE a.message_id = m.id) AS attachment_bytes,
+      ARRAY(SELECT a.filename FROM attachments a WHERE a.message_id = m.id AND a.filename IS NOT NULL) AS attachment_names,
       COALESCE(
         json_agg(json_build_object('name', l.name) ORDER BY l.name)
           FILTER (WHERE l.id IS NOT NULL),

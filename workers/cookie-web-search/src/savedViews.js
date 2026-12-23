@@ -1,85 +1,38 @@
-import { parseFederatedSearchQuery } from './queryParse.js';
+import { compileMailQuery, parseMailQuery } from './mailQuery.js';
 import { validId } from '../../../shared/pagination.js';
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' };
 const FOLDERS = new Set(['all', 'inbox', 'sent', 'spam', 'snoozed', 'done']);
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_VIEWS = 30;
 const MAX_QUERY_LENGTH = 470;
 
+/** @param {any} node @returns {boolean} */
+function usesFolder(node) {
+  if (node.type === 'filter') return node.key === 'in';
+  if (node.type === 'not') return usesFolder(node.child);
+  return Boolean(node.children?.some(usesFolder));
+}
+
 /**
- * Saved views deliberately accept a strict subset of the scoped mail-search parser.
- * That parser treats unknown/malformed operators as free text, which would
- * make a persisted view appear to filter when it does not.
+ * Saved views accept the mail search language (mailQuery.js) with two
+ * exceptions that keep a view honest. Search keeps an unknown key:value
+ * token as words, which would make a persisted view appear to filter when
+ * it does not, so a view refuses it. And the folder comes from the folder
+ * selector: Cookie-Web runs a view as `(query) in:folder`.
  * @param {string} query
  * @returns {string | null} User-facing validation error.
  */
 export function savedQueryError(query) {
   if (!query || query.length > MAX_QUERY_LENGTH)
     return `Enter a search query of 1–${MAX_QUERY_LENGTH} characters.`;
-
-  const tokens = [];
-  let token = '';
-  let quoted = false;
-  for (const char of query) {
-    if (char === '"') quoted = !quoted;
-    if (/\s/.test(char) && !quoted) {
-      if (token) tokens.push(token);
-      token = '';
-    } else {
-      token += char;
-    }
-  }
-  if (quoted) return 'Close the quotation mark in the search query.';
-  if (token) tokens.push(token);
-
-  const seen = new Set();
-  let hasCriterion = false;
-  for (const part of tokens) {
-    if (/^(AND|OR|NOT)$/i.test(part))
-      return 'Boolean AND, OR, and NOT are not supported in saved views.';
-    const operator = /^([a-z][\w-]*):(.*)$/i.exec(part);
-    if (!operator) {
-      // Scoped search recognizes operators anywhere in a token, including
-      // is:starred. A prefixed form would validate as text but execute as a
-      // positive filter.
-      if (Object.keys(parseFederatedSearchQuery(part).filters).length)
-        return 'Remove the unsupported prefix before a search operator.';
-      if (part.includes('"') && !/^"[^":]*"$/.test(part))
-        return 'Use quotation marks around a whole phrase or an operator value.';
-      hasCriterion = true;
-      continue;
-    }
-    const key = operator[1].toLowerCase();
-    if (key === 'in') return 'Choose the folder with the folder selector, not in:.';
-    if (!['from', 'sender', 'to', 'tag', 'has', 'before', 'after'].includes(key))
-      return `${key}: is not a supported saved-view operator.`;
-    const canonical = key === 'sender' ? 'from' : key;
-    if (seen.has(canonical)) return `Use ${canonical}: only once in a saved view.`;
-    seen.add(canonical);
-    const rawValue = operator[2];
-    if (!rawValue || (rawValue.includes('"') && !/^"[^"]+"$/.test(rawValue)))
-      return `${key}: needs one nonempty value.`;
-    const value = rawValue.startsWith('"') ? rawValue.slice(1, -1).trim() : rawValue;
-    if (!value) return `${key}: needs one nonempty value.`;
-    if (key === 'has' && !/^attachments?$/i.test(value)) return 'Only has:attachment is supported.';
-    if (key === 'before' || key === 'after') {
-      const date = new Date(`${value}T00:00:00Z`);
-      if (
-        !DATE_RE.test(value) ||
-        Number.isNaN(date.getTime()) ||
-        date.toISOString().slice(0, 10) !== value
-      )
-        return `${key}: needs a real date in YYYY-MM-DD format.`;
-    }
-    hasCriterion = true;
-  }
-  if (!hasCriterion) return 'Enter search words or a supported filter.';
-
-  const parsed = parseFederatedSearchQuery(query);
-  if (!parsed.text && !Object.keys(parsed.filters).length)
-    return 'Enter search words or a supported filter.';
-  return null;
+  const parsed = parseMailQuery(query);
+  if (!parsed.ok) return parsed.error;
+  if (!parsed.ast) return 'Enter search words or a supported filter.';
+  if (parsed.unknownOperators.length)
+    return `${parsed.unknownOperators[0]} is not a supported saved-view operator.`;
+  if (usesFolder(parsed.ast)) return 'Choose the folder with the folder selector, not in:.';
+  const compiled = compileMailQuery(parsed.ast);
+  return compiled.ok ? null : compiled.error;
 }
 
 /** @param {unknown} stored */

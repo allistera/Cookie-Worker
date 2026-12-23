@@ -25,7 +25,7 @@ export function meiliAvailable(env) {
 //   spam     NOT deleted AND NOT archived AND NOT sent AND spam_verdict = 'spam'
 //   snoozed  NOT deleted AND NOT archived AND NOT sent AND spam_verdict <> 'spam' AND scheduled_for > now()
 //   inbox    NOT deleted AND NOT archived AND NOT sent AND spam_verdict <> 'spam' AND (scheduled_for IS NULL OR scheduled_for <= now())
-//   trash    is_deleted = true (not a value queryParse.js's FOLDERS produces
+//   trash    is_deleted = true (not a value cookie-web-search's mailQuery.js MAIL_FOLDERS produces
 //            today, but included so this stays correct if that changes —
 //            see meiliMessageFilter's own comment)
 //   (none)   NOT deleted (search includes Done)
@@ -38,7 +38,7 @@ export function meiliAvailable(env) {
 //
 // @param {string | undefined} folder
 // @returns {string[]}
-function folderFilterParts(folder) {
+export function folderFilterParts(folder) {
   const now = Math.floor(Date.now() / 1000);
   if (folder === 'all') return ['is_deleted = false'];
   if (folder === 'done') return ['is_deleted = false', 'is_archived = true'];
@@ -69,7 +69,7 @@ function folderFilterParts(folder) {
 }
 
 /**
- * Structured message filters (see queryParse.js) as a Meilisearch filter
+ * Structured message filters (the legacy {text, filters} shape; see cookie-web-search's mailQuery.js) as a Meilisearch filter
  * expression. user_id is added separately by hybridSearch — deliberately
  * absent here so it is never duplicated.
  *
@@ -79,7 +79,7 @@ function folderFilterParts(folder) {
  * filterable array on the index, so `=` matches any element, same as labels.
  *
  * in: replaces the SQL folder predicates via folderFilterParts above —
- * queryParse.js's FOLDERS set is {inbox, sent, spam, snoozed, done, all};
+ * cookie-web-search's mailQuery.js MAIL_FOLDERS set is {inbox, sent, spam, snoozed, done, all};
  * "done" is the archived folder ("archived" itself is not a recognized
  * value). in:trash is not currently a value the parser produces (there is
  * no trash folder in FOLDERS today), but the filter it would need —
@@ -96,7 +96,7 @@ export function meiliMessageFilter(filters = {}) {
   if (filters.to) parts.push(`to_address = '${escapeFilter(String(filters.to))}'`);
   if (filters.tag) parts.push(`labels = '${escapeFilter(String(filters.tag))}'`);
   if (filters.hasAttachment) parts.push('has_attachments = true');
-  // queryParse admits any YYYY-MM-DD shape, so `before:2026-13-45` reaches
+  // A caller may pass any YYYY-MM-DD shape, so `before:2026-13-45` reaches
   // here and parses to NaN. Emitting `sent_at < NaN` makes Meilisearch reject
   // the whole request, which surfaces as a 503 — a typo in a date operator
   // would take search down rather than simply not matching. Skip the clause.

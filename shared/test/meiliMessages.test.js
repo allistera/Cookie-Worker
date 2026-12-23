@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { MESSAGES_INDEX } from '../meili/messages.js';
+import { MESSAGES_INDEX, attachmentTerms } from '../meili/messages.js';
 
 describe('message search document mapping', () => {
   test('normalizes an empty message into searchable defaults', () => {
@@ -23,6 +23,8 @@ describe('message search document mapping', () => {
       is_deleted: false,
       has_attachments: false,
       is_spam: false,
+      size_bytes: 0,
+      attachment_terms: [],
     });
   });
 
@@ -70,6 +72,8 @@ describe('message search document mapping', () => {
       is_deleted: true,
       has_attachments: true,
       is_spam: true,
+      size_bytes: 0,
+      attachment_terms: [],
     });
   });
 
@@ -97,4 +101,34 @@ describe('message search document mapping', () => {
       );
     },
   );
+});
+
+describe('MESSAGES_INDEX size and filename fields', () => {
+  test('makes size_bytes and attachment_terms filterable', () => {
+    expect(MESSAGES_INDEX.filterable).toEqual(
+      expect.arrayContaining(['size_bytes', 'attachment_terms']),
+    );
+  });
+
+  test('uses the raw MIME size, then the attachments total, then 0', () => {
+    const size = (row) => MESSAGES_INDEX.toDocument({ id: 1, user_id: 2, ...row }).size_bytes;
+    expect(size({ raw_size: 4000, attachment_bytes: '9000' })).toBe(4000);
+    expect(size({ raw_size: null, attachment_bytes: '9000' })).toBe(9000);
+    expect(size({ raw_size: null, attachment_bytes: null })).toBe(0);
+    expect(size({})).toBe(0);
+  });
+
+  test('indexes full names, extensions and name words, lowercased', () => {
+    expect(attachmentTerms(['Q3 Report.final.PDF', 'notes'])).toEqual([
+      'q3 report.final.pdf',
+      'pdf',
+      'q3',
+      'report',
+      'final',
+      'notes',
+    ]);
+    expect(attachmentTerms(null)).toEqual([]);
+    expect(attachmentTerms(['', '  ', '.env'])).toEqual(['.env', 'env']);
+    expect(MESSAGES_INDEX.toDocument({ id: 1, user_id: 2 }).attachment_terms).toEqual([]);
+  });
 });

@@ -3,12 +3,11 @@
 import { searchFiles } from './files.js';
 import { localNow, searchEvents } from './events.js';
 import { validDate } from '../../cookie-web-calendar/src/availabilityTime.js';
-import { hasMailOnlyFilters, parseFederatedSearchQuery, parseSearchQuery } from './queryParse.js';
+import { hasMailOnlyFilters, planMailQuery } from './mailQuery.js';
 import {
   MESSAGES_INDEX,
   hybridSearch as realHybridSearch,
   federatedSearch as realFederatedSearch,
-  meiliMessageFilter,
 } from '../../../shared/meili.js';
 import { DOCUMENTS_INDEX } from '../../../shared/meili/documents.js';
 import { TASKS_INDEX } from '../../../shared/meili/tasks.js';
@@ -53,6 +52,30 @@ const DEFAULT_DEPS = { hybridSearch: realHybridSearch, federatedSearch: realFede
 function invalidRequest(message) {
   setSpanAttributes({ 'cookie.search.outcome': 'invalid' });
   return Response.json({ error: message }, { status: 400 });
+}
+
+// A query the mail search language can't read (see mailQuery.js). The
+// code tells Cookie-Web to show the message to the user as it is.
+/** @param {string} message */
+function invalidQuery(message) {
+  setSpanAttributes({ 'cookie.search.outcome': 'invalid_query' });
+  return Response.json({ error: message, code: 'invalid_query' }, { status: 400 });
+}
+
+/**
+ * One compiled branch of a mail query as a federatedSearch unit. Semantic
+ * ranking needs words to rank by, and ignores -words, so a branch without
+ * positive words or with -words runs keyword-only.
+ * @param {{q: string, filter: string, positive: boolean, negated: boolean}} branch
+ * @param {boolean} semantic
+ */
+function mailUnit(branch, semantic) {
+  return {
+    descriptor: MESSAGES_INDEX,
+    q: branch.q,
+    filter: branch.filter,
+    ...(semantic && branch.positive && !branch.negated ? {} : { semantic: false }),
+  };
 }
 
 // A failure retrieving indexed results is a 503 for
@@ -211,33 +234,48 @@ async function respondWithEmails(sql, userId, ids, timing) {
 /**
  * @param {import('postgres').Sql} sql
  * @param {string} userId
- * @param {{text: string, filters: Record<string, any>}} spec
+ * @param {{q: string, filter: string, positive: boolean, negated: boolean}[]} branches
+ *   compiled by planMailQuery
  * @param {any} env
  * @param {boolean} semantic false when mode=keyword — forces keyword-only
  *   (semanticRatio 0) so type-ahead never spends an embedding call.
  * @param {SearchDeps} deps
  */
-async function searchViaMeili(sql, userId, spec, env, semantic, deps) {
+async function searchViaMeili(sql, userId, branches, env, semantic, deps) {
   const timing = createTimings();
   setSpanAttributes({ 'cookie.search.legs': MESSAGES_INDEX.name });
   let hits;
   try {
-    hits = await timing.run('meili', () =>
-      deps.hybridSearch(env, MESSAGES_INDEX, {
-        userId,
-        text: spec.text ?? '',
-        filter: meiliMessageFilter(spec.filters),
-        limit: RESULTS,
-        // mode=keyword maps to semanticRatio 0 — Meilisearch's keyword-only
-        // setting, matching the old Postgres keyword leg. Omitting the key
-        // entirely (rather than sending semanticRatio: undefined) lets
-        // hybridSearch fall back to the index descriptor's default ratio.
-        ...(semantic ? {} : { semanticRatio: 0 }),
-        // No free text means no relevance signal, so fall back to newest-first
-        // — what the recency leg did.
-        ...(spec.text ? {} : { sort: ['sent_at:desc'] }),
-      }),
-    );
+    if (branches.length === 1) {
+      const [branch] = branches;
+      hits = await timing.run('meili', () =>
+        deps.hybridSearch(env, MESSAGES_INDEX, {
+          userId,
+          text: branch.q,
+          filter: branch.filter,
+          limit: RESULTS,
+          // mode=keyword maps to semanticRatio 0 — Meilisearch's keyword-only
+          // setting, matching the old Postgres keyword leg. Omitting the key
+          // entirely (rather than sending semanticRatio: undefined) lets
+          // hybridSearch fall back to the index descriptor's default ratio.
+          // -words are keyword-only too: semantic matching ignores them.
+          ...(semantic && !branch.negated ? {} : { semanticRatio: 0 }),
+          // No words to rank by means no relevance signal, so fall back to
+          // newest-first — what the recency leg did.
+          ...(branch.positive ? {} : { sort: ['sent_at:desc'] }),
+        }),
+      );
+    } else {
+      // OR across free text: one query per branch, merged by Meilisearch.
+      const page = await timing.run('meili', () =>
+        deps.federatedSearch(
+          env,
+          branches.map((branch) => mailUnit(branch, semantic)),
+          { userId, limit: RESULTS },
+        ),
+      );
+      hits = page.hits;
+    }
   } catch (error) {
     return timing.response(
       searchUnavailable(error, env, {
@@ -304,31 +342,20 @@ export async function handleSearch(sql, userId, url, env, deps = DEFAULT_DEPS) {
     return invalidRequest('q is required (max 500 chars)');
   }
 
-  // Split the raw query into free text, a prefix tsquery, and structured
-  // operators (sender:/tag:/from:/to:/has:/before:/after:/in:). A query
-  // containing only empty recognized operators has no work to do and must
-  // not spend AI quota.
-  const spec = parseSearchQuery(q);
-  const hasFilters = Object.keys(spec.filters).length > 0;
+  // Compile the query (words, operators, OR/NOT; see mailQuery.js). A query
+  // with nothing to search for has no work to do and must not spend AI quota.
+  const plan = planMailQuery(q);
+  if (!plan.ok) return invalidQuery(plan.error);
   setSpanAttributes({
-    'cookie.search.has_text': Boolean(spec.text),
-    'cookie.search.filters': Object.keys(spec.filters).length,
+    'cookie.search.has_text': plan.branches.some((branch) => branch.positive),
+    'cookie.search.branches': plan.branches.length,
   });
-  if (!spec.text && !hasFilters) {
+  if (plan.empty) {
     setSpanAttributes({ 'cookie.search.outcome': 'empty_query' });
     return Response.json({ emails: [] });
   }
 
-  return await searchViaMeili(sql, userId, spec, env, semantic, deps);
-}
-
-// meiliMessageFilter has no notion of is:starred (mail search never needed
-// it before this endpoint), so it's layered on here rather than changing
-// that shared, independently-tested filter builder for one caller.
-/** @param {{starred?: true, [key: string]: any}} filters */
-function messagesFilterFor(filters) {
-  const base = meiliMessageFilter(filters);
-  return filters.starred ? [base, 'is_starred = true'].filter(Boolean).join(' AND ') : base;
+  return await searchViaMeili(sql, userId, plan.branches, env, semantic, deps);
 }
 
 // Mirrors cookie-web-tasks/src/documents/documents.js's own (unexported) meiliFilter —
@@ -433,13 +460,14 @@ export function mergeFederatedResults(
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {any} env
- * @param {import('../../../shared/meili.js').FederatedSearchUnit} unit
+ * @param {import('../../../shared/meili.js').FederatedSearchUnit[]} units the mail query's
+ *   compiled branches
  * @param {string} query
  * @param {number} limit
  * @param {number} offset
  * @param {SearchDeps} deps
  */
-async function handleVerifiedMailPage(sql, userId, env, unit, query, limit, offset, deps) {
+async function handleVerifiedMailPage(sql, userId, env, units, query, limit, offset, deps) {
   const timing = createTimings();
   /** @type {{type: string, [key: string]: any}[]} */
   const results = [];
@@ -455,7 +483,7 @@ async function handleVerifiedMailPage(sql, userId, env, unit, query, limit, offs
     let page;
     try {
       page = await timing.run('meili', () =>
-        deps.federatedSearch(env, [unit], {
+        deps.federatedSearch(env, units, {
           userId,
           limit: batchLimit,
           offset: scanOffset,
@@ -569,22 +597,29 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
     }
   }
 
-  const spec = parseFederatedSearchQuery(q);
-  const hasFilters = Object.keys(spec.filters).length > 0;
+  const plan = planMailQuery(q);
+  if (!plan.ok) return invalidQuery(plan.error);
   setSpanAttributes({
-    'cookie.search.has_text': Boolean(spec.text),
-    'cookie.search.filters': Object.keys(spec.filters).length,
+    'cookie.search.has_text': plan.branches.some((branch) => branch.positive),
+    'cookie.search.branches': plan.branches.length,
   });
-  if (!spec.text && !hasFilters) {
+  if (plan.empty) {
     setSpanAttributes({ 'cookie.search.outcome': 'empty_query' });
     return Response.json({ query: q, results: [], estimatedTotalHits: 0, limit, offset });
   }
+  // The legs other than mail understand only a plain AND of the older
+  // operators: plan.simple, in the old {text, filters} shape. Anything richer
+  // (OR, NOT, is:unread, larger:, filename:) drops those legs rather than
+  // running them with the operators ignored — the rule mail-only operators
+  // already follow below. Mail always runs the compiled branches.
+  const spec = plan.simple;
+  const hasFilters = !spec || Object.keys(spec.filters).length > 0;
 
   // Documents have no sender/recipients/attachments/sent date/folder — a
   // mail-only operator under scope=documents has nothing to filter on, so
   // this must not run and return every document as if the operator weren't
   // there (the same failure mode scope=all's leg-dropping avoids).
-  if (scope === 'documents' && hasMailOnlyFilters(spec.filters)) {
+  if (scope === 'documents' && (!spec || hasMailOnlyFilters(spec.filters))) {
     setSpanAttributes({ 'cookie.search.outcome': 'skipped' });
     return Response.json({ query: q, results: [], estimatedTotalHits: 0, limit, offset });
   }
@@ -599,28 +634,25 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
 
   // Filter-only queries (no free text) have no relevance signal, so — like
   // the unscoped mail path — they must not spend an embedding call.
-  const semantic = url.searchParams.get('mode') !== 'keyword' && Boolean(spec.text);
+  const hybridMode = url.searchParams.get('mode') !== 'keyword';
+  const semantic = hybridMode && plan.branches.some((branch) => branch.positive);
   setSpanAttributes({ 'cookie.search.mode': semantic ? 'hybrid' : 'keyword' });
 
-  const eventFilters = Object.keys(spec.filters).every(
-    (key) => key === 'before' || key === 'after',
+  const eventFilters = Boolean(
+    spec && Object.keys(spec.filters).every((key) => key === 'before' || key === 'after'),
   );
   const wantsFiles = (scope === 'files' || scope === 'all') && !hasFilters;
   const wantsEvents = (scope === 'events' || scope === 'all') && eventFilters;
-  if (wantsEvents && Object.values(spec.filters).some((value) => !validDate(value)))
+  if (wantsEvents && spec && Object.values(spec.filters).some((value) => !validDate(value)))
     return invalidRequest('Invalid event date');
   const units = [];
   if (scope === 'mail' || scope === 'all') {
-    units.push({
-      descriptor: MESSAGES_INDEX,
-      q: spec.text,
-      filter: messagesFilterFor(spec.filters),
-      ...(semantic ? {} : { semantic: false }),
-    });
+    units.push(...plan.branches.map((branch) => mailUnit(branch, hybridMode)));
   }
-  const wantsDocuments =
-    scope === 'documents' || (scope === 'all' && !hasMailOnlyFilters(spec.filters));
-  if (wantsDocuments) {
+  const wantsDocuments = Boolean(
+    spec && (scope === 'documents' || (scope === 'all' && !hasMailOnlyFilters(spec.filters))),
+  );
+  if (spec && wantsDocuments) {
     units.push({
       descriptor: DOCUMENTS_INDEX,
       q: spec.text,
@@ -631,8 +663,8 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
   // No operator applies to tasks, so any filter drops this leg under
   // scope=all (scope=tasks already short-circuited above). Completed tasks
   // stay indexed but out of results — see TASKS_INDEX.
-  const wantsTasks = scope === 'tasks' || (scope === 'all' && !hasFilters);
-  if (wantsTasks) {
+  const wantsTasks = Boolean(spec) && (scope === 'tasks' || (scope === 'all' && !hasFilters));
+  if (spec && wantsTasks) {
     units.push({
       descriptor: TASKS_INDEX,
       q: spec.text,
@@ -647,9 +679,11 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
   // (messages, epoch seconds) and updated_at (documents, epoch
   // milliseconds) are not cross-comparable, so scope=all with both legs
   // still running gets no sort at all.
-  if (!spec.text && units.length === 1) {
+  if (units.length === 1) {
     const [unit] = units;
-    unit.sort = unit.descriptor === MESSAGES_INDEX ? ['sent_at:desc'] : ['updated_at:desc'];
+    if (unit.descriptor === MESSAGES_INDEX && !plan.branches[0].positive)
+      unit.sort = ['sent_at:desc'];
+    if (unit.descriptor !== MESSAGES_INDEX && !spec?.text) unit.sort = ['updated_at:desc'];
   }
 
   setSpanAttributes({
@@ -661,22 +695,22 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
   });
 
   if (verifiedPagination) {
-    return handleVerifiedMailPage(sql, userId, env, units[0], q, limit, offset, deps);
+    return handleVerifiedMailPage(sql, userId, env, units, q, limit, offset, deps);
   }
 
   const timing = createTimings();
   const events = wantsEvents
     ? await timing.run('calendar', () =>
         searchEvents(sql, userId, {
-          text: spec.text,
+          text: spec?.text ?? '',
           now: localNow(url.searchParams.get('timeZone')),
-          after: spec.filters.after,
-          before: spec.filters.before,
+          after: spec?.filters.after,
+          before: spec?.filters.before,
         }),
       )
     : [];
   const files = wantsFiles
-    ? await timing.run('files', () => searchFiles(sql, userId, spec.text))
+    ? await timing.run('files', () => searchFiles(sql, userId, spec?.text ?? ''))
     : [];
   // Alternate local result types so either one can be found on the first page.
   const localRows = [];
