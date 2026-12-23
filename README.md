@@ -959,7 +959,7 @@ The database password belongs to Hyperdrive, not Worker secrets. GitHub Actions 
 
 ### Calendar repeats
 
-Apply migration `0148_calendar_repeats.sql` before deploying Calendar, Notifications and Search.
+Apply migration `0149_calendar_repeats.sql` before deploying Calendar, Notifications and Search.
 On `/calendar-events`, set `repeat: "weekly"` with `repeatInterval: 2` for alternate
 weeks (1–12, Monday starts the week), optionally with `repeatDays`. For monthly
 events, `repeatMonthly: "-1FR"` selects the last Friday. Use 1–4 for the first
