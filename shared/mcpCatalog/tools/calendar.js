@@ -23,7 +23,7 @@ const TIMES =
   'Times are local wall-clock times with no timezone. ' +
   'Edits and deletes default to the whole series. For just one date, pass scope occurrence and the original occurrence id. ' +
   'Google Calendar events (ids starting with google:) need timeZone, repeat none, and are ' +
-  'edited one occurrence at a time.';
+  'edited one occurrence at a time. For a Google all-day row with an @date suffix, use seriesId and seriesDate for the event start.';
 
 const timeZone = z
   .string()
@@ -252,8 +252,7 @@ export const tools = [
         events: all.slice(0, limit).map((/** @type {any} */ e) => ({
           id: e.id,
           seriesId: e.seriesId,
-          // Only occurrences of a recurring series carry it: the series start
-          // that cookie_update_event needs as date.
+          // The original start of a Cookie series or a multi-day Google event.
           ...(e.seriesDate === undefined ? {} : { seriesDate: e.seriesDate }),
           title: e.title,
           date: e.date,
@@ -314,6 +313,11 @@ export const tools = [
     },
     async run({ id, scope, ...fields }, api) {
       assertGoogleFields({ id, ...fields });
+      if (isGoogleId(id) && GOOGLE_ALL_DAY_ROW.test(id) && id.endsWith(`@${fields.date}`)) {
+        throw new ToolInputError(
+          'This date is part of a multi-day Google event. Use seriesId with seriesDate to keep the start, or seriesId with a new date to move it.',
+        );
+      }
       if (scope === 'occurrence') {
         if (fields.repeat !== 'none')
           throw new ToolInputError('Use repeat none to edit a single occurrence');

@@ -421,6 +421,23 @@ describe('calendar tools', () => {
       expect.objectContaining({ calendar: 'google:me@example.com', timeZone: 'Europe/London' }),
     );
 
+    await expect(
+      call(
+        'cookie_update_event',
+        {
+          ...google,
+          id: 'google:me@example.com:evt@2026-10-06',
+          date: '2026-10-06',
+          scope: 'occurrence',
+          timeZone: 'UTC',
+          repeat: 'none',
+          tone: null,
+        },
+        api,
+      ),
+    ).rejects.toThrow(/seriesDate/);
+    expect(api.calendar.patch).not.toHaveBeenCalled();
+
     api.calendar.patch.mockResolvedValue({ event: { id: 'google:me@example.com:evt' } });
     await call(
       'cookie_update_event',
