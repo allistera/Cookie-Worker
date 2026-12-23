@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { TIMELINE_KINDS, loadTimeline, parseTimelineQuery } from '../src/timeline.js';
+import {
+  TIMELINE_KINDS,
+  loadTimeline,
+  parseTimelineQuery,
+  timelineQuestion,
+} from '../src/timeline.js';
 import { createMockSql } from './helpers.js';
 
 const PROJECT = '7d4f1a52-1b6e-4c8e-9d3a-2f5b6c7d8e9f';
@@ -216,5 +221,32 @@ describe('loadTimeline', () => {
     expect(items[0].ref).toBe('m0');
     expect(items.at(-1)?.ref).toBe('m499');
     expect(truncated).toBe(true);
+  });
+});
+
+describe('timelineQuestion', () => {
+  // A Wednesday.
+  const NOW = '2026-12-23T10:00';
+  it.each([
+    ['What did I work on last Tuesday?', '2026-12-22', '2026-12-23'],
+    ['what did I do yesterday', '2026-12-22', '2026-12-23'],
+    ['What did I work on today?', '2026-12-23', '2026-12-24'],
+    ['What did I get done this week?', '2026-12-21', '2026-12-24'],
+    ['What did I work on last week?', '2026-12-14', '2026-12-21'],
+    ['What did I do on Monday?', '2026-12-21', '2026-12-22'],
+    ['what did I work on wednesday', '2026-12-23', '2026-12-24'],
+    ['What have I been doing this week?', '2026-12-21', '2026-12-24'],
+    ['What did I work on 2026-12-01?', '2026-12-01', '2026-12-02'],
+  ])('reads %s', (question, from, to) => {
+    expect(timelineQuestion(question, NOW)).toEqual({ from, to });
+  });
+
+  it.each([
+    'When is my dentist?',
+    'What did Bob say about the roof?',
+    'What did I work on?',
+    'What did I work on 2026-13-40?',
+  ])('leaves %s alone', (question) => {
+    expect(timelineQuestion(question, NOW)).toBeNull();
   });
 });

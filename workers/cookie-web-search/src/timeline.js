@@ -3,7 +3,7 @@
 // and edited. Assembled on read from the tables each app already keeps, so
 // the history reaches back as far as they do. The Web adds ended calendar
 // events from the calendar API, which merges Google.
-import { validTimeZone } from '../../cookie-web-calendar/src/availabilityTime.js';
+import { addDays, validTimeZone } from '../../cookie-web-calendar/src/availabilityTime.js';
 
 export const TIMELINE_KINDS = /** @type {const} */ ([
   'mail_received',
@@ -245,4 +245,42 @@ export async function handleTimeline(sql, userId, url) {
   const query = parseTimelineQuery(url);
   if ('error' in query) return Response.json({ error: query.error }, { status: 400, headers });
   return Response.json(await loadTimeline(sql, userId, query), { headers });
+}
+
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const ASKS_FOR_WORK =
+  /\bwhat (did|have) i\b[^?]*\b(work(ed)? on|do|done|get done|been doing|been working on)\b/i;
+
+/** @param {string} date */
+const weekday = (date) => new Date(`${date}T00:00:00Z`).getUTCDay();
+
+/**
+ * The day or days a "what did I work on …" question asks about, as a
+ * timeline window, or null for any other question.
+ * @param {string} question @param {string} now the caller's 'YYYY-MM-DDTHH:MM'
+ * @returns {{from: string, to: string} | null}
+ */
+export function timelineQuestion(question, now) {
+  if (!ASKS_FOR_WORK.test(question)) return null;
+  const today = now.slice(0, 10);
+  const text = question.toLowerCase();
+  const oneDay = (/** @type {string} */ from) => ({ from, to: addDays(from, 1) });
+  const monday = addDays(today, -((weekday(today) + 6) % 7));
+
+  const date = text.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1];
+  if (date) return dayNumber(date) === null ? null : oneDay(date);
+  if (/\btoday\b/.test(text)) return oneDay(today);
+  if (/\byesterday\b/.test(text)) return oneDay(addDays(today, -1));
+  if (/\bthis week\b/.test(text)) return { from: monday, to: addDays(today, 1) };
+  if (/\blast week\b/.test(text)) return { from: addDays(monday, -7), to: monday };
+  const named = text.match(
+    /\b(last )?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/,
+  );
+  if (named) {
+    // "last Tuesday" is the most recent Tuesday before today; a bare
+    // weekday may be today.
+    const back = (weekday(today) - WEEKDAYS.indexOf(named[2]) + 7) % 7;
+    return oneDay(addDays(today, -(back === 0 && named[1] ? 7 : back)));
+  }
+  return null;
 }

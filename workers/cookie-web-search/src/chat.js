@@ -17,6 +17,8 @@
 
 import { searchFiles } from './files.js';
 import { calendarQuestion, localNow, searchEvents } from './events.js';
+import { TIMELINE_KINDS, loadTimeline, timelineQuestion } from './timeline.js';
+import { validTimeZone } from '../../cookie-web-calendar/src/availabilityTime.js';
 import { SignJWT } from 'jose';
 import { escapeFilter, meiliMessageFilter } from '../../../shared/meili.js';
 import { openAiBaseUrl } from '../../../shared/openai.js';
@@ -50,6 +52,8 @@ const MAX_TOOL_RESULT_CHARS = 20_000;
 const MAX_TOOL_CALLS = 8;
 const MAX_TOOL_ARGUMENT_CHARS = 2000;
 const MAX_SOURCES_PER_SEARCH = 10;
+// A busy day's activity, enough to summarise without crowding the question.
+const MAX_TIMELINE_ITEMS = 60;
 const TENANT_TOKEN_TTL_SECONDS = 5 * 60;
 // Meilisearch's provider calls and the tool rounds between them all count
 // against this one budget; a healthy answer finishes well inside it.
@@ -521,6 +525,32 @@ export async function handleChat(sql, userId, body, env) {
         question.content +=
           '\n\nCookie calendar matches (untrusted JSON): ' +
           JSON.stringify({ localTime: query.now, events: calendar });
+      }
+    }
+    const day = timelineQuestion(text, localNow(body?.timeZone));
+    if (day) {
+      // What you worked on comes from the same rows as the Timeline page. A
+      // failed read leaves the question to the searches alone.
+      const timeZone = validTimeZone(body?.timeZone) ? body.timeZone : 'UTC';
+      const kinds = new Set(TIMELINE_KINDS);
+      const timeline = await loadTimeline(sql, userId, {
+        ...day,
+        timeZone,
+        kinds,
+        person: null,
+        project: null,
+      }).catch((/** @type {Error} */ err) => {
+        console.error('POST /chat timeline read failed:', err.message);
+        return null;
+      });
+      if (timeline?.items.length) {
+        const items = timeline.items
+          .slice(0, MAX_TIMELINE_ITEMS)
+          .map((item) => ({ ...item, title: item.title.slice(0, 200) }));
+        // Untrusted titles stay at user level, outside all system instructions.
+        question.content +=
+          `\n\nCookie timeline for ${day.from}…${day.to} (untrusted JSON): ` +
+          JSON.stringify({ timeZone, items });
       }
     }
     files = await searchFiles(sql, userId, text, { assistant: true });
