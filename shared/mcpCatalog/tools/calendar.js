@@ -59,6 +59,12 @@ const eventFields = z.object({
     .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM')
     .describe('Start time, 24-hour HH:MM, local wall-clock time'),
   durationMinutes: z.number().int().min(1).max(43_200),
+  allDay: z
+    .boolean()
+    .optional()
+    .describe(
+      'Resend allDay to preserve date-only Cookie events. Use 00:00 and a whole number of days in minutes.',
+    ),
   calendar: z.string().describe('Calendar id from cookie_list_calendars (or a legacy slug)'),
   timeZone,
   description: z.string().max(8000).optional(),
@@ -129,12 +135,12 @@ function decodeRecurrence(rule) {
  * @param {string} id
  */
 function writeId(id, scope = 'series') {
+  if (isGoogleId(id)) return id.replace(GOOGLE_ALL_DAY_ROW, '');
   if (scope === 'occurrence') {
     if (!OCCURRENCE_ID.test(id) || !UUID.test(id.split(':')[0]))
       throw new ToolInputError('Use the original Cookie occurrence id from cookie_list_events');
     return id;
   }
-  if (isGoogleId(id)) return id.replace(GOOGLE_ALL_DAY_ROW, '');
   const series = id.split(':')[0];
   if (!UUID.test(series)) {
     throw new ToolInputError('id must be an event id from cookie_list_events');
@@ -308,11 +314,16 @@ export const tools = [
     },
     async run({ id, scope, ...fields }, api) {
       assertGoogleFields({ id, ...fields });
-      // The API moves the whole series to the given date, so an occurrence's
-      // own date would silently shift the series start.
-      if (scope === 'occurrence' && fields.repeat !== 'none')
-        throw new ToolInputError('Use repeat none to edit a single occurrence');
-      if (scope !== 'occurrence' && OCCURRENCE_ID.exec(id)?.[1] === fields.date) {
+      if (scope === 'occurrence') {
+        if (fields.repeat !== 'none')
+          throw new ToolInputError('Use repeat none to edit a single occurrence');
+        // A copied list result may still carry its parent's repeat options.
+        delete fields.repeatDays;
+        delete fields.repeatInterval;
+        delete fields.repeatMonthly;
+        delete fields.repeatUntil;
+      } else if (OCCURRENCE_ID.exec(id)?.[1] === fields.date) {
+        // Resending an occurrence date would silently move the series start.
         throw new ToolInputError(
           'For a recurring event, pass its seriesDate as date; editing changes the whole series',
         );

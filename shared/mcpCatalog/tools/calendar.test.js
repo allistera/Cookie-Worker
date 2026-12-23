@@ -427,6 +427,7 @@ describe('calendar tools', () => {
       {
         ...google,
         id: 'google:me@example.com:evt@2026-10-06',
+        scope: 'occurrence',
         timeZone: 'UTC',
         repeat: 'none',
         tone: null,
@@ -457,13 +458,28 @@ describe('calendar tools', () => {
     api.calendar.delete.mockResolvedValue({ ok: true });
     await call(
       'cookie_update_event',
-      { ...fields, id, scope: 'occurrence', repeat: 'none', tone: null, date: '2026-10-13' },
+      {
+        ...fields,
+        id,
+        scope: 'occurrence',
+        repeat: 'none',
+        repeatDays: ['MO'],
+        repeatInterval: 2,
+        allDay: true,
+        start: '00:00',
+        durationMinutes: 1440,
+        tone: null,
+        date: '2026-10-13',
+      },
       api,
     );
     expect(api.calendar.patch).toHaveBeenCalledWith(
       '/calendar-events',
-      expect.objectContaining({ id, date: '2026-10-13', repeat: 'none' }),
+      expect.objectContaining({ id, date: '2026-10-13', repeat: 'none', allDay: true }),
     );
+    const sent = api.calendar.patch.mock.calls[0][1];
+    expect(sent).not.toHaveProperty('repeatDays');
+    expect(sent).not.toHaveProperty('repeatInterval');
     await call('cookie_delete_event', { id, scope: 'occurrence' }, api);
     expect(api.calendar.delete).toHaveBeenCalledWith('/calendar-events', { id });
     await expect(
