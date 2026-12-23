@@ -163,7 +163,12 @@ async function fetchNormalizedEvents(sql, userId, range, calendar) {
            ce.prep_minutes AS "prepMinutes", ce.travel_before_minutes AS "travelBeforeMinutes",
            ce.travel_after_minutes AS "travelAfterMinutes",
            COALESCE(c.id::text, ce.calendar::text) AS calendar, ce.tone,
-           ce.excluded_dates AS "excludedDates", ce.recurrence_rule AS "recurrenceRule", ce.all_day AS "allDay",
+           ce.excluded_dates AS "excludedDates", ce.recurrence_rule AS "recurrenceRule",
+           -- Pre-0027 date-only subscriptions have the false column default.
+           -- Current timed imports always have a UID (possibly empty). Native
+           -- appointments can span midnight and must keep their actual flag.
+           (ce.all_day OR (c.subscription_url IS NOT NULL AND ce.subscription_uid IS NULL
+             AND ce.start_time = '00:00' AND ce.duration_minutes % 1440 = 0)) AS "allDay",
            ce.is_auto_scheduled AS "autoScheduled"
     FROM calendar_events ce
     LEFT JOIN calendars c
