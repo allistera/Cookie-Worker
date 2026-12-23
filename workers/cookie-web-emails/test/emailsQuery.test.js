@@ -198,10 +198,10 @@ describe('fetchEmails', () => {
     expect(capture.query()).toContain('reply.sent_at > m.sent_at');
     expect(capture.query()).toContain("reply.screening_status = 'allowed'");
     expect(capture.query()).toContain(
-      'CASE WHEN m.is_sent THEN m.follow_up_at ELSE m.sent_at END AS sort_at',
+      'CASE WHEN m.is_sent THEN m.follow_up_at ELSE coalesce(m.scheduled_for, m.sent_at) END AS sort_at',
     );
     expect(capture.query()).toContain(
-      'ORDER BY CASE WHEN m.is_sent THEN m.follow_up_at ELSE m.sent_at END DESC',
+      'ORDER BY CASE WHEN m.is_sent THEN m.follow_up_at ELSE coalesce(m.scheduled_for, m.sent_at) END DESC',
     );
   });
 

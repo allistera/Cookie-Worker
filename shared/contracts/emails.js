@@ -2,7 +2,7 @@
 // cookie-web-search's GET /search: its mail rows (?ids=) and its scoped
 // results (?scope=…&q=…), which mix mail, documents, tasks and events.
 import { z } from 'zod';
-import { clock, date, id, nextCursor, object, timestamp } from './common.js';
+import { clock, date, id, nextCursor, object, smartSnooze, timestamp } from './common.js';
 
 const address = object({ address: z.string(), name: z.string().nullish() });
 
@@ -35,6 +35,7 @@ const mailRowFields = {
   is_sent: z.boolean(),
   is_archived: z.boolean(),
   scheduled_for: timestamp.nullable(),
+  smart_snooze: smartSnooze.nullish(),
   follow_up_at: timestamp.nullable(),
   spam_verdict: z.enum(['inbox', 'spam', 'review']).nullable(),
   // Email Expiry: when the sweep will delete the message, or null.
@@ -63,6 +64,7 @@ const mailboxCounts = {
   unreadCount: count,
   spamCount: count,
   snoozedCount: count,
+  nextMeetingWake: timestamp.nullish(),
   scheduledCount: count,
   processingCount: count,
   starredCount: count,

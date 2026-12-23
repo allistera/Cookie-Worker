@@ -143,7 +143,9 @@ export function fetchSearchEmails(sql, userId, ids) {
                 ELSE m.recipients END AS recipients,
            m.subject, m.snippet,
            m.sent_at, m.is_unread, m.is_starred,
-           m.is_sent, m.is_archived, m.scheduled_for, m.follow_up_at, ai.spam_score, ai.spam_verdict,
+           m.is_sent, m.is_archived, m.scheduled_for,
+           CASE WHEN m.scheduled_for > now() THEN m.smart_snooze END AS smart_snooze,
+           m.follow_up_at, ai.spam_score, ai.spam_verdict,
            -- Email Expiry: when the sweep will delete the message, for the list
            -- marker; see the emails Worker's fetchEmails.
            expiring.expires_at,

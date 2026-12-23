@@ -27,3 +27,14 @@ export const errorBody = z.looseObject({ error: z.string() });
  * the Worker may add fields without breaking anyone.
  */
 export const object = z.looseObject;
+
+export const smartSnooze = z.union([
+  object({ kind: z.literal('reply'), target: z.string() }),
+  object({ kind: z.literal('task'), target: id, title: z.string().optional() }),
+  object({
+    kind: z.literal('event'),
+    target: z.string(),
+    timeZone: z.string(),
+    title: z.string().optional(),
+  }),
+]);

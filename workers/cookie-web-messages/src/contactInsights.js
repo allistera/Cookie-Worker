@@ -81,7 +81,9 @@ function fetchContactHistory(sql, userId, address, limit, before) {
       (
         SELECT m.id, m.from_name, m.from_address, m.recipients, m.subject, m.snippet,
                m.sent_at, m.is_sent, m.is_unread, m.is_starred, m.is_archived,
-               m.scheduled_for, m.follow_up_at,
+               m.scheduled_for,
+               CASE WHEN m.scheduled_for > now() THEN m.smart_snooze END AS smart_snooze,
+               m.follow_up_at,
                (m.body_html IS NOT NULL) AS has_html,
                to_char(m.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sent_cursor
         FROM messages m
@@ -101,7 +103,9 @@ function fetchContactHistory(sql, userId, address, limit, before) {
       (
         SELECT m.id, m.from_name, m.from_address, m.recipients, m.subject, m.snippet,
                m.sent_at, m.is_sent, m.is_unread, m.is_starred, m.is_archived,
-               m.scheduled_for, m.follow_up_at,
+               m.scheduled_for,
+               CASE WHEN m.scheduled_for > now() THEN m.smart_snooze END AS smart_snooze,
+               m.follow_up_at,
                (m.body_html IS NOT NULL) AS has_html,
                to_char(m.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sent_cursor
         FROM messages m
