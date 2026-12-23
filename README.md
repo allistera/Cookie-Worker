@@ -957,6 +957,15 @@ Wrangler logs local forwarding instead of delivering. Posting the fixture again 
 
 The database password belongs to Hyperdrive, not Worker secrets. GitHub Actions passes production secrets to Wrangler during deployment.
 
+### Calendar travel time
+
+Apply `0150_calendar_travel_time.sql` before deploying `cookie-web-calendar`.
+On timed Cookie events, `/calendar-events` accepts `prepMinutes`, `travelBeforeMinutes`
+and `travelAfterMinutes` as whole minutes from 0 to 720 each. Missing fields default
+to zero on creation and keep their values on edit. Send zero to remove a buffer.
+The availability check includes preparation and both journeys. Invitations, private
+feeds and reminders keep the appointment times.
+
 ### Calendar repeats
 
 Apply migration `0149_calendar_repeats.sql` before deploying Calendar, Notifications and Search.

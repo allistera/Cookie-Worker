@@ -70,12 +70,18 @@ export function validateAvailabilityRequest(body) {
   );
 }
 
+/** @param {any} body */
+function nativeRange(body) {
+  // Include long/cross-midnight events starting before the selected dates,
+  // plus a two-day timezone margin and one day for preparation and travel.
+  // Do not use cached subscription rows.
+  return { from: addDays(body.from, -33), to: addDays(body.to, 3) };
+}
+
 /** @param {any[]} rows @param {any} body @param {{start: number, end: number}} window */
 export function nativeBusyIntervals(rows, body, window) {
   if (rows.length > MAX_ROWS) throw new Error('Too many events');
-  // Include long/cross-midnight events starting before the selected dates,
-  // plus a two-day timezone margin. Do not use cached subscription rows.
-  const range = { from: addDays(body.from, -32), to: addDays(body.to, 2) };
+  const range = nativeRange(body);
   for (const row of rows) {
     if (
       !validDate(row.date) ||
@@ -124,7 +130,12 @@ export function nativeBusyIntervals(rows, body, window) {
           body.interpretationTimeZone,
         )
       : start + event.duration * 60_000;
-    return start < window.end && end > window.start ? [{ start, end }] : [];
+    const busyStart =
+      start - ((event.prepMinutes ?? 0) + (event.travelBeforeMinutes ?? 0)) * 60_000;
+    const busyEnd = end + (event.travelAfterMinutes ?? 0) * 60_000;
+    return busyStart < window.end && busyEnd > window.start
+      ? [{ start: busyStart, end: busyEnd }]
+      : [];
   });
 }
 
@@ -351,10 +362,13 @@ export async function calendarAvailability(sql, userId, body, env, request = req
   const sources = [];
   if (nativeIds.length) {
     try {
+      const range = nativeRange(body);
       const rows = await sql`
-        SELECT id, event_date AS date, start_time AS start, duration_minutes AS duration, recurrence_rule AS "recurrenceRule",excluded_dates AS "excludedDates", all_day AS "allDay"
+        SELECT id, event_date AS date, start_time AS start, duration_minutes AS duration,
+               prep_minutes AS "prepMinutes", travel_before_minutes AS "travelBeforeMinutes",
+               travel_after_minutes AS "travelAfterMinutes", recurrence_rule AS "recurrenceRule",excluded_dates AS "excludedDates", all_day AS "allDay"
         FROM calendar_events WHERE user_id = ${userId} AND calendar::text = ANY(${nativeIds}::text[])
-          AND (recurrence_rule IS NOT NULL OR event_date BETWEEN ${addDays(body.from, -32)} AND ${addDays(body.to, 2)})
+          AND (recurrence_rule IS NOT NULL OR event_date BETWEEN ${range.from} AND ${range.to})
         LIMIT ${MAX_ROWS + 1}
       `;
       busy.push(...nativeBusyIntervals(rows, body, window));

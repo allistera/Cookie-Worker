@@ -68,6 +68,21 @@ describe('availability wall times and native events', () => {
     );
   });
 
+  it('reserves preparation and both journeys even when only a buffer overlaps the window', () => {
+    const intervals = nativeBusyIntervals(
+      [
+        { ...event, date: '2026-10-23', start: '23:15', duration: 30, travelAfterMinutes: 25 },
+        { ...event, date: '2026-10-27', start: '00:30', prepMinutes: 15, travelBeforeMinutes: 25 },
+      ],
+      body,
+      window,
+    );
+    expect(intervals).toEqual([
+      { start: Date.parse('2026-10-23T22:15Z'), end: Date.parse('2026-10-23T23:10Z') },
+      { start: Date.parse('2026-10-26T23:50Z'), end: Date.parse('2026-10-27T01:30Z') },
+    ]);
+  });
+
   it('expands native recurrence across DST in the confirmed zone', () => {
     const intervals = nativeBusyIntervals([{ ...event, recurrenceRule: 'DAILY' }], body, window);
     expect(intervals.map((busy) => new Date(busy.start).toISOString())).toEqual([

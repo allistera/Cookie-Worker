@@ -45,8 +45,26 @@ describe('calendar event writes', () => {
       'accepted',
       'WEEKLY;BYDAY=MO,FR',
       false,
+      0,
+      0,
+      0,
       'owner',
     ]);
+  });
+
+  test('rejects invalid buffers and buffers on all-day or Google events before writing', async () => {
+    const sql = database();
+    for (const change of [
+      { prepMinutes: -1 },
+      { travelBeforeMinutes: 721 },
+      { travelAfterMinutes: 0.5 },
+      { prepMinutes: '10' },
+      { prepMinutes: 10, start: '00:00', duration: 1440, allDay: true },
+      { travelBeforeMinutes: 30, calendar: 'google:primary', timeZone: 'UTC' },
+    ]) {
+      expect((await createEvent(sql, 'owner', { ...fields, ...change })).status).toBe(400);
+    }
+    expect(sql).not.toHaveBeenCalled();
   });
 
   test('updates an event after checking ownership and subscription status', async () => {
