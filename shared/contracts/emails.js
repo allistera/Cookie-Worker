@@ -2,7 +2,7 @@
 // cookie-web-search's GET /search: its mail rows (?ids=) and its scoped
 // results (?scope=…&q=…), which mix mail, documents, tasks and events.
 import { z } from 'zod';
-import { clock, date, id, nextCursor, object, timestamp } from './common.js';
+import { clock, date, id, nextCursor, object, smartSnooze, timestamp } from './common.js';
 
 const address = object({ address: z.string(), name: z.string().nullish() });
 
@@ -51,6 +51,7 @@ const searchEmailRow = object(mailRowFields);
 
 const emailRow = object({
   ...mailRowFields,
+  smart_snooze: smartSnooze.nullish(),
   screening_status: z.enum(['allowed', 'held', 'blocked']),
   priority: z.enum(['low', 'normal', 'high']).nullable(),
   // The classifier's one-line preview; null for sent mail and older mail.
@@ -63,6 +64,7 @@ const mailboxCounts = {
   unreadCount: count,
   spamCount: count,
   snoozedCount: count,
+  nextMeetingWake: timestamp.nullish(),
   scheduledCount: count,
   processingCount: count,
   starredCount: count,

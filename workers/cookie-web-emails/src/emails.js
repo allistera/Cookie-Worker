@@ -78,12 +78,12 @@ function followUpPredicate(sql) {
 
 function sortExpression(sql, folder) {
   return folder === 'inbox'
-    ? sql`CASE WHEN m.is_sent THEN m.follow_up_at ELSE m.sent_at END`
+    ? sql`CASE WHEN m.is_sent THEN m.follow_up_at ELSE coalesce(m.scheduled_for, m.sent_at) END`
     : sql`m.sent_at`;
 }
 
 // Keyset pagination on (sort_at, id) DESC. Inbox reminders use follow_up_at;
-// other rows use sent_at. The cursor is "<sort_at>|<id>" of the previous page.
+// returned snoozes use their wake time and other rows use sent_at. The cursor is "<sort_at>|<id>" of the previous page.
 // Fetch one extra row to learn whether another page exists.
 // folder selects inbox, sent/outbox, high-confidence AI spam, snoozed, or
 // archived (Done) mail. Recipients let the client render "To: <address>" for
@@ -118,7 +118,9 @@ export function fetchEmails(sql, userId, limit, cursor, folder, labelName = '') 
   const candidates =
     folder === 'inbox'
       ? sql`SELECT id, sort_at FROM (
-        (${candidatePage(sql`m.sent_at`, receivedInboxPredicate(sql))})
+        (${candidatePage(sql`m.sent_at`, sql`(${receivedInboxPredicate(sql)}) AND m.scheduled_for IS NULL`)})
+        UNION ALL
+        (${candidatePage(sql`m.scheduled_for`, sql`(${receivedInboxPredicate(sql)}) AND m.scheduled_for <= now()`)})
         UNION ALL
         (${candidatePage(sql`m.follow_up_at`, followUpPredicate(sql))})
       ) candidates ORDER BY sort_at DESC, id DESC LIMIT ${limit + 1}`
@@ -132,7 +134,7 @@ export function fetchEmails(sql, userId, limit, cursor, folder, labelName = '') 
            m.subject, m.snippet, ${sortAt} AS sort_at,
            to_char((${sortAt}) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sort_cursor,
            m.sent_at, m.is_unread, m.is_starred, m.screening_status,
-           m.is_sent, m.is_archived, m.scheduled_for, m.follow_up_at, ai.spam_score, ai.spam_verdict,
+           m.is_sent, m.is_archived, m.scheduled_for, CASE WHEN m.scheduled_for > now() THEN m.smart_snooze END AS smart_snooze, m.follow_up_at, ai.spam_score, ai.spam_verdict,
            ai.priority, ai.status AS ai_status, ai.enrichment_attempts,
            -- The classifier's one-line preview (mail-app-ingest enrich.js);
            -- NULL for sent mail and mail classified before previews existed.
@@ -210,7 +212,7 @@ export function fetchMailboxCounts(sql, userId) {
           AND NOT m.is_archived AND NOT m.is_sent AND NOT m.is_deleted
           AND (m.scheduled_for IS NULL OR m.scheduled_for <= now())
       ) AS unread,
-      mailbox.spam, mailbox.snoozed, mailbox.processing,
+      mailbox.spam, mailbox.snoozed, mailbox.processing, mailbox.next_wake,
       (
         SELECT count(*)::int FROM scheduled_sends s
         WHERE s.user_id = ${userId} AND s.status IN ('pending', 'failed', 'uncertain')
@@ -226,7 +228,8 @@ export function fetchMailboxCounts(sql, userId) {
           AND (m.is_starred OR (NOT m.is_sent AND m.screening_status <> 'allowed'))
       ) AS presence
     FROM (
-      SELECT count(*) FILTER (WHERE ai.spam_verdict = 'spam')::int AS spam,
+      SELECT min(m.scheduled_for) FILTER (WHERE m.scheduled_for > now() AND m.smart_snooze->>'kind' = 'event') AS next_wake,
+             count(*) FILTER (WHERE ai.spam_verdict = 'spam')::int AS spam,
              count(*) FILTER (
                WHERE ai.status = 'completed'
                  AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
@@ -256,6 +259,7 @@ export async function handleState(sql, userId) {
       unreadCount: counts?.unread ?? 0,
       spamCount: counts?.spam ?? 0,
       snoozedCount: counts?.snoozed ?? 0,
+      nextMeetingWake: counts?.next_wake,
       scheduledCount: counts?.scheduled ?? 0,
       processingCount: counts?.processing ?? 0,
       starredCount: presenceRow?.starred ?? 0,
@@ -346,6 +350,7 @@ export async function handleList(sql, userId, url) {
       payload.unreadCount = counts?.unread ?? 0;
       payload.spamCount = counts?.spam ?? 0;
       payload.snoozedCount = counts?.snoozed ?? 0;
+      payload.nextMeetingWake = counts?.next_wake;
       payload.scheduledCount = counts?.scheduled ?? 0;
       payload.processingCount = counts?.processing ?? 0;
       payload.starredCount = presenceRow?.starred ?? 0;

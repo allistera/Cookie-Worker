@@ -53,6 +53,7 @@ import {
   messageExpiry,
   messagePatch,
   messagePatchRequest,
+  snoozeTasks,
 } from './messages.js';
 import {
   taskItemCreateRequest,
@@ -135,6 +136,12 @@ export const contracts = /** @type {const} */ ({
     schema: searchResults,
   }),
 
+  'messages.snoozeTasks': response({
+    worker: MESSAGES,
+    method: 'GET',
+    path: '/messages/snooze-tasks',
+    schema: snoozeTasks,
+  }),
   'messages.get': response({
     worker: MESSAGES,
     method: 'GET',

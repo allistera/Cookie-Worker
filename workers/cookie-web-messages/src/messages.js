@@ -6,6 +6,7 @@ import { createTimings } from '../../../shared/performance.js';
 // are passed in rather than pulled from a services object, so each handler
 // stays a plain, testable function.
 
+import { smartSnooze } from './smartSnooze.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
 import {
   extractCalendarDetails,
@@ -705,6 +706,8 @@ async function applySpamVerdict(tx, messageId, isSpam) {
  * @param {ReindexDeps} [deps]
  */
 export async function patchMessage(sql, userId, body, deps = {}) {
+  if (Object.hasOwn(body ?? {}, 'smart_snooze'))
+    return smartSnooze(sql, userId, body, deps.onMessageChanged);
   if (Array.isArray(body?.ids)) {
     const ids = [...new Set(body.ids.map(String))];
     const { is_unread, is_starred, is_archived, is_deleted } = body;
@@ -755,6 +758,7 @@ export async function patchMessage(sql, userId, body, deps = {}) {
         is_archived = COALESCE(${is_archived ?? null}::boolean, m.is_archived),
         is_deleted = COALESCE(${is_deleted ?? null}::boolean, m.is_deleted),
         category_id = CASE WHEN ${hasCategoryChange}::boolean THEN ${categoryId ?? null}::uuid ELSE m.category_id END,
+        smart_snooze = CASE WHEN ${hasScheduledChange}::boolean THEN NULL ELSE m.smart_snooze END,
         scheduled_for = CASE WHEN ${hasScheduledChange}::boolean THEN ${scheduledFor}::timestamptz ELSE m.scheduled_for END,
         search_indexed_at = CASE WHEN ${hasSearchChange}::boolean THEN NULL ELSE m.search_indexed_at END
       WHERE m.user_id = ${userId} AND m.id = ANY(${ids}::uuid[])
@@ -803,6 +807,7 @@ export async function patchMessage(sql, userId, body, deps = {}) {
         -- clear the stamp in the same statement: the row is marked as
         -- drifted the instant it changes, whatever happens to the sync below.
         search_indexed_at = NULL,
+        smart_snooze = CASE WHEN ${hasScheduledChange}::boolean THEN NULL ELSE m.smart_snooze END,
         scheduled_for = CASE
           WHEN ${hasScheduledChange}::boolean THEN ${scheduledFor}::timestamptz
           ELSE m.scheduled_for

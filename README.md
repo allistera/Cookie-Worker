@@ -159,6 +159,24 @@ A source deletion cascades to its chunks. `POST /chat` includes up to five
 untrusted excerpts and streams file citations. The mail-only `POST /ask` also
 uses attachments. The file and attachment pickers include content matches.
 
+## Smart Snooze
+
+Migration 0151 adds an optional condition to a received message. Deploy
+`cookie-web-messages` and `cookie-web-emails` after the migration. PATCH
+`/messages` with `id` and `smart_snooze` containing `kind` and `target`.
+For `reply`, supply an email address. For `task`, use an open task ID from
+`GET /messages/snooze-tasks?message=<id>&q=<text>`. For `event`, supply a
+stored timed event or occurrence ID and the browser's IANA `timeZone`.
+A regular `scheduled_for` patch replaces the condition. Null cancels it.
+
+An allowed inbound message in the same thread from that address, a task
+completion (including a recurring occurrence) or deleting a task sets
+`scheduled_for` to now. Pending reply and task waits use a finite year-9999
+timestamp for existing folder predicates. Meetings use the actual end,
+following edits to the stored event. Deleting the event, removing the chosen
+occurrence or replacing the series releases the wait. Due rows page by wake
+time. The first inbox page and state expose `nextMeetingWake` for live refresh.
+
 ## Commitments
 
 Apply `migrations/0128_commitments.sql` before deploying `data-enricher` and

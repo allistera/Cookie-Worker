@@ -3,6 +3,7 @@ import { get, getDownloadUrl, issueSignedToken, presignUrl } from '@vercel/blob'
 import { createSql } from '../../../shared/db.js';
 import { createRouter } from '../../../shared/router.js';
 import { invitationSender } from '../../../shared/calendarInvitation.js';
+import { snoozeTasks } from './smartSnooze.js';
 import { getContacts } from './contacts.js';
 import { getContactInsights, patchContactInsights } from './contactInsights.js';
 import { handleCommitments } from './commitments.js';
@@ -131,6 +132,8 @@ const router = createRouter(
     'DELETE /messages/read-later': ({ sql, userId, url }) =>
       removeReadLater(sql, userId, url.searchParams.get('id')),
     '* /messages/notes': ({ request, sql, userId }) => handlePrivateNotes(request, sql, userId),
+    'GET /messages/snooze-tasks': ({ sql, userId, url }) =>
+      snoozeTasks(sql, userId, url.searchParams),
     'GET /messages/contacts': ({ sql, userId }) => getContacts(sql, userId),
     'GET /messages/subscriptions': ({ sql, userId }) => getSubscriptions(sql, userId),
     'GET /messages/attachments': ({ sql, userId, url }) => getAttachmentLibrary(sql, userId, url),
