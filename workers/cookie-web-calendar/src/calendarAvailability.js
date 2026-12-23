@@ -143,10 +143,12 @@ export function nativeBusyIntervals(rows, body, window) {
       : start + event.duration * 60_000;
     const before = (event.prepMinutes ?? 0) + (event.travelBeforeMinutes ?? 0);
     const after = event.travelAfterMinutes ?? 0;
-    const busyStart = before
+    // Reserve both the displayed window and the full elapsed minutes.
+    // A spring clock change must never shorten an appointment or journey.
+    const clockStart = before
       ? shiftedBoundary(event.date, event.start, -before, body.interpretationTimeZone)
       : start;
-    const busyEnd =
+    const clockEnd =
       before || after
         ? shiftedBoundary(
             event.date,
@@ -155,6 +157,8 @@ export function nativeBusyIntervals(rows, body, window) {
             body.interpretationTimeZone,
           )
         : end;
+    const busyStart = Math.min(clockStart, start - before * 60_000);
+    const busyEnd = Math.max(clockEnd, end + after * 60_000);
     return busyStart < window.end && busyEnd > window.start
       ? [{ start: busyStart, end: busyEnd }]
       : [];
