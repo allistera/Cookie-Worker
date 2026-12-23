@@ -14,10 +14,10 @@ Tuesday?" without opening four apps.
   in the command palette.
 - Grouped by day ("Today", "Yesterday", "Tue 22 Dec"), newest first; scrolling
   loads earlier weeks.
-- Each row: time, an icon, one line ("Received *Proposal* from James Ward",
-  "Sent *Revised proposal* to James Ward", "Created task *Review proposal*",
-  "Completed *Review proposal*", "Edited *Project Requirements*", "Meeting
-  *Project meeting*"). Clicking opens the email, task, document or event.
+- Each row: time, an icon, one line ("Received _Proposal_ from James Ward",
+  "Sent _Revised proposal_ to James Ward", "Created task _Review proposal_",
+  "Completed _Review proposal_", "Edited _Project Requirements_", "Meeting
+  _Project meeting_"). Clicking opens the email, task, document or event.
 - Activity included:
   - Mail received and sent (not deleted, spam, unscreened, or still scheduled).
   - Tasks created, completed, reopened and deleted. Task edits are left out
