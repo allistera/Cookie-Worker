@@ -59,11 +59,12 @@ describe.skipIf(!hasTestDatabase())('calendar Worker contracts on PostgreSQL', (
     const [local] = await sql`
       INSERT INTO calendars (user_id, name, color) VALUES (${USER}, 'Visits', '#1a73e8') RETURNING id`;
     await sql`INSERT INTO calendar_events
-      (user_id, calendar, title, event_date, start_time, duration_minutes, subscription_uid)
+      (user_id, calendar, title, event_date, start_time, duration_minutes, subscription_uid, created_at)
       VALUES
-        (${USER}, ${feed.id}, 'Legacy holiday', '2026-06-02', '00:00', 1440, NULL),
-        (${USER}, ${feed.id}, 'Imported visit', '2026-06-02', '00:00', 1440, ''),
-        (${USER}, ${local.id}, 'Local visit', '2026-06-02', '00:00', 1440, NULL)`;
+        (${USER}, ${feed.id}, 'Legacy holiday', '2026-06-02', '00:00', 1440, NULL, '2000-01-01'),
+        (${USER}, ${feed.id}, 'Pre-UID visit', '2026-06-02', '00:00', 1440, NULL, now()),
+        (${USER}, ${feed.id}, 'Imported visit', '2026-06-02', '00:00', 1440, '', now()),
+        (${USER}, ${local.id}, 'Local visit', '2026-06-02', '00:00', 1440, NULL, '2000-01-01')`;
     const url = new URL('https://calendar.example/calendar-events?from=2026-06-02&to=2026-06-02');
     const { events } = await expectContractResponse(
       'calendarEvents.list',
@@ -74,6 +75,9 @@ describe.skipIf(!hasTestDatabase())('calendar Worker contracts on PostgreSQL', (
     );
     expect(events).toContainEqual(
       expect.objectContaining({ title: 'Imported visit', allDay: false }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({ title: 'Pre-UID visit', allDay: false }),
     );
     expect(events).toContainEqual(expect.objectContaining({ title: 'Local visit', allDay: false }));
   });
