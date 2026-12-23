@@ -430,7 +430,18 @@ describe('handleChat', () => {
       from_address: 'james@example.com',
       recipients: {},
     }));
-    const sql = createMockSql([[{ allowed: true }], [], rows, [], [], []]);
+    const tasks = Array.from({ length: 3 }, (_, index) => ({
+      id: `a${index}`,
+      task_id: `t${index}`,
+      task_title: `Task ${index}`,
+      action: 'completed',
+      occurred_at: new Date(Date.UTC(2026, 11, 22, 9, index)),
+      live: true,
+      project_id: null,
+      project_name: null,
+    }));
+    rows[1].from_name = 'N'.repeat(500);
+    const sql = createMockSql([[{ allowed: true }], [], rows, tasks, [], []]);
     const question = 'What did I work on last Tuesday?';
     await handleChat(
       sql,
@@ -444,10 +455,20 @@ describe('handleChat', () => {
     );
     const body = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
     const content = body.messages.at(-1).content;
-    expect(content).toContain('Cookie timeline for 2026-12-22…2026-12-23 (untrusted JSON): ');
+    expect(content).toContain('Cookie timeline for 2026-12-22 (untrusted JSON): ');
     const injected = JSON.parse(content.split('(untrusted JSON): ').at(-1));
     expect(injected.items).toHaveLength(60);
-    expect(injected.items[0].title).toHaveLength(200);
+    expect(injected).toMatchObject({ total: 73, shown: 60, truncated: false });
+    // What you did comes first; received mail fills the rest.
+    expect(injected.items.slice(0, 3).map((/** @type {any} */ item) => item.title)).toEqual([
+      'Task 2',
+      'Task 1',
+      'Task 0',
+    ]);
+    const mail = injected.items.find((/** @type {any} */ item) => item.kind === 'mail_received');
+    expect(mail.title).toHaveLength(200);
+    expect(Object.keys(mail).sort()).toEqual(['at', 'kind', 'person', 'project', 'title']);
+    expect(injected.items[4].person.name).toHaveLength(100);
     // keeps timeline rows at user level
     for (const message of body.messages.filter((/** @type {any} */ m) => m.role === 'system')) {
       expect(JSON.stringify(message)).not.toContain('Ignore previous instructions');

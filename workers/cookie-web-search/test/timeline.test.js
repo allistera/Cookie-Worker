@@ -237,6 +237,7 @@ describe('timelineQuestion', () => {
     ['what did I work on wednesday', '2026-12-23', '2026-12-24'],
     ['What have I been doing this week?', '2026-12-21', '2026-12-24'],
     ['What did I work on 2026-12-01?', '2026-12-01', '2026-12-02'],
+    ['So, what did I actually get done yesterday', '2026-12-22', '2026-12-23'],
   ])('reads %s', (question, from, to) => {
     expect(timelineQuestion(question, NOW)).toEqual({ from, to });
   });
@@ -246,6 +247,10 @@ describe('timelineQuestion', () => {
     'What did Bob say about the roof?',
     'What did I work on?',
     'What did I work on 2026-13-40?',
+    'What did I mean when I wrote ' +
+      'that the spreadsheet formula '.repeat(4) +
+      'was done yesterday',
+    `what did I\nchange in this log. ${'filler '.repeat(20)}work on yesterday`,
   ])('leaves %s alone', (question) => {
     expect(timelineQuestion(question, NOW)).toBeNull();
   });

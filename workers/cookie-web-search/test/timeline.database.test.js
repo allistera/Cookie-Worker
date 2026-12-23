@@ -182,6 +182,20 @@ describe.skipIf(!hasTestDatabase())('timeline on PostgreSQL', () => {
     ]);
   });
 
+  it('does not count starring or tagging an old document as an edit', async () => {
+    // Written before content_updated_at existed: only updated_at moves.
+    const [{ id: doc }] = await sql`
+      INSERT INTO documents (user_id, title, created_at, updated_at, content_updated_at)
+      VALUES (${USER}, 'Old notes', '2026-01-01T08:00:00Z', '2026-12-07T09:00:00Z', NULL)
+      RETURNING id`;
+    const { items } = await loadTimeline(
+      sql,
+      USER,
+      parsed('from=2026-12-07&to=2026-12-08&timeZone=UTC&types=document_edited'),
+    );
+    expect(items.map((item) => item.ref)).not.toContain(doc);
+  });
+
   it('answers GET /timeline in the contract shape', async () => {
     const response = await handleTimeline(
       sql,

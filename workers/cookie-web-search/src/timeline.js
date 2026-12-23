@@ -159,13 +159,16 @@ export async function loadTimeline(sql, userId, { from, to, timeZone, kinds, per
             AND v.edited_at >= (${from}::date)::timestamp AT TIME ZONE ${timeZone}
             AND v.edited_at < (${to}::date)::timestamp AT TIME ZONE ${timeZone}
           UNION ALL
-          SELECT d.id, COALESCE(d.content_updated_at, d.updated_at), d.content_source
+          -- content_updated_at alone: on documents last written before it
+          -- existed, updated_at also moves for a star, tag or folder move.
+          -- Every content write sets updated_at too, so the range on it is
+          -- implied and lets the (user_id, updated_at) index narrow the scan.
+          SELECT d.id, d.content_updated_at, d.content_source
           FROM documents d
           WHERE d.user_id = ${userId}
-            AND COALESCE(d.content_updated_at, d.updated_at)
-              >= (${from}::date)::timestamp AT TIME ZONE ${timeZone}
-            AND COALESCE(d.content_updated_at, d.updated_at)
-              < (${to}::date)::timestamp AT TIME ZONE ${timeZone}
+            AND d.updated_at >= (${from}::date)::timestamp AT TIME ZONE ${timeZone}
+            AND d.content_updated_at >= (${from}::date)::timestamp AT TIME ZONE ${timeZone}
+            AND d.content_updated_at < (${to}::date)::timestamp AT TIME ZONE ${timeZone}
         )
         SELECT d.id, d.title, max(e.at) AS at, bool_or(e.source = 'ai') AS ai
         FROM edits e
@@ -249,7 +252,9 @@ export async function handleTimeline(sql, userId, url) {
 
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const ASKS_FOR_WORK =
-  /\bwhat (did|have) i\b[^?]*\b(work(ed)? on|do|done|get done|been doing|been working on)\b/i;
+  // Within one short clause, so a pasted log or a long message that merely
+  // contains "what did I" and a date doesn't pull in a day of activity.
+  /\bwhat (did|have) i\b[^?.!\n]{0,40}?\b(work(ed)? on|do|done|get done|been doing|been working on)\b/i;
 
 /** @param {string} date */
 const weekday = (date) => new Date(`${date}T00:00:00Z`).getUTCDay();

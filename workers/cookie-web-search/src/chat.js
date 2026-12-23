@@ -18,7 +18,7 @@
 import { searchFiles } from './files.js';
 import { calendarQuestion, localNow, searchEvents } from './events.js';
 import { TIMELINE_KINDS, loadTimeline, timelineQuestion } from './timeline.js';
-import { validTimeZone } from '../../cookie-web-calendar/src/availabilityTime.js';
+import { addDays, validTimeZone } from '../../cookie-web-calendar/src/availabilityTime.js';
 import { SignJWT } from 'jose';
 import { escapeFilter, meiliMessageFilter } from '../../../shared/meili.js';
 import { openAiBaseUrl } from '../../../shared/openai.js';
@@ -54,6 +54,18 @@ const MAX_TOOL_ARGUMENT_CHARS = 2000;
 const MAX_SOURCES_PER_SEARCH = 10;
 // A busy day's activity, enough to summarise without crowding the question.
 const MAX_TIMELINE_ITEMS = 60;
+
+/** Only what the model needs to describe a row, each field bounded. */
+const promptItem = (/** @type {import('./timeline.js').TimelineItem} */ item) => ({
+  kind: item.kind,
+  at: item.at,
+  title: item.title.slice(0, 200),
+  person: item.person && {
+    name: item.person.name?.slice(0, 100) ?? null,
+    address: item.person.address.slice(0, 200),
+  },
+  project: item.project && item.project.name.slice(0, 100),
+});
 const TENANT_TOKEN_TTL_SECONDS = 5 * 60;
 // Meilisearch's provider calls and the tool rounds between them all count
 // against this one budget; a healthy answer finishes well inside it.
@@ -544,13 +556,25 @@ export async function handleChat(sql, userId, body, env) {
         return null;
       });
       if (timeline?.items.length) {
-        const items = timeline.items
-          .slice(0, MAX_TIMELINE_ITEMS)
-          .map((item) => ({ ...item, title: item.title.slice(0, 200) }));
+        // What you did yourself first (tasks, documents, sent mail), then
+        // received mail, so a busy inbox can't crowd out the day's work.
+        const ordered = [
+          ...timeline.items.filter((item) => item.kind !== 'mail_received'),
+          ...timeline.items.filter((item) => item.kind === 'mail_received'),
+        ];
+        const items = ordered.slice(0, MAX_TIMELINE_ITEMS).map(promptItem);
+        const label =
+          day.to === addDays(day.from, 1) ? day.from : `${day.from} to before ${day.to}`;
         // Untrusted titles stay at user level, outside all system instructions.
         question.content +=
-          `\n\nCookie timeline for ${day.from}…${day.to} (untrusted JSON): ` +
-          JSON.stringify({ timeZone, items });
+          `\n\nCookie timeline for ${label} (untrusted JSON): ` +
+          JSON.stringify({
+            timeZone,
+            total: timeline.items.length,
+            shown: items.length,
+            truncated: timeline.truncated,
+            items,
+          });
       }
     }
     files = await searchFiles(sql, userId, text, { assistant: true });
