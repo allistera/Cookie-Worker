@@ -35,6 +35,7 @@ const mailRowFields = {
   is_sent: z.boolean(),
   is_archived: z.boolean(),
   scheduled_for: timestamp.nullable(),
+  smart_snooze: smartSnooze.nullish(),
   follow_up_at: timestamp.nullable(),
   spam_verdict: z.enum(['inbox', 'spam', 'review']).nullable(),
   // Email Expiry: when the sweep will delete the message, or null.
@@ -51,7 +52,6 @@ const searchEmailRow = object(mailRowFields);
 
 const emailRow = object({
   ...mailRowFields,
-  smart_snooze: smartSnooze.nullish(),
   screening_status: z.enum(['allowed', 'held', 'blocked']),
   priority: z.enum(['low', 'normal', 'high']).nullable(),
   // The classifier's one-line preview; null for sent mail and older mail.

@@ -162,7 +162,7 @@ uses attachments. The file and attachment pickers include content matches.
 ## Smart Snooze
 
 Migration 0151 adds an optional condition to a received message. Deploy
-`cookie-web-messages` and `cookie-web-emails` after the migration. PATCH
+`cookie-web-messages`, `cookie-web-emails` and `cookie-web-search` after the migration. PATCH
 `/messages` with `id` and `smart_snooze` containing `kind` and `target`.
 For `reply`, supply an email address. For `task`, use an open task ID from
 `GET /messages/snooze-tasks?message=<id>&q=<text>`. For `event`, supply a

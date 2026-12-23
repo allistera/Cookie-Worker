@@ -4,6 +4,7 @@ import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/
 import { insertMessage, insertThread, insertUser } from '../../../test/database/fixtures.js';
 import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { handleList } from '../../cookie-web-emails/src/emails.js';
+import { fetchSearchEmails } from '../../cookie-web-search/src/search.js';
 import { patchMessage } from '../src/messages.js';
 import { snoozeTasks } from '../src/smartSnooze.js';
 
@@ -58,8 +59,12 @@ describe.skipIf(!hasTestDatabase())('Smart Snooze', () => {
     await reply({ thread_id: await insertThread(sql, { user_id: owner }) });
     expect(await waiting(id)).toBe(true);
     expect((await list('folder=snoozed')).emails[0].smart_snooze.target).toBe(address);
+    const [result] = await fetchSearchEmails(sql, owner, [id]);
+    expect(result.smart_snooze).toEqual({ kind: 'reply', target: address });
     await reply();
     expect(await waiting(id)).toBe(false);
+    const [awake] = await fetchSearchEmails(sql, owner, [id]);
+    expect(awake.smart_snooze).toBeNull();
     expect((await list('limit=1')).emails[0].id).toBe(id);
   });
 
