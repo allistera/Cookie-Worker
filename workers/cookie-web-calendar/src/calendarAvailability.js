@@ -78,6 +78,17 @@ function nativeRange(body) {
   return { from: addDays(body.from, -33), to: addDays(body.to, 3) };
 }
 
+// A calendar buffer is drawn on the floating clock. Move the clock first,
+// then resolve that boundary in the confirmed zone so an offset change
+// cannot expose part of the reserved time as free. As for the appointment,
+// fail closed if the boundary lands in a repeated or missing hour.
+/** @param {string} date @param {string} time @param {number} minutes @param {string} zone */
+function shiftedBoundary(date, time, minutes, zone) {
+  const nominal = Date.parse(`${date}T${time}:00Z`);
+  const shifted = new Date(nominal + minutes * 60_000).toISOString();
+  return wallTimeToInstant(shifted.slice(0, 10), shifted.slice(11, 16), zone);
+}
+
 /** @param {any[]} rows @param {any} body @param {{start: number, end: number}} window */
 export function nativeBusyIntervals(rows, body, window) {
   if (rows.length > MAX_ROWS) throw new Error('Too many events');
@@ -130,9 +141,24 @@ export function nativeBusyIntervals(rows, body, window) {
           body.interpretationTimeZone,
         )
       : start + event.duration * 60_000;
-    const busyStart =
-      start - ((event.prepMinutes ?? 0) + (event.travelBeforeMinutes ?? 0)) * 60_000;
-    const busyEnd = end + (event.travelAfterMinutes ?? 0) * 60_000;
+    const before = (event.prepMinutes ?? 0) + (event.travelBeforeMinutes ?? 0);
+    const after = event.travelAfterMinutes ?? 0;
+    // Reserve both the displayed window and the full elapsed minutes.
+    // A spring clock change must never shorten an appointment or journey.
+    const clockStart = before
+      ? shiftedBoundary(event.date, event.start, -before, body.interpretationTimeZone)
+      : start;
+    const clockEnd =
+      before || after
+        ? shiftedBoundary(
+            event.date,
+            event.start,
+            event.duration + after,
+            body.interpretationTimeZone,
+          )
+        : end;
+    const busyStart = Math.min(clockStart, start - before * 60_000);
+    const busyEnd = Math.max(clockEnd, end + after * 60_000);
     return busyStart < window.end && busyEnd > window.start
       ? [{ start: busyStart, end: busyEnd }]
       : [];

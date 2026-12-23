@@ -83,6 +83,44 @@ describe('availability wall times and native events', () => {
     ]);
   });
 
+  it.each([
+    [
+      '2026-03-29',
+      '2026-03-29T00:30Z',
+      '2026-03-29T02:15Z',
+      '2026-03-28T23:30Z',
+      '2026-03-29T03:15Z',
+    ],
+    [
+      '2026-10-25',
+      '2026-10-24T23:30Z',
+      '2026-10-25T03:15Z',
+      '2026-10-24T23:30Z',
+      '2026-10-25T03:15Z',
+    ],
+  ])(
+    'protects both displayed and elapsed travel time on %s',
+    (date, from, to, earliest, latest) => {
+      const request = { ...body, from: date, to: date };
+      const bounds = { start: Date.parse(from), end: Date.parse(to) };
+      const outbound = { ...event, date, start: '02:15', prepMinutes: 15, travelBeforeMinutes: 90 };
+      const inbound = { ...event, date, start: '00:30', duration: 15, travelAfterMinutes: 150 };
+      expect(nativeBusyIntervals([outbound], request, bounds)).toEqual([
+        { start: Date.parse(earliest), end: bounds.end },
+      ]);
+      expect(nativeBusyIntervals([inbound], request, bounds)).toEqual([
+        { start: bounds.start, end: Date.parse(latest) },
+      ]);
+      const early = { ...event, date, start: '00:45', prepMinutes: 15, duration: 150 };
+      expect(nativeBusyIntervals([early], request, bounds)).toEqual([
+        { start: bounds.start, end: Date.parse(latest) },
+      ]);
+      expect(() =>
+        nativeBusyIntervals([{ ...outbound, travelBeforeMinutes: 30 }], request, bounds),
+      ).toThrow('Ambiguous or nonexistent calendar time');
+    },
+  );
+
   it('expands native recurrence across DST in the confirmed zone', () => {
     const intervals = nativeBusyIntervals([{ ...event, recurrenceRule: 'DAILY' }], body, window);
     expect(intervals.map((busy) => new Date(busy.start).toISOString())).toEqual([

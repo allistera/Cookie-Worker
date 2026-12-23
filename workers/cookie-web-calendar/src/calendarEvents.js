@@ -163,7 +163,14 @@ async function fetchNormalizedEvents(sql, userId, range, calendar) {
            ce.prep_minutes AS "prepMinutes", ce.travel_before_minutes AS "travelBeforeMinutes",
            ce.travel_after_minutes AS "travelAfterMinutes",
            COALESCE(c.id::text, ce.calendar::text) AS calendar, ce.tone,
-           ce.excluded_dates AS "excludedDates", ce.recurrence_rule AS "recurrenceRule", ce.all_day AS "allDay",
+           ce.excluded_dates AS "excludedDates", ce.recurrence_rule AS "recurrenceRule",
+           -- Only infer date-only imports for subscription rows written
+           -- before sync could store the flag. Later timed imports can
+           -- span whole days and still predate subscription UID tracking.
+           (ce.all_day OR (c.subscription_url IS NOT NULL AND ce.subscription_uid IS NULL
+             AND ce.created_at < COALESCE((SELECT applied_at FROM public.schema_migrations
+               WHERE filename = '0027_all_day_events.sql'), '-infinity'::timestamptz)
+             AND ce.start_time = '00:00' AND ce.duration_minutes % 1440 = 0)) AS "allDay",
            ce.is_auto_scheduled AS "autoScheduled"
     FROM calendar_events ce
     LEFT JOIN calendars c

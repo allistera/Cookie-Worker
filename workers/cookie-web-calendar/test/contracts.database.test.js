@@ -52,6 +52,36 @@ describe.skipIf(!hasTestDatabase())('calendar Worker contracts on PostgreSQL', (
     expect(body.events).toContainEqual(expect.objectContaining({ seriesDate: '2026-03-02' }));
   });
 
+  it('recognizes old subscribed holidays without reclassifying timed midnight visits', async () => {
+    const [feed] = await sql`
+      INSERT INTO calendars (user_id, name, color, subscription_url)
+      VALUES (${USER}, 'Feed', '#1a73e8', 'https://example.org/calendar.ics') RETURNING id`;
+    const [local] = await sql`
+      INSERT INTO calendars (user_id, name, color) VALUES (${USER}, 'Visits', '#1a73e8') RETURNING id`;
+    await sql`INSERT INTO calendar_events
+      (user_id, calendar, title, event_date, start_time, duration_minutes, subscription_uid, created_at)
+      VALUES
+        (${USER}, ${feed.id}, 'Legacy holiday', '2026-06-02', '00:00', 1440, NULL, '2000-01-01'),
+        (${USER}, ${feed.id}, 'Pre-UID visit', '2026-06-02', '00:00', 1440, NULL, now()),
+        (${USER}, ${feed.id}, 'Imported visit', '2026-06-02', '00:00', 1440, '', now()),
+        (${USER}, ${local.id}, 'Local visit', '2026-06-02', '00:00', 1440, NULL, '2000-01-01')`;
+    const url = new URL('https://calendar.example/calendar-events?from=2026-06-02&to=2026-06-02');
+    const { events } = await expectContractResponse(
+      'calendarEvents.list',
+      await listEvents(sql, USER, url),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({ title: 'Legacy holiday', allDay: true }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({ title: 'Imported visit', allDay: false }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({ title: 'Pre-UID visit', allDay: false }),
+    );
+    expect(events).toContainEqual(expect.objectContaining({ title: 'Local visit', allDay: false }));
+  });
+
   it('keeps appointment times intact and preserves omitted buffers on older clients', async () => {
     const [calendar] = await sql`
       INSERT INTO calendars (user_id, name, color) VALUES (${USER}, 'Trips', '#1a73e8') RETURNING id`;
