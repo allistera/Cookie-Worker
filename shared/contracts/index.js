@@ -11,6 +11,7 @@
 // update Cookie-Web's fake API to match.
 import { z } from 'zod';
 import { calendarEventsList } from './calendar.js';
+import { timelineItems } from './timeline.js';
 import { errorBody } from './common.js';
 import {
   documentCreated,
@@ -134,6 +135,12 @@ export const contracts = /** @type {const} */ ({
     method: 'GET',
     path: '/search?scope=&q=',
     schema: searchResults,
+  }),
+  'timeline.items': response({
+    worker: SEARCH,
+    method: 'GET',
+    path: '/timeline?from=&to=',
+    schema: timelineItems,
   }),
 
   'messages.snoozeTasks': response({

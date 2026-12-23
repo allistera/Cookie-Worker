@@ -379,6 +379,14 @@
       "method": "PATCH",
       "path": "/task-items",
       "$ref": "#/$defs/taskItems.update.request"
+    },
+    "timeline.items": {
+      "kind": "response",
+      "status": 200,
+      "worker": "cookie-web-search",
+      "method": "GET",
+      "path": "/timeline?from=&to=",
+      "$ref": "#/$defs/timeline.items"
     }
   },
   "$defs": {
@@ -7023,6 +7031,120 @@
       },
       "required": [
         "id"
+      ],
+      "additionalProperties": {}
+    },
+    "timeline.items": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "mail_received",
+                  "mail_sent",
+                  "task_created",
+                  "task_completed",
+                  "task_reopened",
+                  "task_deleted",
+                  "document_created",
+                  "document_edited"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+              },
+              "title": {
+                "type": "string"
+              },
+              "person": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "address": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "address"
+                    ],
+                    "additionalProperties": {}
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "project": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "name"
+                    ],
+                    "additionalProperties": {}
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "ai": {
+                "type": "boolean"
+              },
+              "ref": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "at",
+              "title",
+              "person",
+              "project",
+              "ai",
+              "ref"
+            ],
+            "additionalProperties": {}
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "truncated"
       ],
       "additionalProperties": {}
     }

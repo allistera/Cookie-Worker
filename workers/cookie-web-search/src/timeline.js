@@ -67,3 +67,180 @@ export function parseTimelineQuery(url) {
   if (project) kinds = new Set([...kinds].filter((kind) => TASK_KINDS.has(kind)));
   return { from, to, timeZone, kinds, person, project };
 }
+
+const MAX_ITEMS = 500;
+const TASK_ACTIONS = /** @type {Record<string, string>} */ ({
+  created: 'task_created',
+  completed: 'task_completed',
+  reopened: 'task_reopened',
+  deleted: 'task_deleted',
+});
+
+/**
+ * @typedef {{
+ *   id: string, kind: string, at: string, title: string,
+ *   person: {name: string | null, address: string} | null,
+ *   project: {id: string, name: string} | null,
+ *   ai: boolean, ref: string | null,
+ * }} TimelineItem
+ */
+
+/** A recipient is stored as an address or as {name, address}. @param {unknown} entry */
+function recipient(entry) {
+  if (typeof entry === 'string') return entry ? { name: null, address: entry } : null;
+  const { name = null, address = '' } = /** @type {any} */ (entry ?? {});
+  return address ? { name: name || null, address } : null;
+}
+
+/** @param {Date | string} value */
+const iso = (value) => new Date(value).toISOString();
+
+/**
+ * @param {import('postgres').Sql} sql @param {string} userId @param {TimelineQuery} query
+ * @returns {Promise<{items: TimelineItem[], truncated: boolean}>}
+ */
+export async function loadTimeline(sql, userId, { from, to, timeZone, kinds, person, project }) {
+  const wanted = (/** @type {string[]} */ names) => names.some((name) => kinds.has(name));
+  const actions = Object.keys(TASK_ACTIONS).filter((action) => kinds.has(TASK_ACTIONS[action]));
+  // Every query reads at most one more row than is shown, to tell when a
+  // window was cut short. The bounds are the caller's local midnights.
+  const [mail, tasks, edits, created] = await Promise.all([
+    wanted(['mail_received', 'mail_sent'])
+      ? sql`
+        SELECT m.id, m.is_sent, m.sent_at, m.subject, m.from_name, m.from_address, m.recipients
+        FROM messages m
+        LEFT JOIN message_ai ai ON ai.message_id = m.id
+        WHERE m.user_id = ${userId}
+          AND m.screening_status = 'allowed'
+          AND m.sent_at >= (${from}::date)::timestamp AT TIME ZONE ${timeZone}
+          AND m.sent_at < (${to}::date)::timestamp AT TIME ZONE ${timeZone}
+          AND NOT m.is_deleted
+          AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
+          AND NOT (m.is_sent AND m.scheduled_for IS NOT NULL AND m.scheduled_for > now())
+          AND (${kinds.has('mail_sent')}::boolean OR NOT m.is_sent)
+          AND (${kinds.has('mail_received')}::boolean OR m.is_sent)
+          AND (${person}::text IS NULL
+            OR lower(btrim(m.from_address)) = ${person}
+            OR EXISTS (
+              SELECT 1 FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(m.recipients->'to') = 'array' THEN m.recipients->'to' ELSE '[]'::jsonb END
+                || CASE WHEN jsonb_typeof(m.recipients->'cc') = 'array' THEN m.recipients->'cc' ELSE '[]'::jsonb END
+                || CASE WHEN jsonb_typeof(m.recipients->'bcc') = 'array' THEN m.recipients->'bcc' ELSE '[]'::jsonb END
+              ) AS r(entry)
+              WHERE lower(btrim(CASE WHEN jsonb_typeof(r.entry) = 'string'
+                THEN r.entry #>> '{}' ELSE r.entry->>'address' END)) = ${person}))
+        ORDER BY m.sent_at DESC, m.id DESC
+        LIMIT ${MAX_ITEMS + 1}`
+      : [],
+    actions.length
+      ? sql`
+        SELECT a.id, a.task_id, a.task_title, a.action, a.occurred_at,
+               t.id IS NOT NULL AS live, p.id AS project_id, p.name AS project_name
+        FROM task_activity a
+        LEFT JOIN task_items t ON t.id = a.task_id AND t.user_id = a.user_id
+        LEFT JOIN task_projects p ON p.id = t.project_id
+        WHERE a.user_id = ${userId}
+          AND a.action = ANY(${actions}::text[])
+          AND a.occurred_at >= (${from}::date)::timestamp AT TIME ZONE ${timeZone}
+          AND a.occurred_at < (${to}::date)::timestamp AT TIME ZONE ${timeZone}
+          AND (${project}::uuid IS NULL OR t.project_id = ${project}::uuid)
+        ORDER BY a.occurred_at DESC, a.id DESC
+        LIMIT ${MAX_ITEMS + 1}`
+      : [],
+    // A version snapshots the content it replaces, stamped with when that
+    // content was written; the latest content is on the document itself.
+    // Saves to one document in the same local hour make one edit.
+    kinds.has('document_edited')
+      ? sql`
+        WITH edits AS (
+          SELECT v.document_id, v.edited_at AS at, v.source
+          FROM document_versions v
+          WHERE v.user_id = ${userId}
+            AND v.edited_at >= (${from}::date)::timestamp AT TIME ZONE ${timeZone}
+            AND v.edited_at < (${to}::date)::timestamp AT TIME ZONE ${timeZone}
+          UNION ALL
+          SELECT d.id, COALESCE(d.content_updated_at, d.updated_at), d.content_source
+          FROM documents d
+          WHERE d.user_id = ${userId}
+            AND COALESCE(d.content_updated_at, d.updated_at)
+              >= (${from}::date)::timestamp AT TIME ZONE ${timeZone}
+            AND COALESCE(d.content_updated_at, d.updated_at)
+              < (${to}::date)::timestamp AT TIME ZONE ${timeZone}
+        )
+        SELECT d.id, d.title, max(e.at) AS at, bool_or(e.source = 'ai') AS ai
+        FROM edits e
+        JOIN documents d ON d.id = e.document_id AND d.user_id = ${userId}
+        WHERE e.at > d.created_at
+        GROUP BY d.id, d.title, date_trunc('hour', e.at AT TIME ZONE ${timeZone})
+        ORDER BY at DESC, d.id DESC
+        LIMIT ${MAX_ITEMS + 1}`
+      : [],
+    kinds.has('document_created')
+      ? sql`
+        SELECT d.id, d.title, d.created_at
+        FROM documents d
+        WHERE d.user_id = ${userId}
+          AND d.created_at >= (${from}::date)::timestamp AT TIME ZONE ${timeZone}
+          AND d.created_at < (${to}::date)::timestamp AT TIME ZONE ${timeZone}
+        ORDER BY d.created_at DESC, d.id DESC
+        LIMIT ${MAX_ITEMS + 1}`
+      : [],
+  ]);
+
+  /** @type {TimelineItem[]} */
+  const items = [
+    ...mail.map((/** @type {any} */ row) => ({
+      id: `mail:${row.id}`,
+      kind: row.is_sent ? 'mail_sent' : 'mail_received',
+      at: iso(row.sent_at),
+      title: row.subject?.trim() || '(no subject)',
+      person: row.is_sent
+        ? recipient(Array.isArray(row.recipients?.to) ? row.recipients.to[0] : null)
+        : { name: row.from_name || null, address: row.from_address },
+      project: null,
+      ai: false,
+      ref: row.id,
+    })),
+    ...tasks.map((/** @type {any} */ row) => ({
+      id: `task:${row.id}`,
+      kind: TASK_ACTIONS[row.action],
+      at: iso(row.occurred_at),
+      title: row.task_title?.trim() || 'Untitled task',
+      person: null,
+      project: row.project_id ? { id: row.project_id, name: row.project_name } : null,
+      ai: false,
+      ref: row.live ? row.task_id : null,
+    })),
+    ...edits.map((/** @type {any} */ row) => ({
+      id: `document:${row.id}:${iso(row.at)}`,
+      kind: 'document_edited',
+      at: iso(row.at),
+      title: row.title?.trim() || 'Untitled',
+      person: null,
+      project: null,
+      ai: Boolean(row.ai),
+      ref: row.id,
+    })),
+    ...created.map((/** @type {any} */ row) => ({
+      id: `document-created:${row.id}`,
+      kind: 'document_created',
+      at: iso(row.created_at),
+      title: row.title?.trim() || 'Untitled',
+      person: null,
+      project: null,
+      ai: false,
+      ref: row.id,
+    })),
+  ].sort((a, b) => (a.at === b.at ? (a.id < b.id ? 1 : -1) : a.at < b.at ? 1 : -1));
+  return { items: items.slice(0, MAX_ITEMS), truncated: items.length > MAX_ITEMS };
+}
+
+/**
+ * @param {import('postgres').Sql} sql @param {string} userId @param {URL} url
+ * @returns {Promise<Response>}
+ */
+export async function handleTimeline(sql, userId, url) {
+  const query = parseTimelineQuery(url);
+  if ('error' in query) return Response.json({ error: query.error }, { status: 400 });
+  return Response.json(await loadTimeline(sql, userId, query));
+}
