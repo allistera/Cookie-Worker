@@ -72,12 +72,14 @@ describe.skipIf(!hasTestDatabase())('Evening Edition', () => {
     await sql`INSERT INTO task_dependencies(user_id,task_id,blocker_id) VALUES (${owner},${blocked.id},${blocker.id})`;
     await sql`INSERT INTO task_items(user_id,content,due_date,due_time,time_zone) VALUES
      (${owner},'Existing','2025-03-31','09:00','Europe/London'),
+     (${owner},'Fixed offset','2025-03-31','15:30','+05:30'),
      (${owner},'Overseas','2025-04-01','00:00','Asia/Tokyo')`;
     const result = await review();
     expect(result.reminder).toEqual({ title: 'Electricity bill', date: '2025-04-03' });
     expect(result.candidates.map((row) => row.id)).toEqual([ready.id]);
     expect(result.reserved).toMatchObject([
       { dueTime: '09:00' },
+      { dueDate: '2025-03-31', dueTime: '11:00' },
       { dueDate: '2025-03-31', dueTime: '16:00' },
     ]);
     const plan = {
