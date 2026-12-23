@@ -54,6 +54,16 @@ describe.skipIf(!hasTestDatabase())('Evening Edition', () => {
         .status,
     ).toBe(400);
   });
+  it('shows a reopened promise even if its linked task was completed', async () => {
+    const thread = await insertThread(sql, { user_id: owner });
+    const message = await insertMessage(sql, { user_id: owner, thread_id: thread });
+    const [promise] =
+      await sql`INSERT INTO commitments(user_id,message_id,quote,status,due_on) VALUES
+      (${owner},${message},'Send notes','open','2025-04-01') RETURNING id`;
+    await sql`INSERT INTO task_items(user_id,content,source_commitment_id,completed_at) VALUES
+      (${owner},'Notes',${promise.id},now())`;
+    expect((await review()).reminder).toEqual({ title: 'Send notes', date: '2025-04-01' });
+  });
   it('prioritises bills, protects existing times and refuses a task changed after review', async () => {
     const [ready, blocked, blocker] =
       await sql`INSERT INTO task_items(user_id,content,due_date) VALUES
@@ -61,11 +71,15 @@ describe.skipIf(!hasTestDatabase())('Evening Edition', () => {
      (${owner},'Electricity bill','2025-04-03'),(${other},'Private payment','2025-03-31') RETURNING id`;
     await sql`INSERT INTO task_dependencies(user_id,task_id,blocker_id) VALUES (${owner},${blocked.id},${blocker.id})`;
     await sql`INSERT INTO task_items(user_id,content,due_date,due_time,time_zone) VALUES
-     (${owner},'Existing','2025-03-31','09:00','Europe/London')`;
+     (${owner},'Existing','2025-03-31','09:00','Europe/London'),
+     (${owner},'Overseas','2025-04-01','00:00','Asia/Tokyo')`;
     const result = await review();
     expect(result.reminder).toEqual({ title: 'Electricity bill', date: '2025-04-03' });
     expect(result.candidates.map((row) => row.id)).toEqual([ready.id]);
-    expect(result.reserved).toMatchObject([{ dueTime: '09:00' }]);
+    expect(result.reserved).toMatchObject([
+      { dueTime: '09:00' },
+      { dueDate: '2025-03-31', dueTime: '16:00' },
+    ]);
     const plan = {
       dueDate: '2025-03-31',
       dueTime: '10:00',

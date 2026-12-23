@@ -22,6 +22,11 @@ export async function eveningReview(sql, userId, url) {
         SELECT c.id, c.quote, c.due_on FROM commitments c
         JOIN messages m ON m.id=c.message_id LEFT JOIN message_ai ai ON ai.message_id=m.id
         WHERE c.user_id=${userId} AND c.status='open' AND ${visibleMail(sql, userId)}
+      ), timed AS (
+        SELECT ((t.due_date+t.due_time) AT TIME ZONE t.time_zone) AT TIME ZONE ${zone} AS local_start,
+          t.duration_minutes FROM task_items t, bounds b
+        WHERE t.user_id=${userId} AND t.completed_at IS NULL AND t.kind='task' AND t.due_time IS NOT NULL
+          AND t.due_date BETWEEN b.today-2 AND b.tomorrow+2
       ), reminders AS (
         SELECT t.content AS title, t.due_date AS due FROM task_items t, bounds b
         WHERE t.user_id=${userId} AND t.kind='task' AND t.completed_at IS NULL
@@ -29,7 +34,7 @@ export async function eveningReview(sql, userId, url) {
         UNION ALL
         SELECT p.quote, p.due_on FROM promises p, bounds b
         WHERE p.due_on BETWEEN b.tomorrow AND b.today+7 AND NOT EXISTS (
-          SELECT 1 FROM task_items t WHERE t.user_id=${userId} AND t.source_commitment_id=p.id)
+          SELECT 1 FROM task_items t WHERE t.user_id=${userId} AND t.source_commitment_id=p.id AND t.completed_at IS NULL)
       )
       SELECT
         (SELECT count(*)::int FROM task_activity a WHERE a.user_id=${userId} AND a.action='completed'
@@ -40,10 +45,9 @@ export async function eveningReview(sql, userId, url) {
         (SELECT count(*)::int FROM promises) AS outstanding,
         (SELECT json_build_object('title',title,'date',due) FROM reminders
           ORDER BY (title ~* '(^|[^[:alnum:]])(bills?|invoices?|payments?|rent|renewals?|pay)([^[:alnum:]]|$)') DESC, due, title LIMIT 1) AS reminder,
-        to_json(ARRAY(SELECT json_build_object('dueDate',t.due_date,'dueTime',to_char(t.due_time,'HH24:MI'),
-          'durationMinutes',t.duration_minutes)
-          FROM task_items t WHERE t.user_id=${userId} AND t.completed_at IS NULL AND t.kind='task'
-            AND t.due_date BETWEEN b.today AND b.tomorrow AND t.due_time IS NOT NULL)) AS reserved,
+        to_json(ARRAY(SELECT json_build_object('dueDate',local_start::date,'dueTime',to_char(local_start,'HH24:MI'),
+          'durationMinutes',duration_minutes) FROM timed
+          WHERE local_start::date BETWEEN b.today AND b.tomorrow ORDER BY local_start)) AS reserved,
         to_json(ARRAY(SELECT json_build_object('id',t.id,'content',t.content,'dueDate',t.due_date,
           'durationMinutes',t.duration_minutes)
           FROM task_items t WHERE t.user_id=${userId} AND t.completed_at IS NULL AND t.kind='task'
