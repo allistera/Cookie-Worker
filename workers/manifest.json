@@ -111,6 +111,12 @@
       }
     },
     {
+      "name": "file-indexer",
+      "tier": 1,
+      "healthUrl": null,
+      "secrets": { "BLOB_READ_WRITE_TOKEN": "BLOB_READ_WRITE_TOKEN" }
+    },
+    {
       "name": "cookie-web-automations",
       "tier": 2,
       "healthUrl": "https://automations-api.infinitywave.online/health",

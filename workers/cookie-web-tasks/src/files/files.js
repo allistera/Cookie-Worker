@@ -6,7 +6,7 @@ import { readFormBody, bodyErrorResponse } from '../../../../shared/read-body.js
 // and Document AI check ownership before reading the object.
 
 import { cleanText, fetchOwnedFolder } from '../documents/documents.js';
-import { containsPattern } from '../../../../shared/like-pattern.js';
+import { containsPattern, searchText } from '../../../../shared/like-pattern.js';
 import { validId } from '../../../../shared/pagination.js';
 import { queueObjectCleanup } from './objectCleanup.js';
 
@@ -120,7 +120,7 @@ export const FILE_SEARCH_LIMIT = 100;
 
 /**
  * GET /files?folder=<uuid|root> — the files of one folder.
- * GET /files?q=<words> — the files whose name contains the words, in any
+ * GET /files?q=<words> — files matching the name or indexed content, in any
  * case, from every folder, newest first: `{ files, truncated }`. A search
  * looks at no folder in particular, so `q` with `folder` is refused.
  *
@@ -140,7 +140,14 @@ export async function listFiles(sql, userId, url) {
       SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
              source_attachment_id, source_message_id
       FROM document_files
-      WHERE user_id = ${userId} AND name ILIKE ${search}
+      WHERE user_id = ${userId} AND (
+        name ILIKE ${search}
+        OR EXISTS (
+          SELECT FROM file_search_items i JOIN file_search_chunks c ON c.item_id = i.id
+          WHERE i.file_id = document_files.id
+            AND c.search @@ plainto_tsquery('simple', ${searchText(url.searchParams.get('q'))})
+        )
+      )
       ORDER BY created_at DESC, id DESC
       LIMIT ${FILE_SEARCH_LIMIT + 1}
     `;

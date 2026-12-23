@@ -1,5 +1,6 @@
-// Meilisearch ranks mail, documents and tasks. Calendar results come
+// Meilisearch ranks mail, documents and tasks. Calendar and file results come
 // directly from owned Postgres rows and share the scoped page.
+import { searchFiles } from './files.js';
 import { localNow, searchEvents } from './events.js';
 import { validDate } from '../../cookie-web-calendar/src/availabilityTime.js';
 import { hasMailOnlyFilters, parseFederatedSearchQuery, parseSearchQuery } from './queryParse.js';
@@ -29,7 +30,7 @@ const MAX_SCOPED_LIMIT = 50;
 // Verified mail pagination scans only the first 1,000 indexed hits. Reaching
 // this bound is reported separately from a confirmed end of results.
 const VERIFIED_MAIL_SCAN_CAP = 1000;
-const SCOPES = new Set(['all', 'mail', 'documents', 'tasks', 'events']);
+const SCOPES = new Set(['all', 'mail', 'documents', 'tasks', 'events', 'files']);
 
 /**
  * @typedef {{
@@ -370,16 +371,16 @@ function parseScopedOffset(url) {
  * @param {any[]} emailRows
  * @param {any[]} documentRows
  * @param {any[]} [taskRows]
- * @param {any[]} [eventRows]
+ * @param {any[]} [localRows]
  */
 export function mergeFederatedResults(
   hits,
   emailRows,
   documentRows,
   taskRows = [],
-  eventRows = [],
+  localRows = [],
 ) {
-  const eventsById = new Map(eventRows.map((row) => [row.id, row]));
+  const localById = new Map(localRows.map((row) => [`${row.type}/${row.id}`, row]));
   const emailsById = new Map(emailRows.map((row) => [row.id, row]));
   const documentsById = new Map(documentRows.map((row) => [row.id, row]));
   const tasksById = new Map(taskRows.map((row) => [row.id, row]));
@@ -387,7 +388,8 @@ export function mergeFederatedResults(
   return hits
     .map((hit) => {
       const indexUid = hit._federation?.indexUid;
-      if (indexUid === 'calendar_events') return eventsById.get(hit.id) ?? null;
+      if (indexUid === 'calendar_events') return localById.get('event/' + hit.id) ?? null;
+      if (indexUid === 'files') return localById.get('file/' + hit.id) ?? null;
       if (indexUid === MESSAGES_INDEX.name) {
         const row = emailsById.get(hit.id);
         return row ? { type: 'email', ...row } : null;
@@ -540,7 +542,7 @@ async function handleVerifiedMailPage(sql, userId, env, unit, query, limit, offs
  */
 async function handleScopedSearch(sql, userId, url, env, scope, deps) {
   if (!SCOPES.has(scope)) {
-    return invalidRequest('scope must be one of: all, mail, documents, tasks, events');
+    return invalidRequest('scope must be one of: all, mail, documents, tasks, events, files');
   }
   setSpanAttributes({ 'cookie.search.scope': scope, 'cookie.search.federated': true });
 
@@ -603,6 +605,7 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
   const eventFilters = Object.keys(spec.filters).every(
     (key) => key === 'before' || key === 'after',
   );
+  const wantsFiles = (scope === 'files' || scope === 'all') && !hasFilters;
   const wantsEvents = (scope === 'events' || scope === 'all') && eventFilters;
   if (wantsEvents && Object.values(spec.filters).some((value) => !validDate(value)))
     return invalidRequest('Invalid event date');
@@ -653,6 +656,7 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
     'cookie.search.legs': [
       ...units.map((unit) => unit.descriptor.name),
       ...(wantsEvents ? ['calendar_events'] : []),
+      ...(wantsFiles ? ['files'] : []),
     ].join(','),
   });
 
@@ -671,28 +675,38 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
         }),
       )
     : [];
-  if (scope === 'events') {
-    const results = events.slice(offset, offset + limit);
+  const files = wantsFiles
+    ? await timing.run('files', () => searchFiles(sql, userId, spec.text))
+    : [];
+  // Alternate local result types so either one can be found on the first page.
+  const localRows = [];
+  for (let i = 0; i < Math.max(events.length, files.length); i++) {
+    if (files[i]) localRows.push(files[i]);
+    if (events[i]) localRows.push(events[i]);
+  }
+  if (scope === 'events' || scope === 'files') {
+    const results = localRows.slice(offset, offset + limit);
     setSpanAttributes({
       'cookie.search.mode': 'keyword',
       'cookie.search.hits': results.length,
       'cookie.search.hydrated': results.length,
-      'cookie.search.estimated_total': events.length,
+      'cookie.search.estimated_total': localRows.length,
       'cookie.search.outcome': 'ok',
     });
     return timing.response(
-      Response.json({ query: q, results, estimatedTotalHits: events.length, limit, offset }),
+      Response.json({ query: q, results, estimatedTotalHits: localRows.length, limit, offset }),
     );
   }
 
-  // Slot one event after the first indexed hit in every group of four.
+  // Slot one local result after the first indexed hit in every group of four.
   // Work in raw hits before hydration so a stale id cannot shift the next
   // page. Once either side runs out, the other fills every remaining slot.
   // Read enough preceding ids to locate the actual end of the indexed
   // results. The estimated total can be wrong in either direction. The
-  // overlap is bounded by the number of events, even for a deep link.
-  const indexedOffset = Math.max(0, offset - events.length);
-  const preceding = offset - Math.min(events.length, Math.floor((offset + 2) / 4)) - indexedOffset;
+  // overlap is bounded by the number of local matches, even for a deep link.
+  const indexedOffset = Math.max(0, offset - localRows.length);
+  const preceding =
+    offset - Math.min(localRows.length, Math.floor((offset + 2) / 4)) - indexedOffset;
   const indexedLimit = limit + preceding;
   let federated;
   try {
@@ -708,20 +722,27 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
       }),
     );
   }
-  if (events.length) {
+  if (localRows.length) {
     let indexed = Math.min(preceding, federated.hits.length);
-    let eventIndex = offset - indexedOffset - indexed;
+    let localIndex = offset - indexedOffset - indexed;
     const hits = [];
     for (let position = offset; hits.length < limit; position++) {
-      if (eventIndex < events.length && (position % 4 === 1 || indexed >= federated.hits.length)) {
-        hits.push({ id: events[eventIndex++].id, _federation: { indexUid: 'calendar_events' } });
+      if (
+        localIndex < localRows.length &&
+        (position % 4 === 1 || indexed >= federated.hits.length)
+      ) {
+        const row = localRows[localIndex++];
+        hits.push({
+          id: row.id,
+          _federation: { indexUid: row.type === 'file' ? 'files' : 'calendar_events' },
+        });
       } else if (indexed < federated.hits.length) hits.push(federated.hits[indexed++]);
       else break;
     }
     const seen = indexedOffset + federated.hits.length;
     const total =
       federated.hits.length < indexedLimit ? seen : Math.max(seen, federated.estimatedTotalHits);
-    federated = { hits, estimatedTotalHits: total + events.length };
+    federated = { hits, estimatedTotalHits: total + localRows.length };
   }
   setSpanAttributes({
     'cookie.search.hits': federated.hits.length,
@@ -746,7 +767,13 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
     ]),
   );
 
-  const results = mergeFederatedResults(federated.hits, emailRows, documentRows, taskRows, events);
+  const results = mergeFederatedResults(
+    federated.hits,
+    emailRows,
+    documentRows,
+    taskRows,
+    localRows,
+  );
   setSpanAttributes({ 'cookie.search.hydrated': results.length, 'cookie.search.outcome': 'ok' });
 
   return timing.response(

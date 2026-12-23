@@ -672,7 +672,7 @@ describe('GET /search?scope=', () => {
       for (const limit of [1, 3, 8]) {
         const ids = [];
         for (let offset = 0; offset < 8; offset += limit) {
-          const sql = createMockSql([events, mail]);
+          const sql = createMockSql([events, [], mail]);
           const federatedSearch = mockFederatedSearch(async (_env, _units, page) => ({
             hits: mail.slice(page.offset, page.offset + page.limit),
             estimatedTotalHits: estimate,
@@ -998,8 +998,9 @@ describe('GET /search?scope=', () => {
       ],
       estimatedTotalHits: 2,
     }));
-    // Calendar candidates, then mail and document hydration.
+    // Calendar and file candidates, then mail and document hydration.
     const sql = createMockSql([
+      [],
       [],
       [{ id: 'm1', subject: 'Roof' }],
       [{ id: 'd1', title: 'Roof plan', tags: [], starred: false, updated_at: 1 }],
@@ -1086,8 +1087,9 @@ describe('GET /search?scope=', () => {
     );
 
     expect(response.status).toBe(503);
-    expect(sql).toHaveBeenCalledTimes(1);
+    expect(sql).toHaveBeenCalledTimes(2);
     expect(sql.calls[0].text).toContain('FROM calendar_events');
+    expect(sql.calls[1].text).toContain('FROM file_search_sources');
   });
 
   it('clamps limit to the max and falls back to defaults for junk input', async () => {

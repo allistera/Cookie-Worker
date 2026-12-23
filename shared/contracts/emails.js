@@ -116,6 +116,14 @@ const searchResult = z.discriminatedUnion('type', [
     updated_at: timestamp,
   }),
   object({
+    type: z.literal('file'),
+    id,
+    title: z.string(),
+    messageId: id.nullable(),
+    snippet: z.string(),
+    page: z.number().int().positive().nullable(),
+  }),
+  object({
     type: z.literal('event'),
     id: z.string(),
     title: z.string(),
@@ -136,7 +144,7 @@ const searchResult = z.discriminatedUnion('type', [
 ]);
 
 /**
- * GET /search?scope=all|mail|documents|tasks|events&q= — hydrated hits and live calendar matches. pagination=verified (mail, keyword)
+ * GET /search?scope=all|mail|documents|tasks|events|files&q= — hydrated hits and live calendar and file matches. pagination=verified (mail, keyword)
  * adds nextOffset and scanLimitReached.
  */
 export const searchResults = object({

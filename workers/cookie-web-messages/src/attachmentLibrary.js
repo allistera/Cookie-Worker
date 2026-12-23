@@ -1,11 +1,11 @@
 // The attachment library: every file the mailbox received or sent, newest
 // first, for the Email attachments folder in Cookie-Web's Documents area.
 //
-// Nothing is stored for it. Received and sent files are both rows of
+// Received and sent files are both rows of
 // `attachments` (a sent message keeps its files there too), so one read over
 // that table and its messages answers the whole list.
 
-import { containsPattern } from '../../../shared/like-pattern.js';
+import { containsPattern, searchText } from '../../../shared/like-pattern.js';
 import { isTransientDbError } from '../../../shared/transient-db.js';
 
 export const ATTACHMENT_PAGE_SIZE = 100;
@@ -30,7 +30,7 @@ const DIRECTIONS = new Set(['received', 'sent']);
  * backslashes so it reads the same in JavaScript and in SQL.
  *
  * `search` is a "contains" pattern (see containsPattern), looked for in the
- * file's name, its email's subject, and the people the list names for it: who
+ * file's name, its indexed text, its email's subject, and the people the list names for it: who
  * a received email is from, or who a sent one went to.
  *
  * The cursor's timestamp is bound as text: postgres.js would otherwise send it
@@ -42,10 +42,11 @@ const DIRECTIONS = new Set(['received', 'sent']);
  *   direction: 'received' | 'sent' | null,
  *   includeEmbedded: boolean,
  *   search: string | null,
+ *   text: string | null,
  *   cursor: {sentAt: string, id: string} | null,
  * }} options
  */
-function fetchAttachmentPage(sql, userId, { direction, includeEmbedded, search, cursor }) {
+function fetchAttachmentPage(sql, userId, { direction, includeEmbedded, search, text, cursor }) {
   return sql`
     SELECT a.id, a.filename, a.content_type, a.size_bytes,
            (a.blob_url IS NOT NULL) AS downloadable,
@@ -93,6 +94,11 @@ function fetchAttachmentPage(sql, userId, { direction, includeEmbedded, search, 
       AND (
         ${search}::text IS NULL
         OR concat_ws(chr(10), a.filename, m.subject, people.names) ILIKE ${search}
+        OR EXISTS (
+          SELECT FROM file_search_items i JOIN file_search_chunks c ON c.item_id = i.id
+          WHERE i.attachment_id = a.id
+            AND c.search @@ plainto_tsquery('simple', ${text})
+        )
       )
       AND (
         ${cursor?.sentAt ?? null}::text IS NULL
@@ -170,6 +176,7 @@ export async function getAttachmentLibrary(sql, userId, url) {
       direction,
       includeEmbedded: url.searchParams.get('embedded') === '1',
       search: containsPattern(url.searchParams.get('q')),
+      text: searchText(url.searchParams.get('q')),
       cursor,
     });
     const hasMore = rows.length > ATTACHMENT_PAGE_SIZE;
