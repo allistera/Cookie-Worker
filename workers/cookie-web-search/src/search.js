@@ -68,6 +68,7 @@ function invalidQuery(message) {
  * positive words or with -words runs keyword-only.
  * @param {{q: string, filter: string, positive: boolean, negated: boolean}} branch
  * @param {boolean} semantic
+ * @returns {import('../../../shared/meili.js').FederatedSearchUnit}
  */
 function mailUnit(branch, semantic) {
   return {
@@ -76,6 +77,21 @@ function mailUnit(branch, semantic) {
     filter: branch.filter,
     ...(semantic && branch.positive && !branch.negated ? {} : { semantic: false }),
   };
+}
+
+/**
+ * The mail units for a compiled query. When no branch has words to rank by,
+ * there is no relevance signal, so every branch sorts newest first (one
+ * branch or several: federation merges same-sort queries by that sort).
+ * @param {{q: string, filter: string, positive: boolean, negated: boolean}[]} branches
+ * @param {boolean} semantic
+ * @param {boolean} [recency] false leaves sorting to the caller
+ */
+function mailUnits(branches, semantic, recency = !branches.some((branch) => branch.positive)) {
+  return branches.map((branch) => ({
+    ...mailUnit(branch, semantic),
+    ...(recency ? { sort: ['sent_at:desc'] } : {}),
+  }));
 }
 
 // A failure retrieving indexed results is a 503 for
@@ -268,11 +284,7 @@ async function searchViaMeili(sql, userId, branches, env, semantic, deps) {
     } else {
       // OR across free text: one query per branch, merged by Meilisearch.
       const page = await timing.run('meili', () =>
-        deps.federatedSearch(
-          env,
-          branches.map((branch) => mailUnit(branch, semantic)),
-          { userId, limit: RESULTS },
-        ),
+        deps.federatedSearch(env, mailUnits(branches, semantic), { userId, limit: RESULTS }),
       );
       hits = page.hits;
     }
@@ -647,7 +659,7 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
     return invalidRequest('Invalid event date');
   const units = [];
   if (scope === 'mail' || scope === 'all') {
-    units.push(...plan.branches.map((branch) => mailUnit(branch, hybridMode)));
+    units.push(...mailUnits(plan.branches, hybridMode, false));
   }
   const wantsDocuments = Boolean(
     spec && (scope === 'documents' || (scope === 'all' && !hasMailOnlyFilters(spec.filters))),
@@ -675,15 +687,17 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
 
   // No free text means no relevance signal to sort by; fall back to
   // newest-first, mirroring the unscoped mail path's sort:['sent_at:desc']
-  // (searchViaMeili). Only safe with exactly one leg running — sent_at
+  // (searchViaMeili). Only safe with one index running — sent_at
   // (messages, epoch seconds) and updated_at (documents, epoch
   // milliseconds) are not cross-comparable, so scope=all with both legs
-  // still running gets no sort at all.
-  if (units.length === 1) {
-    const [unit] = units;
-    if (unit.descriptor === MESSAGES_INDEX && !plan.branches[0].positive)
-      unit.sort = ['sent_at:desc'];
-    if (unit.descriptor !== MESSAGES_INDEX && !spec?.text) unit.sort = ['updated_at:desc'];
+  // still running gets no sort at all. Several mail branches share sent_at,
+  // so they all sort by it.
+  const onlyMail = units.every((unit) => unit.descriptor === MESSAGES_INDEX);
+  if (onlyMail && !plan.branches.some((branch) => branch.positive)) {
+    for (const unit of units) unit.sort = ['sent_at:desc'];
+  }
+  if (units.length === 1 && units[0].descriptor !== MESSAGES_INDEX && !spec?.text) {
+    units[0].sort = ['updated_at:desc'];
   }
 
   setSpanAttributes({

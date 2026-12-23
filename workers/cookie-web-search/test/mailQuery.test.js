@@ -181,6 +181,18 @@ describe('planMailQuery: simple shape for the other search legs', () => {
     });
   });
 
+  it('looks inside brackets around a plain AND', () => {
+    expect(plan('(budget tag:Work) is:starred').simple).toEqual({
+      text: 'budget',
+      filters: { tag: 'Work', starred: true },
+    });
+  });
+
+  it('accepts a long query of plain words', () => {
+    const words = Array.from({ length: 120 }, (_, i) => `w${i}`).join(' ');
+    expect(plan(words).branches).toHaveLength(1);
+  });
+
   it.each(['a OR b', '-tag:x', 'is:unread', 'larger:1M', 'filename:pdf', 'tag:a tag:b'])(
     'is null for %s',
     (query) => {

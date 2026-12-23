@@ -1189,6 +1189,46 @@ describe('richer mail queries', () => {
     });
   });
 
+  it('sorts every branch newest first when no branch has words to rank by', async () => {
+    const federatedSearch = noHits();
+    await handleSearch(
+      createMockSql(),
+      USER_ID,
+      url(`?q=${encodeURIComponent('-newsletter OR -promo')}`),
+      ENV,
+      deps({ federatedSearch }),
+    );
+    expect(federatedSearch.mock.calls[0][1].map((unit) => unit.sort)).toEqual([
+      ['sent_at:desc'],
+      ['sent_at:desc'],
+    ]);
+
+    await handleSearch(
+      createMockSql([]),
+      USER_ID,
+      url(`?q=${encodeURIComponent('-newsletter OR -promo')}&scope=mail`),
+      ENV,
+      deps({ federatedSearch }),
+    );
+    expect(
+      federatedSearch.mock.calls[1][1].every((unit) => unit.sort?.[0] === 'sent_at:desc'),
+    ).toBe(true);
+  });
+
+  it('leaves mail unsorted when documents also run under scope=all', async () => {
+    const federatedSearch = noHits();
+    await handleSearch(
+      createMockSql([]),
+      USER_ID,
+      url(`?q=${encodeURIComponent('tag:Work')}&scope=all`),
+      ENV,
+      deps({ federatedSearch }),
+    );
+    const units = federatedSearch.mock.calls[0][1];
+    expect(units.map((unit) => unit.descriptor)).toEqual([MESSAGES_INDEX, DOCUMENTS_INDEX]);
+    expect(units.every((unit) => unit.sort === undefined)).toBe(true);
+  });
+
   it('answers a malformed query with its message and code, on both endpoints', async () => {
     for (const query of ['?q=invoice+OR', '?q=invoice+OR&scope=all']) {
       const response = await handleSearch(createMockSql(), USER_ID, url(query), ENV, deps());

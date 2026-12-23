@@ -30,7 +30,6 @@
 import { escapeFilter, folderFilterParts } from '../../../shared/meili.js';
 
 export const MAX_BRANCHES = 8;
-const MAX_TERMS = 60;
 const MAX_DEPTH = 20;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SIZE_RE = /^(\d+(?:\.\d+)?)(b|kb?|mb?|gb?)?$/i;
@@ -196,8 +195,6 @@ export function parseMailQuery(raw) {
   const unknownOperators = [];
   try {
     const tokens = tokenize(raw);
-    if (tokens.filter((t) => t.kind === 'term').length > MAX_TERMS)
-      throw new QueryError(`Use at most ${MAX_TERMS} search terms.`);
     let pos = 0;
     let depth = 0;
 
@@ -365,7 +362,10 @@ const TOO_MANY = 'This search has too many OR alternatives. Simplify it.';
  * @param {Node} ast
  */
 function legacyQuery(ast) {
-  const leaves = ast.type === 'and' ? ast.children : [ast];
+  // Brackets around part of a plain AND make a nested and node; flatten it.
+  /** @type {(node: Node) => Node[]} */
+  const flatten = (node) => (node.type === 'and' ? node.children.flatMap(flatten) : [node]);
+  const leaves = flatten(ast);
   /** @type {Record<string, any>} */
   const filters = {};
   const text = [];
