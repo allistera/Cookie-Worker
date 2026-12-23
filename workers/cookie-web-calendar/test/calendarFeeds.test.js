@@ -250,3 +250,15 @@ describe('read-only feed HTTP behaviour', () => {
     expect(await response.text()).toBe('');
   });
 });
+
+it('exports the first matching weekday, cadence and original skipped wall time', () => {
+  const text = serializeCalendar('Work', [
+    { ...event, recurrenceRule: 'MONTHLY;BYDAY=-1FR', excludedDates: ['2026-03-27'] },
+    { ...event, id: 'alt', recurrenceRule: 'WEEKLY;INTERVAL=2;BYDAY=MO,WE' },
+  ]);
+  expect(text).toContain('DTSTART:20260227T093000');
+  expect(text).toContain('RRULE:FREQ=MONTHLY;BYDAY=-1FR');
+  expect(text).toContain('EXDATE:20260327T093000');
+  expect(text).toContain('DTSTART:20260209T093000');
+  expect(text).toContain('RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE');
+});

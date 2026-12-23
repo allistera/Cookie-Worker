@@ -21,6 +21,7 @@ test('uses real minutes across midnight and DST, and checks each recurrence', ()
   };
   const now = Date.parse('2026-05-31T22:55Z');
   expect(dueReminders([event], now)).toMatchObject([{ occurrence_date: '2026-06-01' }]);
+  expect(dueReminders([{ ...event, excluded_dates: ['2026-06-01'] }], now)).toEqual([]);
   for (const minutes of [-1, 5, 1440, 10080]) {
     expect(dueReminders([event], now + minutes * 60000)).toEqual([]);
   }

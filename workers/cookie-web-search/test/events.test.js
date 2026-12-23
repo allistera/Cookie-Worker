@@ -58,3 +58,24 @@ test('a current all-day event stays upcoming and the cap follows expansion', asy
     await searchEvents(sql, 'user', { now, text: 'holiday', direction: 'future' }),
   ).toMatchObject([{ id: 'holiday' }]);
 });
+
+test('looks past a skipped fortnightly meeting when finding the next one', async () => {
+  const sql = createMockSql([
+    [
+      {
+        id: 'a',
+        title: 'Review',
+        date: '2026-06-01',
+        start: '09:00',
+        recurrenceRule: 'WEEKLY;INTERVAL=2',
+        excludedDates: ['2026-06-15'],
+      },
+    ],
+  ]);
+  const hits = await searchEvents(sql, 'user', {
+    now: '2026-06-02T09:00',
+    text: 'Review',
+    direction: 'future',
+  });
+  expect(hits.map((e) => e.id)).toEqual(['a:2026-06-29']);
+});

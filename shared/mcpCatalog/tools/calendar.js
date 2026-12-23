@@ -1,3 +1,4 @@
+import { parseRecurrenceRule } from '../../../workers/cookie-web-calendar/src/recurrence.js';
 import * as z from 'zod';
 import { ToolInputError } from '../results.js';
 import { provided, READ_ONLY } from './common.js';
@@ -14,10 +15,6 @@ const GOOGLE_ALL_DAY_ROW = /@\d{4}-\d{2}-\d{2}$/;
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
 const OCCURRENCE_ID = /^[^:]+:(\d{4}-\d{2}-\d{2})$/;
-// The stored rule is the calendar API's own small format (see
-// cookie-web-calendar/src/recurrence.js), not RFC 5545.
-const RECURRENCE_RULE =
-  /^(DAILY|WEEKLY|MONTHLY|YEARLY)(?:;BYDAY=([A-Z,]+))?(?:;UNTIL=(\d{4}-\d{2}-\d{2}))?$/;
 const REPEATS = /** @type {const} */ (['none', 'daily', 'weekly', 'monthly', 'yearly']);
 const WEEKDAYS = /** @type {const} */ (['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']);
 const TONES = /** @type {const} */ (['default', 'dark', 'conflict', 'accepted', 'suggested']);
@@ -67,6 +64,18 @@ const eventFields = z.object({
   description: z.string().max(8000).optional(),
   location: z.string().max(200).optional(),
   repeat: z.enum(REPEATS).default('none'),
+  repeatInterval: z
+    .number()
+    .int()
+    .min(1)
+    .max(12)
+    .optional()
+    .describe('Weeks between weekly repeats'),
+  repeatMonthly: z
+    .string()
+    .regex(/^(-1|[1-4])(MO|TU|WE|TH|FR|SA|SU)$/)
+    .optional()
+    .describe('Monthly weekday e.g. -1FR for last Friday'),
   repeatUntil: date.nullable().optional().describe('Last date of the series, YYYY-MM-DD'),
   repeatDays: z
     .array(z.enum(WEEKDAYS))
@@ -102,12 +111,14 @@ function toEventBody(fields) {
  * @param {unknown} rule
  */
 function decodeRecurrence(rule) {
-  const match = typeof rule === 'string' ? rule.match(RECURRENCE_RULE) : null;
+  const match = parseRecurrenceRule(rule);
   if (!match) return { repeat: 'none', repeatUntil: null, repeatDays: null };
   return {
-    repeat: match[1].toLowerCase(),
-    repeatUntil: match[3] ?? null,
-    repeatDays: match[2] ? match[2].split(',') : null,
+    repeat: match.freq.toLowerCase(),
+    repeatUntil: match.until,
+    repeatDays: match.byday,
+    ...(match.interval > 1 ? { repeatInterval: match.interval } : {}),
+    ...(match.monthly ? { repeatMonthly: match.monthly } : {}),
   };
 }
 
@@ -201,6 +212,8 @@ export const tools = [
             tone: z.string().nullable().optional(),
             recurrenceRule: z.string().nullable().optional(),
             repeat: z.enum(REPEATS),
+            repeatInterval: z.number().optional(),
+            repeatMonthly: z.string().optional(),
             repeatUntil: z.string().nullable(),
             repeatDays: z.array(z.string()).nullable(),
             allDay: z.boolean().optional(),

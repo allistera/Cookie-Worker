@@ -1,6 +1,6 @@
 import ical from 'node-ical';
 import { allowRequest } from '../../../shared/rate-limit.js';
-import { expandEventsPage } from './recurrence.js';
+import { expandEventsPage, parseRecurrenceRule } from './recurrence.js';
 import {
   calendarSubscriptionAllowlist,
   fetchIcs,
@@ -83,10 +83,7 @@ export function nativeBusyIntervals(rows, body, window) {
       !Number.isInteger(row.duration) ||
       row.duration <= 0 ||
       row.duration * 60_000 > MAX_DURATION ||
-      (row.recurrenceRule &&
-        !/^(DAILY|WEEKLY|MONTHLY|YEARLY)(?:;BYDAY=(?:SU|MO|TU|WE|TH|FR|SA)(?:,(?:SU|MO|TU|WE|TH|FR|SA)){0,6})?(?:;UNTIL=\d{4}-\d{2}-\d{2})?$/.test(
-          row.recurrenceRule,
-        ))
+      (row.recurrenceRule && !parseRecurrenceRule(row.recurrenceRule))
     )
       throw new Error('Unknown event timing');
     const until = row.recurrenceRule?.match(/;UNTIL=(.*)$/)?.[1];
@@ -355,7 +352,7 @@ export async function calendarAvailability(sql, userId, body, env, request = req
   if (nativeIds.length) {
     try {
       const rows = await sql`
-        SELECT id, event_date AS date, start_time AS start, duration_minutes AS duration, recurrence_rule AS "recurrenceRule", all_day AS "allDay"
+        SELECT id, event_date AS date, start_time AS start, duration_minutes AS duration, recurrence_rule AS "recurrenceRule",excluded_dates AS "excludedDates", all_day AS "allDay"
         FROM calendar_events WHERE user_id = ${userId} AND calendar::text = ANY(${nativeIds}::text[])
           AND (recurrence_rule IS NOT NULL OR event_date BETWEEN ${addDays(body.from, -32)} AND ${addDays(body.to, 2)})
         LIMIT ${MAX_ROWS + 1}

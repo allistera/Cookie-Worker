@@ -6,7 +6,7 @@ import {
   validTimeZone,
   wallClock,
 } from '../../cookie-web-calendar/src/availabilityTime.js';
-import { expandEventsPage } from '../../cookie-web-calendar/src/recurrence.js';
+import { expandEventsPage, parseRecurrenceRule } from '../../cookie-web-calendar/src/recurrence.js';
 
 /** @param {unknown} zone @param {Date} [now] */
 export function localNow(zone, now = new Date()) {
@@ -29,13 +29,13 @@ function starts(event) {
  */
 function nearby(row, anchor) {
   if (!row.recurrenceRule) return [row];
-  const until = row.recurrenceRule.split('UNTIL=')[1];
+  const rule = parseRecurrenceRule(row.recurrenceRule);
+  if (!rule) return [];
+  const { until, interval, freq } = rule;
   const centre = anchor < row.date ? row.date : until && anchor > until ? until : anchor;
-  const span = row.recurrenceRule.startsWith('YEARLY')
-    ? 366
-    : row.recurrenceRule.startsWith('MONTHLY')
-      ? 31
-      : 7;
+  const gap =
+    freq === 'YEARLY' ? 366 : freq === 'MONTHLY' ? 35 : freq === 'WEEKLY' ? 7 * interval : 1;
+  const span = gap * (1 + (row.excludedDates?.length ?? 0));
   return expandEventsPage([row], undefined, {
     from: addDays(centre, -span),
     to: addDays(centre, span),
@@ -67,7 +67,7 @@ export async function searchEvents(sql, userId, { text, now, after, before, dire
     WITH matching AS (
       SELECT id, title, location, event_date AS date, start_time AS start,
              (all_day OR (start_time = '00:00' AND duration_minutes >= 1440)) AS "allDay",
-             recurrence_rule AS "recurrenceRule"
+             recurrence_rule AS "recurrenceRule",excluded_dates AS "excludedDates"
       FROM calendar_events
       WHERE user_id = ${userId}
         AND event_date < ${end}
