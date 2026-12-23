@@ -33,6 +33,7 @@ import {
   listTaskTemplates,
   saveTaskTemplate,
 } from './taskTemplates.js';
+import { eveningReview } from './evening.js';
 import { getTasks, postTasks } from './tasks.js';
 
 /**
@@ -121,6 +122,7 @@ export const taskRoutes = {
   'GET /task-comments/:id/attachment': ({ sql, userId, env, params }) =>
     getTaskCommentAttachment(sql, userId, params.id, env),
 
+  'GET /tasks/evening': ({ sql, userId, url }) => eveningReview(sql, userId, url),
   'GET /tasks': ({ sql, userId, url }) => getTasks(sql, userId, url),
   'POST /tasks': async ({ sql, userId, env, body }) => postTasks(sql, userId, await body(), env),
 };

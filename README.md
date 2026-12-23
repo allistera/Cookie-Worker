@@ -159,6 +159,17 @@ A source deletion cascades to its chunks. `POST /chat` includes up to five
 untrusted excerpts and streams file citations. The mail-only `POST /ask` also
 uses attachments. The file and attachment pickers include content matches.
 
+## AI Today evening review
+
+`GET /tasks/evening?date=YYYY-MM-DD&timeZone=Europe/London` reads local-day task
+completions, received mail marked Done, open commitments and the next dated
+reminder from open tasks and promises. It prioritises bills and payments over
+other deadlines within seven days. The browser combines reserved task times
+and up to 50 untimed tasks due by tomorrow with the calendar. Planning uses
+`PATCH /task-items` with `ifOpen`, `ifDueDate` and `ifUnscheduled` to avoid
+moving changed, blocked, timed or recurring tasks. Deploy `cookie-web-tasks`.
+No additional cron, migration or model call is needed.
+
 ## Smart Snooze
 
 Migration 0151 adds an optional condition to a received message. Deploy

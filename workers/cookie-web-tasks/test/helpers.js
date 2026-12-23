@@ -44,6 +44,9 @@ export function createMockSql(results = []) {
     // larger query, not round trips of their own: like the real driver,
     // building one neither reaches the database nor uses up a result.
     const text = strings.join('?');
+    // The optional Plan Tomorrow guard nests the blocker check in UPDATE.
+    if (!text || text.startsWith('AND t.completed_at IS NULL AND t.due_time IS NULL'))
+      return { __fragment: text || ' ' };
     if (
       text.includes('task_dependencies') &&
       /^\s*(COALESCE\(\(|EXISTS \(|\(t\.completed_at IS NULL AND EXISTS)/.test(text)
