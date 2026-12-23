@@ -60,6 +60,7 @@ function validEventFields(body, { maxDescription = MAX_DESCRIPTION } = {}) {
   const tone = body.tone === null || body.tone === undefined ? null : String(body.tone);
   const repeat = String(body.repeat ?? 'none');
   const repeatUntil = String(body.repeatUntil ?? '') || null;
+  const buffers = [body.prepMinutes, body.travelBeforeMinutes, body.travelAfterMinutes];
   const repeatDaysRaw = Array.isArray(body.repeatDays) ? body.repeatDays : null;
 
   if (
@@ -69,6 +70,9 @@ function validEventFields(body, { maxDescription = MAX_DESCRIPTION } = {}) {
     !validTime(start) ||
     duration <= 0 ||
     duration > MAX_DURATION_MINUTES ||
+    buffers.some(
+      (value) => value !== undefined && (!Number.isInteger(value) || value < 0 || value > 720),
+    ) ||
     !(validId(calendar) || LEGACY_CALENDAR_NAMES.has(calendar) || isGoogleId(calendar)) ||
     (tone !== null && !ALLOWED_TONES.has(tone)) ||
     (location && location.length > MAX_LOCATION) ||
@@ -96,7 +100,13 @@ function validEventFields(body, { maxDescription = MAX_DESCRIPTION } = {}) {
     body.repeatMonthly,
   );
   const allDay = body.allDay === true && start === '00:00' && duration % 1440 === 0;
+  if ((allDay || isGoogleId(calendar) || isGoogleId(body.id)) && buffers.some(Boolean)) return null;
   return {
+    // An older client omitting the fields on PATCH preserves the existing
+    // values. Explicit zero removes a buffer. All-day events have none.
+    prepMinutes: allDay ? 0 : (body.prepMinutes ?? null),
+    travelBeforeMinutes: allDay ? 0 : (body.travelBeforeMinutes ?? null),
+    travelAfterMinutes: allDay ? 0 : (body.travelAfterMinutes ?? null),
     title,
     description,
     location,
@@ -150,6 +160,8 @@ async function fetchNormalizedEvents(sql, userId, range, calendar) {
   return sql`
     SELECT ce.id, ce.title, ce.description, ce.location, ce.event_date AS date,
            ce.start_time AS start, ce.duration_minutes AS duration,
+           ce.prep_minutes AS "prepMinutes", ce.travel_before_minutes AS "travelBeforeMinutes",
+           ce.travel_after_minutes AS "travelAfterMinutes",
            COALESCE(c.id::text, ce.calendar::text) AS calendar, ce.tone,
            ce.excluded_dates AS "excludedDates", ce.recurrence_rule AS "recurrenceRule", ce.all_day AS "allDay",
            ce.is_auto_scheduled AS "autoScheduled"
@@ -298,12 +310,16 @@ async function createNativeEvent(sql, userId, body) {
   // verifyAccessToken and this insert, without re-deriving userId via email.
   const [event] = await sql`
     INSERT INTO calendar_events
-      (user_id, title, description, location, event_date, start_time, duration_minutes, calendar, tone, recurrence_rule, all_day)
+      (user_id, title, description, location, event_date, start_time, duration_minutes, calendar, tone, recurrence_rule, all_day,
+       prep_minutes, travel_before_minutes, travel_after_minutes)
     SELECT ${userId}, ${fields.title}, ${fields.description}, ${fields.location}, ${fields.date},
-           ${fields.start}, ${fields.duration}, ${calendar.id}, ${fields.tone}, ${fields.recurrenceRule}, ${fields.allDay}
+           ${fields.start}, ${fields.duration}, ${calendar.id}, ${fields.tone}, ${fields.recurrenceRule}, ${fields.allDay},
+           ${fields.prepMinutes ?? 0}, ${fields.travelBeforeMinutes ?? 0}, ${fields.travelAfterMinutes ?? 0}
     WHERE EXISTS (SELECT 1 FROM users WHERE id = ${userId})
     RETURNING id, title, description, location, event_date AS date, start_time AS start,
               duration_minutes AS duration, calendar, tone, recurrence_rule AS "recurrenceRule", all_day AS "allDay",
+              prep_minutes AS "prepMinutes", travel_before_minutes AS "travelBeforeMinutes",
+              travel_after_minutes AS "travelAfterMinutes",
               is_auto_scheduled AS "autoScheduled"
   `;
   if (!event) {
@@ -332,6 +348,8 @@ async function changeOccurrence(sql, userId, occurrenceId, replacement) {
   return sql.begin(async (tx) => {
     const [master] = await tx`
       SELECT ce.id, ce.event_date AS date, ce.start_time AS start,
+             ce.prep_minutes AS "prepMinutes", ce.travel_before_minutes AS "travelBeforeMinutes",
+             ce.travel_after_minutes AS "travelAfterMinutes",
              ce.recurrence_rule AS "recurrenceRule", ce.excluded_dates AS "excludedDates",
              c.subscription_url IS NOT NULL AS "isSubscribed"
       FROM calendar_events ce JOIN calendars c ON c.id=ce.calendar AND c.user_id=ce.user_id
@@ -343,7 +361,16 @@ async function changeOccurrence(sql, userId, occurrenceId, replacement) {
     if (page.events[0]?.id !== occurrenceId) {
       return Response.json({ error: 'This occurrence no longer exists.' }, { status: 409 });
     }
-    const created = replacement ? await createNativeEvent(tx, userId, replacement) : null;
+    const inherited = replacement?.allDay
+      ? {}
+      : {
+          prepMinutes: master.prepMinutes,
+          travelBeforeMinutes: master.travelBeforeMinutes,
+          travelAfterMinutes: master.travelAfterMinutes,
+        };
+    const created = replacement
+      ? await createNativeEvent(tx, userId, { ...inherited, ...replacement })
+      : null;
     if (created && !created.ok) return created;
     await tx`UPDATE calendar_events SET excluded_dates=array_append(excluded_dates,${date}),updated_at=now()
       WHERE id=${id} AND user_id=${userId}`;
@@ -408,11 +435,16 @@ export async function updateEvent(sql, userId, body, env = /** @type {any} */ ({
         recurrence_rule = ${fields.recurrenceRule},
         excluded_dates = CASE WHEN ${fields.recurrenceRule}::text IS NULL THEN '{}'::text[] ELSE ce.excluded_dates END,
         all_day = ${fields.allDay},
+        prep_minutes = COALESCE(${fields.prepMinutes}, ce.prep_minutes),
+        travel_before_minutes = COALESCE(${fields.travelBeforeMinutes}, ce.travel_before_minutes),
+        travel_after_minutes = COALESCE(${fields.travelAfterMinutes}, ce.travel_after_minutes),
         updated_at = now()
     WHERE ce.id = ${id} AND ce.user_id = ${userId}
     RETURNING ce.id, ce.title, ce.description, ce.location, ce.event_date AS date,
               ce.start_time AS start, ce.duration_minutes AS duration, ce.calendar, ce.tone,
               ce.recurrence_rule AS "recurrenceRule", ce.all_day AS "allDay",
+              ce.prep_minutes AS "prepMinutes", ce.travel_before_minutes AS "travelBeforeMinutes",
+              ce.travel_after_minutes AS "travelAfterMinutes",
               ce.is_auto_scheduled AS "autoScheduled"
   `;
   if (!event) {

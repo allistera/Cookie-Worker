@@ -52,6 +52,31 @@ describe.skipIf(!hasTestDatabase())('calendar Worker contracts on PostgreSQL', (
     expect(body.events).toContainEqual(expect.objectContaining({ seriesDate: '2026-03-02' }));
   });
 
+  it('keeps appointment times intact and preserves omitted buffers on older clients', async () => {
+    const [calendar] = await sql`
+      INSERT INTO calendars (user_id, name, color) VALUES (${USER}, 'Trips', '#1a73e8') RETURNING id`;
+    const fields = {
+      calendar: calendar.id,
+      date: '2026-05-01',
+      title: 'Visit',
+      start: '10:15',
+      duration: 45,
+    };
+    const buffers = { prepMinutes: 10, travelBeforeMinutes: 15, travelAfterMinutes: 30 };
+    const { event } = await (await createEvent(sql, USER, { ...fields, ...buffers })).json();
+    expect(event).toMatchObject({ ...fields, ...buffers });
+    const edited = await updateEvent(sql, USER, { ...fields, id: event.id, travelAfterMinutes: 0 });
+    expect(await edited.json()).toMatchObject({ event: { ...buffers, travelAfterMinutes: 0 } });
+    const url = new URL('https://calendar.example/calendar-events?from=2026-05-01&to=2026-05-01');
+    const body = await expectContractResponse(
+      'calendarEvents.list',
+      await listEvents(sql, USER, url),
+    );
+    expect(body.events).toContainEqual(
+      expect.objectContaining({ ...fields, ...buffers, travelAfterMinutes: 0 }),
+    );
+  });
+
   it('detaches only a real, owned occurrence and preserves the rest of the series', async () => {
     const [calendar] = await sql`
       INSERT INTO calendars (user_id, name, color) VALUES (${USER}, 'Reviews', '#1a73e8') RETURNING id`;
@@ -66,6 +91,7 @@ describe.skipIf(!hasTestDatabase())('calendar Worker contracts on PostgreSQL', (
       ...fields,
       repeat: 'monthly',
       repeatMonthly: '-1FR',
+      prepMinutes: 25,
     });
     expect(create.status).toBe(201);
     const { event } = await create.json();
@@ -85,6 +111,7 @@ describe.skipIf(!hasTestDatabase())('calendar Worker contracts on PostgreSQL', (
         id: expect.not.stringMatching(event.id),
         date: move.date,
         start: move.start,
+        prepMinutes: 25,
         recurrenceRule: null,
       },
     });
