@@ -1,7 +1,8 @@
 // Provider delivery and local history are separate durable outcomes. No
 // transaction spans network I/O, and every retry uses the first frozen payload.
+// The provider has no idempotency key, so a delivery is attempted again only
+// when the last attempt certainly sent nothing (deferDelivery, `not_sent`).
 const DELIVERY_LEASE_MS = 120_000;
-const DELIVERY_MAX_ATTEMPTS = 5;
 
 export class DeliveryError extends Error {
   /** @param {string} code */
@@ -103,12 +104,13 @@ export async function claimDelivery(sql, delivery) {
     if (row.claimed_at && new Date(row.claimed_at).getTime() > now - DELIVERY_LEASE_MS) {
       return { error: 'DELIVERY_PENDING' };
     }
-    if (
-      (row.retry_until && new Date(row.retry_until).getTime() <= now) ||
-      row.attempts >= DELIVERY_MAX_ATTEMPTS
-    ) {
+    // A counted attempt without a receipt may have gone out: its request died,
+    // or its answer never arrived. Sending again could deliver a second copy.
+    const unconfirmed = row.attempts > 0;
+    if (unconfirmed || (row.retry_until && new Date(row.retry_until).getTime() <= now)) {
       await tx`UPDATE outbound_deliveries SET status = 'uncertain',
-        claimed_at = NULL, claim_token = NULL, last_error = 'confirmation_window_ended',
+        claimed_at = NULL, claim_token = NULL,
+        last_error = ${unconfirmed ? 'attempt_unconfirmed' : 'confirmation_window_ended'},
         updated_at = now() WHERE id = ${row.id}`;
       return { error: 'DELIVERY_UNCERTAIN' };
     }
@@ -138,17 +140,14 @@ export async function acceptDelivery(sql, row, providerId) {
   return accepted;
 }
 
-// `not_sent` means the attempt stopped before the provider was called (an
-// attachment could not be read, or the isolate's payload slot stayed busy):
-// the claim is released and the attempt it counted is given back.
+// `not_sent` means nothing went out: the attempt stopped before the provider
+// was called (an attachment could not be read, or the isolate's payload slot
+// stayed busy), or the provider turned it away for now (a sending limit). The
+// claim is released and the attempt it counted is given back.
 /** @param {any} sql @param {any} row @param {string} outcome */
 export async function deferDelivery(sql, row, outcome) {
   const status =
-    outcome === 'uncertain' || (outcome === 'rejected' && row.attempts > 1)
-      ? 'uncertain'
-      : outcome === 'rejected'
-        ? 'rejected'
-        : 'sending';
+    outcome === 'rejected' ? 'rejected' : outcome === 'not_sent' ? 'sending' : 'uncertain';
   const refundedAttempts = outcome === 'not_sent' ? 1 : 0;
   await sql.begin(async (/** @type {any} */ tx) => {
     await tx`UPDATE outbound_deliveries SET status = ${status},

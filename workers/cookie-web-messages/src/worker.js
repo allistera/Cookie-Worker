@@ -21,7 +21,6 @@ import {
 } from './messages.js';
 import { attemptAiUnsubscribe } from './aiUnsubscribe.js';
 import { syncMessageToMeili, syncMessagesToMeili } from '../../../shared/meiliSync.js';
-import { sendEmail } from './resend.js';
 import { requestPublicHttps } from '../../../shared/safe-https.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
 
@@ -166,9 +165,9 @@ const router = createRouter(
       const { sql, userId, env } = context;
       return postMessage(sql, userId, await context.body(), {
         requestPublicHttps,
-        resendApiKey: env.RESEND_API_KEY,
         emailFrom: env.EMAIL_FROM,
-        sendEmail,
+        // Unbound today, so a mailto unsubscribe is handed to the client.
+        email: env.EMAIL,
         // Without an OpenAI key the AI tier is absent and link-only senders
         // keep getting the manual fallback.
         aiUnsubscribe: env.OPENAI_API_KEY

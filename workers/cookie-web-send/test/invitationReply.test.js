@@ -70,7 +70,7 @@ function services() {
  * @param {any} [result]
  * @returns {any}
  */
-function delivery(result = { resendId: 'provider-1', messageUuid: 'sent-1', inserted: true }) {
+function delivery(result = { providerId: 'provider-1', messageUuid: 'sent-1', inserted: true }) {
   return vi.fn(async (..._args) => result);
 }
 
@@ -476,7 +476,7 @@ describe('POST /send/invitation-reply', () => {
     const sql = createMockSql([[stored], QUOTA, [], [recorded], CALENDAR, [], [EVENT]]);
     const svc = services();
     const response = await handleInvitationReply(sql, USER, request(answer()), svc, {
-      deliver: delivery({ resendId: 'provider-1', messageUuid: 'sent-1', inserted: false }),
+      deliver: delivery({ providerId: 'provider-1', messageUuid: 'sent-1', inserted: false }),
       now: () => NOW,
     });
     expect((await response.json()).sent).toBe(true);

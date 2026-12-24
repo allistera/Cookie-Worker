@@ -414,7 +414,7 @@ async function markScheduledSendFailed(sql, id, error, attempts = null) {
 // database refuses that last write. Reports the sent copy's id alongside the
 // outcome, but only when this attempt is the one that inserted it, so
 // handleFlush can index the batch in one go and a replay (an expired lease
-// redelivered under the same idempotency key) indexes nothing new.
+// whose mail had already gone out) indexes nothing new.
 //
 // Once the provider has accepted the mail the row is recorded as sent, even
 // when the sent copy cannot be stored: leaving it leased would have the flush
@@ -459,8 +459,8 @@ export async function deliverScheduledSend(sql, row, services) {
   // Nor can it double-charge a slot that still counts: the quota is a
   // per-minute window, and a lease only expires after
   // SCHEDULED_SEND_LEASE_MINUTES, so any earlier claim is in a window that
-  // has already rolled over. A redelivery the provider deduplicates gives its
-  // slot back below.
+  // has already rolled over. A replay that finds its stored copy gives its slot
+  // back below.
   const quota = await claimOutboundEmailQuota(sql, row.user_id);
   if (!quota.authorized) {
     await markScheduledSendFailed(sql, row.id, 'Mailbox access is not provisioned');
@@ -495,16 +495,16 @@ export async function deliverScheduledSend(sql, row, services) {
         ...message,
         idempotencyKey: `scheduled-send/${row.id}`,
         // The receipt URL is part of the provider payload, so it must remain
-        // stable when an expired lease retries with the same idempotency key.
+        // stable when an expired lease resumes the same delivery.
         readReceiptToken: row.id,
       },
       services,
     );
   } catch (err) {
     if (err instanceof DeliveryError && err.code === 'DELIVERY_NOT_SENT') {
-      // Stopped before the provider was called (an attachment could not be
-      // read, or another attachment send held this isolate's payload slot):
-      // the row goes back without spending an attempt or its quota slot.
+      // Nothing went out (an attachment could not be read, another attachment
+      // send held this isolate's payload slot, or a sending limit was hit): the
+      // row goes back without spending an attempt or its quota slot.
       await refundOutboundEmailQuota(sql, row.user_id);
       await sql`UPDATE scheduled_sends SET status = 'pending', claimed_at = NULL,
         retry_at = now() + interval '15 minutes', last_error = ${err.message} WHERE id = ${row.id}`;
@@ -556,7 +556,7 @@ export async function deliverScheduledSend(sql, row, services) {
             row.user_id,
             {
               ...message,
-              resendId: delivered.resendId,
+              providerId: delivered.providerId,
               readReceiptToken: buildReadReceiptUrl(row.id) ? row.id : null,
             },
             services,
@@ -572,13 +572,12 @@ export async function deliverScheduledSend(sql, row, services) {
         `scheduled send ${row.id} delivered but its sent copy could not be stored:`,
         /** @type {Error} */ (err).message,
       );
-      note = `Sent as provider message ${delivered.resendId}, but the sent copy could not be saved`;
+      note = `Sent as provider message ${delivered.providerId}, but the sent copy could not be saved`;
     }
   }
 
-  // The provider id already had a stored copy: an expired lease redelivered
-  // mail that went out the first time, the provider sent nothing new under the
-  // stable idempotency key, and the slot claimed above goes back.
+  // The provider id already had a stored copy: an expired lease resumed mail
+  // that went out the first time, and the slot claimed above goes back.
   if (messageUuid && !inserted) await refundOutboundEmailQuota(sql, row.user_id);
 
   // Independent of how the bookkeeping below goes: the copy is in Postgres, so
@@ -594,8 +593,8 @@ export async function deliverScheduledSend(sql, row, services) {
     return { status: 'sent', storedMessageUuid };
   } catch (err) {
     // Delivery is irreversible and succeeded. Leave the row leased as
-    // `sending`: a later flush can safely reclaim it because the provider call
-    // uses the stable scheduled-send idempotency key, and a reclaim that finds
+    // `sending`: a later flush can safely reclaim it because the ledger holds
+    // the provider's receipt and never sends it again, and a reclaim that finds
     // the stored copy stores no second one and returns its quota slot.
     console.error(
       `scheduled send ${row.id} delivered but could not be marked sent:`,

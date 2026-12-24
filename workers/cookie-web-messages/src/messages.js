@@ -2,11 +2,12 @@ import { createTimings } from '../../../shared/performance.js';
 // Ported from Cookie-Web's api/messages.js. Behaviorally identical (same
 // queries, same validation, same response shapes/status codes) — only the
 // (req, res) mutation style becomes returning a Response, and external
-// dependencies (Blob signed URLs, the SSRF-safe unsubscribe POST, Resend)
+// dependencies (Blob signed URLs, the SSRF-safe unsubscribe POST, email sending)
 // are passed in rather than pulled from a services object, so each handler
 // stays a plain, testable function.
 
 import { smartSnooze } from './smartSnooze.js';
+import { bindingSender } from '../../../shared/emailSender.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
 import {
   extractCalendarDetails,
@@ -255,9 +256,8 @@ export async function getCalendarInvite(sql, userId, id, deps = {}) {
 /**
  * @typedef {{
  *   requestPublicHttps: (url: string, options: {method?: string, headers?: Record<string,string>, body?: string, timeoutMs?: number}) => Promise<{status: number}>,
- *   resendApiKey: string | undefined,
+ *   email: SendEmail | undefined,
  *   emailFrom: string | undefined,
- *   sendEmail: (options: {apiKey: string, from: string, to: string[], subject: string, text: string}) => Promise<void>,
  *   aiUnsubscribe?: (target: {url: string, recipientEmail: string | null}) => Promise<{ok: boolean, reason?: string}>,
  * }} UnsubscribeDeps
  */
@@ -290,7 +290,7 @@ export function recipientAddress(recipients) {
  * POST /messages — { id, action: 'unsubscribe' } acts on a message owned by
  * the authenticated user. Parses the (untrusted) List-Unsubscribe headers
  * and, in preference order: performs a server-side, SSRF-guarded one-click
- * POST; sends a mailto unsubscribe via Resend; drives the sender's
+ * POST; sends a mailto unsubscribe through Cloudflare; drives the sender's
  * unsubscribe page with AI (only when the client opted in via allow_ai —
  * older clients keep the manual contract below); or returns a safe target
  * for the client to open manually. A confirmed unsubscribe is remembered
@@ -356,12 +356,11 @@ async function unsubscribe(sql, userId, id, deps, allowAi = false) {
     // fall through to the fallbacks below on any failure/timeout — never 500.
   }
 
-  // 2. mailto unsubscribe via Resend (when configured).
-  if (mailto && deps.resendApiKey && deps.emailFrom) {
+  // 2. mailto unsubscribe through Cloudflare (when configured).
+  if (mailto && deps.email && deps.emailFrom) {
     try {
-      await deps.sendEmail({
-        apiKey: deps.resendApiKey,
-        from: deps.emailFrom,
+      await deps.email.send({
+        from: bindingSender(deps.emailFrom),
         to: [mailto.address],
         subject: mailto.subject || 'unsubscribe',
         text: 'Please unsubscribe me from this mailing list.',
@@ -374,7 +373,7 @@ async function unsubscribe(sql, userId, id, deps, allowAi = false) {
           message: /** @type {Error} */ (error).message,
         }),
       );
-      // Resend failed — try the link fallback, else 502.
+      // The send failed — try the link fallback, else 502.
       if (url && isSafeUnsubscribeUrl(url)) {
         return Response.json({ status: 'manual', method: 'link', url });
       }
@@ -400,7 +399,7 @@ async function unsubscribe(sql, userId, id, deps, allowAi = false) {
     return Response.json({ status: 'manual', method: 'link', url });
   }
 
-  // 4. mailto with no Resend key: hand the client a mailto: URI to open.
+  // 4. mailto without an email binding: hand the client a mailto: URI to open.
   if (mailto) {
     const mailtoUri =
       'mailto:' +

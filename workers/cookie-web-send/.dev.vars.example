@@ -2,8 +2,9 @@
 # For local dev, export this before `npm run dev` (dev Supabase project, session pooler):
 #   export CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE="postgres://postgres.PROJECT_REF:password@aws-0-REGION.pooler.supabase.com:5432/postgres"
 
-# Without both of these every send answers 503 "not configured".
-RESEND_API_KEY=""
+# Without this every send answers 503 "not configured". Mail itself goes
+# through the EMAIL binding, which `wrangler dev` simulates without sending.
+EMAIL_FROM=""
 
 # The flush bearer secret shared with scheduled-send-flusher.
 SCHEDULED_SEND_FLUSH_TOKEN=""

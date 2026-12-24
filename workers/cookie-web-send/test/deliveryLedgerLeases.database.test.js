@@ -1,7 +1,7 @@
 // The delivery ledger's claim/lease state machine on the migrated schema, as
 // a complement to deliveryLedger.test.js (which drives whole deliveries):
 // racing claims on two connections, lease expiry and the stale claim token,
-// the attempt cap, provider-id monotonicity, rejection scrubbing, and the
+// the attempts that may be retried, provider-id monotonicity, rejection scrubbing, and the
 // table's own constraints.
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -72,37 +72,41 @@ describe.skipIf(!hasTestDatabase())('delivery ledger leases on PostgreSQL', () =
     expect((await ledger(row.id)).attempts).toBe(1);
   });
 
-  it('reclaims an expired lease and ignores the release of the stale claim', async () => {
+  it('marks an expired lease uncertain, keeping the late receipt of its holder', async () => {
     const row = await intent('immediate-send/lease');
     const first = (await claimDelivery(sql, row)).row;
     await expect(claimDelivery(sql, row)).rejects.toMatchObject({ code: 'DELIVERY_PENDING' });
 
     await sql`UPDATE outbound_deliveries SET claimed_at = now() - interval '121 seconds'
       WHERE id = ${row.id}`;
-    const second = (await claimDelivery(sql, row)).row;
-    expect(second.attempts).toBe(2);
-    expect(second.claim_token).not.toBe(first.claim_token);
-    // The first window is kept: a reclaim never extends the 23 hours.
-    expect(second.retry_until).toEqual(first.retry_until);
-
-    // The first holder finally gives up; its token no longer matches.
-    await deferDelivery(sql, first, 'retry');
-    const stored = await ledger(row.id);
-    expect(stored.claim_token).toBe(second.claim_token);
-    expect(stored.claimed_at).not.toBeNull();
-  });
-
-  it('turns uncertain at the attempt cap and stays that way after the refusal', async () => {
-    const row = await intent('immediate-send/capped');
-    await sql`UPDATE outbound_deliveries SET attempts = 5, status = 'sending',
-      first_attempt_at = now(), retry_until = now() + interval '23 hours' WHERE id = ${row.id}`;
     await expect(claimDelivery(sql, row)).rejects.toMatchObject({ code: 'DELIVERY_UNCERTAIN' });
     // Thrown after commit, so the terminal state is durable.
     expect(await ledger(row.id)).toMatchObject({
       status: 'uncertain',
+      attempts: 1,
       claimed_at: null,
-      last_error: 'confirmation_window_ended',
+      last_error: 'attempt_unconfirmed',
     });
+
+    // A release by the first holder no longer matches; its receipt still counts.
+    await deferDelivery(sql, first, 'not_sent');
+    expect((await ledger(row.id)).status).toBe('uncertain');
+    expect((await acceptDelivery(sql, first, 'provider-1')).status).toBe('accepted');
+  });
+
+  it('claims again after an attempt that sent nothing, inside the first window', async () => {
+    const row = await intent('immediate-send/not-sent');
+    const first = (await claimDelivery(sql, row)).row;
+    expect(await deferDelivery(sql, first, 'not_sent')).toBe('sending');
+    const second = (await claimDelivery(sql, row)).row;
+    expect(second.attempts).toBe(1);
+    // The first window is kept: a new claim never extends the 23 hours.
+    expect(second.retry_until).toEqual(first.retry_until);
+    await deferDelivery(sql, second, 'not_sent');
+    await sql`UPDATE outbound_deliveries SET first_attempt_at = now() - interval '24 hours',
+      retry_until = now() - interval '1 hour' WHERE id = ${row.id}`;
+    await expect(claimDelivery(sql, row)).rejects.toMatchObject({ code: 'DELIVERY_UNCERTAIN' });
+    expect((await ledger(row.id)).last_error).toBe('confirmation_window_ended');
   });
 
   it('keeps the first provider id and refuses a different one', async () => {
@@ -140,15 +144,13 @@ describe.skipIf(!hasTestDatabase())('delivery ledger leases on PostgreSQL', () =
     await expect(claimDelivery(sql, row)).rejects.toMatchObject({ code: 'DELIVERY_REJECTED' });
   });
 
-  it('treats a rejection after an earlier ambiguous attempt as uncertain, payload kept', async () => {
-    const row = await intent('immediate-send/late-reject');
-    const first = (await claimDelivery(sql, row)).row;
-    await deferDelivery(sql, first, 'retry');
-    const second = (await claimDelivery(sql, row)).row;
-    expect(await deferDelivery(sql, second, 'rejected')).toBe('uncertain');
-    const stored = await ledger(row.id);
-    expect(stored.status).toBe('uncertain');
-    expect(stored.provider_payload).toEqual(payload);
+  it('does not resend a delivery the previous provider left unanswered, payload kept', async () => {
+    const row = await intent('immediate-send/legacy-retry');
+    await sql`UPDATE outbound_deliveries SET status = 'sending', attempts = 1,
+      last_error = 'retry', first_attempt_at = now(),
+      retry_until = now() + interval '23 hours' WHERE id = ${row.id}`;
+    await expect(claimDelivery(sql, row)).rejects.toMatchObject({ code: 'DELIVERY_UNCERTAIN' });
+    expect((await ledger(row.id)).provider_payload).toEqual(payload);
   });
 
   it('marks the scheduled send sent when its delivery completes', async () => {

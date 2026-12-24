@@ -1,6 +1,5 @@
 import { wrapApiWorker } from '../../../shared/instrument.js';
 import { del, get, put } from '@vercel/blob';
-import { Resend } from 'resend';
 import { authFailureResponse, verifyAccessToken } from '../../../shared/auth-jwt.js';
 import { createSql, withUserSql } from '../../../shared/db.js';
 import { preflightResponse, withCors } from '../../../shared/cors.js';
@@ -37,7 +36,7 @@ import { handleFollowUp } from './followUp.js';
 import { handleInvitationReply } from './invitationReply.js';
 import { flushWithOutOfOffice, runOutOfOfficeInBackground } from './outOfOffice.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
-import { sendAutoReply, USER_SEND_PROVIDER_TIMEOUT_MS } from './autoReplyProvider.js';
+import { sendEmail, USER_SEND_PROVIDER_TIMEOUT_MS } from './emailProvider.js';
 import { DeliveryError, findDelivery } from './deliveryLedger.js';
 import { consumeSendConfirmation, createSendConfirmation } from './sendConfirmation.js';
 import { sendErrorResponse } from './sendErrorContract.js';
@@ -120,30 +119,12 @@ function indexAfterResponse(env, ctx, sync) {
 export function createSendServices(env, ctx) {
   return {
     env,
-    createResend: (apiKey) => new Resend(apiKey),
     readBlob: (blobUrl) => get(blobUrl, { access: 'private', token: env.BLOB_READ_WRITE_TOKEN }),
     putBlob: (pathname, body, options) => put(pathname, body, options),
     // Physical deletion is owned by the durable cleanup queue; this is only
     // for a composer upload whose row could not be recorded after the put.
     deleteBlob: (blobUrl) => del(blobUrl, { token: env.BLOB_READ_WRITE_TOKEN }),
-    sendProvider: (payload, key) =>
-      sendAutoReply(
-        {
-          ...payload,
-          ...(Array.isArray(payload.attachments)
-            ? {
-                attachments: payload.attachments.map(({ contentType, ...attachment }) => ({
-                  ...attachment,
-                  content_type: contentType,
-                })),
-              }
-            : {}),
-        },
-        key,
-        env.RESEND_API_KEY,
-        fetch,
-        USER_SEND_PROVIDER_TIMEOUT_MS,
-      ),
+    sendProvider: (payload) => sendEmail(env.EMAIL, payload, USER_SEND_PROVIDER_TIMEOUT_MS),
     indexSentMessage: (messageUuid) =>
       indexAfterResponse(env, ctx, (sql) => syncMessageToMeili(sql, env, messageUuid)),
     // One flush stores up to FLUSH_BATCH_SIZE sent copies; index them in a
@@ -169,11 +150,11 @@ export function deliveryErrorResponse(error) {
 
 /** @param {import('./sentry.js').SendEnv} env */
 function sendingConfigured(env) {
-  return Boolean(env.RESEND_API_KEY) && Boolean(String(env.EMAIL_FROM || '').trim());
+  return Boolean(env.EMAIL) && Boolean(String(env.EMAIL_FROM || '').trim());
 }
 
 /**
- * POST /send — send an email through Resend as the app's mailbox address and
+ * POST /send — send an email through Cloudflare as the app's mailbox address and
  * store the sent copy, or (given a future `sendAt`) queue it as a
  * scheduled_sends row for the flush job to deliver later. Immediate sending
  * always wins: a storage failure is logged and the response is still a
@@ -340,7 +321,7 @@ async function handleSend(sql, userId, request, services) {
       const result = await resumeDelivery(sql, previous, services);
       if (result.inserted && result.messageUuid) services.indexSentMessage(result.messageUuid);
       return Response.json({
-        id: result.resendId,
+        id: result.providerId,
         messageId: result.messageUuid,
         sentCopyPending: result.sentCopyPending,
         followUpScheduled: previous.copy_payload.followUpAt
@@ -395,7 +376,7 @@ async function handleSend(sql, userId, request, services) {
   }
 
   try {
-    const { resendId, messageUuid, inserted, sentCopyPending } = await deliverMail(
+    const { providerId, messageUuid, inserted, sentCopyPending } = await deliverMail(
       sql,
       userId,
       {
@@ -417,14 +398,14 @@ async function handleSend(sql, userId, request, services) {
     // seconds, and a Meilisearch outage only leaves search_indexed_at NULL for
     // the background drift sweep to repair.
     if (inserted && messageUuid) services.indexSentMessage(messageUuid);
-    // The Resend id already had a stored copy: this was a replay (a retried
-    // request, or a double-click that lost the race) that the provider
-    // deduplicated under the idempotency key, so no new mail went out and
-    // the slot claimed above goes back. A copy that failed to store leaves
-    // messageUuid null and keeps the slot: that mail did go out.
+    // The provider id already had a stored copy: this was a replay (a retried
+    // request, or a double-click that lost the race) of a delivery the ledger
+    // already held, so no new mail went out and the slot claimed above goes
+    // back. A copy that failed to store leaves messageUuid null and keeps the
+    // slot: that mail did go out.
     if (!inserted && messageUuid) await refundOutboundEmailQuota(sql, userId);
     return Response.json({
-      id: resendId,
+      id: providerId,
       messageId: messageUuid,
       sentCopyPending,
       followUpScheduled: parsedFollowUpAt ? Boolean(messageUuid) : undefined,
@@ -437,7 +418,7 @@ async function handleSend(sql, userId, request, services) {
       }
       return deliveryResponse;
     }
-    console.error('Resend send failed:', err);
+    console.error('Email send failed:', err);
     return Response.json({ error: 'Failed to send email' }, { status: 502 });
   }
 }

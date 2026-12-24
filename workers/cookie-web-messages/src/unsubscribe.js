@@ -51,7 +51,7 @@ export function isSafeUnsubscribeUrl(url) {
 export const MAX_MAILTO_SUBJECT_LENGTH = 200;
 
 /**
- * Validates a sender-controlled mailto: target before it can reach Resend.
+ * Validates a sender-controlled mailto: target before it can reach the provider.
  * The address must be exactly one valid address (a comma-separated list
  * would have the user's domain mail attacker-chosen recipients) and the
  * subject must be short and free of control characters (CR/LF header

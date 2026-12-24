@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   autoReplyPayload,
   flushWithOutOfOffice,
@@ -6,12 +6,33 @@ import {
 } from '../src/outOfOffice.js';
 import {
   AUTO_REPLY_PROVIDER_TIMEOUT_MS,
-  sendAutoReply,
+  sendEmail,
   USER_SEND_PROVIDER_TIMEOUT_MS,
-} from '../src/autoReplyProvider.js';
+} from '../src/emailProvider.js';
+
+const PAYLOAD = {
+  from: 'Cookie <mail@example.com>',
+  to: ['sender@example.com'],
+  subject: 'Hi',
+  text: 'Hello',
+};
+/** @param {(message: any) => Promise<any>} send */
+const binding = (send) => /** @type {any} */ ({ send });
+/** @param {string} code */
+const failure = (code) =>
+  binding(async () => {
+    throw Object.assign(new Error('private provider details'), { code });
+  });
 
 describe('automatic provider payload and failure contract', () => {
-  test('sends exactly the reviewed text, configured identity, loop headers and stable key', async () => {
+  /** @type {import('vitest').MockInstance} */
+  let warn;
+  beforeEach(() => {
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => warn.mockRestore());
+
+  test('sends exactly the reviewed text, configured identity, and loop headers', async () => {
     const payload = autoReplyPayload(
       { subject: 'Away', text: '<b>Literal text</b>' },
       {
@@ -22,17 +43,14 @@ describe('automatic provider payload and failure contract', () => {
       },
       'Cookie <mail@example.com>',
     );
-    const fetcher = vi.fn(async () => Response.json({ id: 'provider-1' }));
-    expect(await sendAutoReply(payload, 'out-of-office/id', 'test', fetcher)).toEqual({
+    const send = vi.fn(async (_message) => ({ messageId: '<provider-1@example.com>' }));
+    expect(await sendEmail(binding(send), payload)).toEqual({
       status: 'sent',
-      providerId: 'provider-1',
+      providerId: '<provider-1@example.com>',
     });
-    const [url, request] = /** @type {any} */ (fetcher.mock.calls[0]);
-    expect(url).toBe('https://api.resend.com/emails');
-    expect(request.headers['Idempotency-Key']).toBe('out-of-office/id');
-    expect(request.signal).toBeInstanceOf(AbortSignal);
-    expect(JSON.parse(request.body)).toEqual({
-      from: 'Cookie <mail@example.com>',
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][0]).toEqual({
+      from: { name: 'Cookie', email: 'mail@example.com' },
       to: ['sender@example.com'],
       subject: 'Away',
       text: '<b>Literal text</b>',
@@ -53,69 +71,83 @@ describe('automatic provider payload and failure contract', () => {
     );
     expect(payload.headers).not.toHaveProperty('In-Reply-To');
   });
-  test.each([
-    [400, 'rejected'],
-    [403, 'rejected'],
-    [408, 'retry'],
-    [409, 'retry'],
-    [429, 'retry'],
-    [500, 'retry'],
-  ])('maps provider HTTP %i without leaking error content', async (status, expected) => {
-    const fetcher = /** @type {typeof fetch} */ (
-      async () => Response.json({ message: 'private provider details' }, { status: Number(status) })
-    );
-    expect(await sendAutoReply({}, 'key', 'test', fetcher)).toEqual({
-      status: expected,
-      providerId: null,
+  test('passes copies and files through, and a bare sender as a plain address', async () => {
+    const send = vi.fn(async (_message) => ({ messageId: '<provider-1@example.com>' }));
+    await sendEmail(binding(send), {
+      ...PAYLOAD,
+      from: 'mail@example.com',
+      cc: ['cc@example.com'],
+      bcc: ['bcc@example.com'],
+      attachments: [
+        {
+          filename: 'invite.ics',
+          content: 'QkVHSU4=',
+          contentType: 'text/calendar; charset=utf-8; method=REPLY',
+        },
+      ],
+    });
+    expect(send.mock.calls[0][0]).toEqual({
+      ...PAYLOAD,
+      from: 'mail@example.com',
+      cc: ['cc@example.com'],
+      bcc: ['bcc@example.com'],
+      attachments: [
+        {
+          filename: 'invite.ics',
+          content: 'QkVHSU4=',
+          type: 'text/calendar; charset=utf-8; method=REPLY',
+          disposition: 'attachment',
+        },
+      ],
     });
   });
-  test('treats transport abort and malformed success as ambiguous', async () => {
-    expect(
-      (
-        await sendAutoReply({}, 'key', 'test', async () => {
-          throw new DOMException('timeout', 'AbortError');
-        })
-      ).status,
-    ).toBe('retry');
-    expect((await sendAutoReply({}, 'key', 'test', async () => Response.json({}))).status).toBe(
-      'retry',
-    );
+  test.each([
+    ['E_VALIDATION_ERROR', 'rejected'],
+    ['E_TOO_MANY_RECIPIENTS', 'rejected'],
+    ['E_CONTENT_TOO_LARGE', 'rejected'],
+    ['E_RECIPIENT_SUPPRESSED', 'rejected'],
+    ['E_HEADER_NOT_ALLOWED', 'rejected'],
+    ['E_RATE_LIMIT_EXCEEDED', 'not_sent'],
+    ['E_DAILY_LIMIT_EXCEEDED', 'not_sent'],
+    ['E_EMAIL_SENDING_NOT_READY', 'not_sent'],
+    ['E_SENDER_NOT_VERIFIED', 'not_sent'],
+    ['E_DELIVERY_FAILED', 'uncertain'],
+    ['E_INTERNAL_SERVER_ERROR', 'uncertain'],
+    ['E_SOMETHING_NEW', 'uncertain'],
+  ])('maps %s to %s without leaking error content', async (code, status) => {
+    expect(await sendEmail(failure(code), PAYLOAD)).toEqual({ status, providerId: null });
+    expect(JSON.stringify(warn.mock.calls)).toContain(code);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
   });
-  test('stops payload-conflict retries for manual review', async () => {
+  test('rejects a message the binding refuses to parse', async () => {
+    const malformed = binding(async () => {
+      throw new TypeError('private provider details');
+    });
+    expect((await sendEmail(malformed, PAYLOAD)).status).toBe('rejected');
+  });
+  test('treats a lost connection and a malformed success as uncertain', async () => {
+    const lost = binding(async () => {
+      throw new Error('Network connection lost.');
+    });
+    expect((await sendEmail(lost, PAYLOAD)).status).toBe('uncertain');
     expect(
       (
-        await sendAutoReply({}, 'key', 'test', async () =>
-          Response.json({ name: 'invalid_idempotent_request' }, { status: 409 }),
+        await sendEmail(
+          binding(async () => ({})),
+          PAYLOAD,
         )
       ).status,
     ).toBe('uncertain');
   });
-  test('aborts a stalled provider within the remaining background budget', async () => {
-    const fetcher = /** @type {typeof fetch} */ (
-      (_url, init) =>
-        new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
-            once: true,
-          });
-        })
-    );
-    expect(await sendAutoReply({}, 'key', 'test', fetcher, 5)).toEqual({
-      status: 'retry',
-      providerId: null,
-    });
+  test('stops waiting for a stalled provider within the remaining budget', async () => {
+    const stalled = binding(() => new Promise(() => {}));
+    expect(await sendEmail(stalled, PAYLOAD, 5)).toEqual({ status: 'uncertain', providerId: null });
   });
   test('gives a user send the 20-second provider budget and keeps automatic replies at 10 seconds', async () => {
     vi.useFakeTimers();
     try {
       // The provider never answers; only the adapter's own timer can end the call.
-      const stalled = /** @type {typeof fetch} */ (
-        (_url, init) =>
-          new Promise((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
-              once: true,
-            });
-          })
-      );
+      const stalled = binding(() => new Promise(() => {}));
       /** @param {number} ms */
       const elapse = async (ms) => {
         await vi.advanceTimersByTimeAsync(ms);
@@ -124,20 +156,14 @@ describe('automatic provider payload and failure contract', () => {
       expect(AUTO_REPLY_PROVIDER_TIMEOUT_MS).toBe(10_000);
       expect(USER_SEND_PROVIDER_TIMEOUT_MS).toBe(20_000);
       const settled = { automatic: false, user: false, capped: false };
-      const automatic = sendAutoReply({}, 'auto-key', 'test', stalled).then(() => {
+      const automatic = sendEmail(stalled, PAYLOAD).then(() => {
         settled.automatic = true;
       });
-      const user = sendAutoReply(
-        {},
-        'user-key',
-        'test',
-        stalled,
-        USER_SEND_PROVIDER_TIMEOUT_MS,
-      ).then(() => {
+      const user = sendEmail(stalled, PAYLOAD, USER_SEND_PROVIDER_TIMEOUT_MS).then(() => {
         settled.user = true;
       });
       // A caller asking for more than the user budget is capped at it.
-      const capped = sendAutoReply({}, 'capped-key', 'test', stalled, 60_000).then(() => {
+      const capped = sendEmail(stalled, PAYLOAD, 60_000).then(() => {
         settled.capped = true;
       });
 

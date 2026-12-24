@@ -130,12 +130,12 @@ function scriptedSql(script) {
   return sql;
 }
 
-/** @param {{data: unknown, error: unknown}} result */
-function deliveryServices(result = { data: { id: 'resend-9' }, error: null }) {
-  const send = vi.fn(async () => result);
+/** @param {{status: string, providerId: string | null}} result */
+function deliveryServices(result = { status: 'sent', providerId: 'provider-9' }) {
+  const send = vi.fn(async (_payload) => result);
   return /** @type {any} */ ({
-    env: { RESEND_API_KEY: 'key', EMAIL_FROM: 'Cookie <mail@example.com>' },
-    createResend: () => ({ emails: { send } }),
+    env: { EMAIL_FROM: 'Cookie <mail@example.com>' },
+    sendProvider: send,
     readBlob: vi.fn(),
     indexSentMessages: vi.fn(),
     send,
@@ -238,7 +238,7 @@ describe('a scheduled send the provider accepted', () => {
     const markSent = sql.calls.at(-1);
     expect(markSent.text).toContain("SET status = 'sent'");
     expect(markSent.values).toContain(
-      'Sent as provider message resend-9, but the sent copy could not be saved',
+      'Sent as provider message provider-9, but the sent copy could not be saved',
     );
     // Neither resent nor refunded: the mail went out once and its slot stands.
     expect(svc.send).toHaveBeenCalledTimes(1);
@@ -250,7 +250,7 @@ describe('a scheduled send the provider accepted', () => {
 });
 
 describe('a reclaimed lease', () => {
-  test('claims a quota slot, then gives it back when the provider deduplicated the redelivery', async () => {
+  test('claims a quota slot, then gives it back when the mail already had a stored copy', async () => {
     const sql = scriptedSql([
       [{ exists: 1 }], // owner
       [{ authorized: true, quota_claimed: true }], // quota claim
@@ -268,9 +268,7 @@ describe('a reclaimed lease', () => {
     expect(quota).toHaveLength(2);
     expect(quota[0].text).toContain('INSERT INTO outbound_email_quotas');
     expect(quota[1].text).toContain('send_count - 1');
-    expect(svc.send).toHaveBeenCalledWith(expect.any(Object), {
-      idempotencyKey: 'scheduled-send/sched-1',
-    });
+    expect(svc.send).toHaveBeenCalledOnce();
   });
 
   test('charges a reclaimed lease whose earlier attempt never sent, keeping the slot', async () => {
@@ -343,7 +341,7 @@ describe('a reclaimed lease', () => {
       [], // refund
       [], // back to pending
     ]);
-    const svc = deliveryServices({ data: null, error: { message: 'bounced' } });
+    const svc = deliveryServices({ status: 'rejected', providerId: null });
 
     const result = await deliverScheduledSend(sql, dueRow({ reclaimed: true, attempts: 1 }), svc);
 

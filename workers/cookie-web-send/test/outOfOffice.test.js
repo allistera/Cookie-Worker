@@ -17,7 +17,7 @@ import {
 
 const candidate = { id: DELIVERY, user_id: OWNER };
 const services = (sendAutoReply) =>
-  /** @type {any} */ ({ env: { EMAIL_FROM: FROM, RESEND_API_KEY: 'test' }, sendAutoReply });
+  /** @type {any} */ ({ env: { EMAIL_FROM: FROM }, sendAutoReply });
 
 describe('durable automatic reply delivery', () => {
   test('deduplicates repeated arrivals and waits for completed classification', async () => {
@@ -46,14 +46,14 @@ describe('durable automatic reply delivery', () => {
     const next = '55555555-5555-4555-8555-555555555555';
     state.deliveries.set(next, newDelivery(next, next));
     const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
-    const send = vi.fn(async (_payload, _key, _timeout) => {
+    const send = vi.fn(async (_payload, _timeout) => {
       clock.mockReturnValue(20_000);
-      return { status: 'sent', providerId: 'resend-1' };
+      return { status: 'sent', providerId: 'provider-1' };
     });
     try {
       await flushOutOfOffice(sql, services(send));
       expect(send).toHaveBeenCalledOnce();
-      expect(send.mock.calls[0][2]).toBe(10_000);
+      expect(send.mock.calls[0][1]).toBe(10_000);
       expect(state.deliveries.get(next).attempts).toBe(0);
       expect(state.quota).toBe(1);
     } finally {
@@ -64,10 +64,10 @@ describe('durable automatic reply delivery', () => {
     const { sql, state } = autoReplyDatabase();
     const claimed = await claimAutoReply(sql, candidate, FROM);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(18_000);
-    const send = vi.fn(async (_payload, _key, _timeout) => ({ status: 'retry', providerId: null }));
+    const send = vi.fn(async (_payload, _timeout) => ({ status: 'not_sent', providerId: null }));
     try {
       await dispatchAutoReply(sql, claimed, services(send), 20_000);
-      expect(send.mock.calls[0][2]).toBe(2_000);
+      expect(send.mock.calls[0][1]).toBe(2_000);
       state.now = new Date(state.deliveries.get(DELIVERY).next_attempt_at);
       const retry = await claimAutoReply(sql, candidate, FROM);
       clock.mockReturnValue(20_000);
@@ -78,29 +78,43 @@ describe('durable automatic reply delivery', () => {
       clock.mockRestore();
     }
   });
-  test('uses the same persisted payload and key after an expired lease, without double charging quota', async () => {
+  test('never sends again after a send whose receipt could not be recorded', async () => {
     const { sql, state } = autoReplyDatabase();
     const first = await claimAutoReply(sql, candidate, FROM);
     state.failSentCommit = true;
-    const send = vi.fn(async (_payload, _key) => ({ status: 'sent', providerId: 'resend-1' }));
+    const send = vi.fn(async () => ({ status: 'sent', providerId: 'provider-1' }));
     await expect(dispatchAutoReply(sql, first, services(send))).rejects.toThrow('simulated');
     expect(state.deliveries.get(DELIVERY).status).toBe('sending');
     state.failSentCommit = false;
     state.now = new Date(state.now.getTime() + 121_000);
-    const retry = await claimAutoReply(sql, candidate, FROM);
-    expect(await dispatchAutoReply(sql, retry, services(send))).toBe('sent');
-    expect(send.mock.calls[0]).toEqual(send.mock.calls[1]);
-    expect(send.mock.calls[0][1]).toBe(`out-of-office/${DELIVERY}`);
+    expect(await claimAutoReply(sql, candidate, FROM)).toBeNull();
+    expect(state.deliveries.get(DELIVERY)).toMatchObject({
+      status: 'uncertain',
+      reason: 'provider_confirmation_required',
+    });
+    expect(state.senders.get(`${OWNER}/sender@example.com`).blocked).toBe(true);
+    expect(send).toHaveBeenCalledOnce();
     expect(state.quota).toBe(1);
   });
-  test('never refunds a possibly consumed reservation on provider timeout', async () => {
+  test('stops a reply the previous provider left unanswered', async () => {
+    const { sql, state } = autoReplyDatabase();
+    await claimAutoReply(sql, candidate, FROM);
+    Object.assign(state.deliveries.get(DELIVERY), {
+      status: 'pending',
+      reason: 'awaiting_confirmation',
+      claimed_at: null,
+    });
+    expect(await claimAutoReply(sql, candidate, FROM)).toBeNull();
+    expect(state.deliveries.get(DELIVERY).status).toBe('uncertain');
+  });
+  test('retries a reply that was certainly not sent without charging quota twice', async () => {
     const { sql, state } = autoReplyDatabase();
     const first = await claimAutoReply(sql, candidate, FROM);
     expect(
       await dispatchAutoReply(
         sql,
         first,
-        services(async () => ({ status: 'retry', providerId: null })),
+        services(async () => ({ status: 'not_sent', providerId: null })),
       ),
     ).toBe('retried');
     expect(state.quota).toBe(1);
@@ -110,7 +124,7 @@ describe('durable automatic reply delivery', () => {
     expect(state.quota).toBe(1);
     expect(state.queries.some((q) => q.includes('send_count - 1'))).toBe(false);
   });
-  test('moves an ambiguous attempt to visible review before provider idempotency expires', async () => {
+  test('moves an interrupted attempt to visible review', async () => {
     const { sql, state } = autoReplyDatabase();
     await claimAutoReply(sql, candidate, FROM);
     state.now = new Date(state.deliveries.get(DELIVERY).retry_until);
@@ -124,7 +138,7 @@ describe('durable automatic reply delivery', () => {
     await dispatchAutoReply(
       sql,
       claimed,
-      services(async () => ({ status: 'sent', providerId: 'resend-1' })),
+      services(async () => ({ status: 'sent', providerId: 'provider-1' })),
     );
     const id = '55555555-5555-4555-8555-555555555555';
     state.messages.set(id, {
@@ -193,7 +207,7 @@ describe('durable automatic reply delivery', () => {
     let duringSend = [];
     const send = vi.fn(async () => {
       duringSend = state.queries.slice(claimQueries);
-      return { status: 'sent', providerId: 'resend-1' };
+      return { status: 'sent', providerId: 'provider-1' };
     });
     expect(await dispatchAutoReply(sql, claimed, services(send))).toBe('sent');
     const recheck = duringSend.filter((q) => q.includes('FROM messages m JOIN message_ai'));
@@ -232,7 +246,7 @@ describe('durable automatic reply delivery', () => {
     });
     await Promise.resolve();
     expect(stopped).toBe(false);
-    accepted({ status: 'sent', providerId: 'resend-1' });
+    accepted({ status: 'sent', providerId: 'provider-1' });
     await dispatch;
     await stop;
     expect(state.users.get(OWNER).settings.enabled).toBe(false);
@@ -291,13 +305,26 @@ describe('definite automatic reply rejection', () => {
     expect(await claimAutoReply(sql, { id: next, user_id: OWNER }, FROM)).not.toBeNull();
     expect(state.quota).toBe(1);
   });
-  test('retains quota and sender protection after an ambiguous earlier attempt', async () => {
+  test('retains quota and sender protection after an unanswered attempt', async () => {
+    const { sql, state } = autoReplyDatabase();
+    const first = await claimAutoReply(sql, candidate, FROM);
+    expect(
+      await dispatchAutoReply(
+        sql,
+        first,
+        services(async () => ({ status: 'uncertain' })),
+      ),
+    ).toBe('uncertain');
+    expect(state.quota).toBe(1);
+    expect(state.senders.size).toBe(1);
+  });
+  test('frees the reservation when a retry of an unsent reply is rejected', async () => {
     const { sql, state } = autoReplyDatabase();
     const first = await claimAutoReply(sql, candidate, FROM);
     await dispatchAutoReply(
       sql,
       first,
-      services(async () => ({ status: 'retry' })),
+      services(async () => ({ status: 'not_sent' })),
     );
     state.now = new Date(state.now.getTime() + 180_000);
     const second = await claimAutoReply(sql, candidate, FROM);
@@ -307,8 +334,8 @@ describe('definite automatic reply rejection', () => {
         second,
         services(async () => ({ status: 'rejected' })),
       ),
-    ).toBe('uncertain');
-    expect(state.quota).toBe(1);
-    expect(state.senders.size).toBe(1);
+    ).toBe('failed');
+    expect(state.deliveries.get(DELIVERY).quota_reserved).toBe(false);
+    expect(state.senders.size).toBe(0);
   });
 });

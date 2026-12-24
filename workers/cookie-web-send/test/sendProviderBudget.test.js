@@ -3,16 +3,9 @@ import { createSendServices } from '../src/worker.js';
 import { claimAutoReply, dispatchAutoReply } from '../src/outOfOffice.js';
 import { autoReplyDatabase, DELIVERY, FROM, OWNER } from './autoReplyDatabase.js';
 
-// Only fetch is stubbed. It never answers, so each call ends when the adapter's
-// own timer aborts it, which is what decides the budget under test.
-function stallingFetch() {
-  return vi.fn(
-    (_url, init) =>
-      new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
-      }),
-  );
-}
+// Only the binding is stubbed. It never answers, so each call ends when the
+// adapter's own timer gives up, which is what decides the budget under test.
+const stallingBinding = () => ({ send: vi.fn(() => new Promise(() => {})) });
 
 /** Lets fake time advance and every promise chain that follows it settle. */
 async function elapse(ms) {
@@ -22,16 +15,16 @@ async function elapse(ms) {
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('provider budgets through the production send wiring', () => {
   test('a user send waits 20 seconds for the provider before giving up', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('fetch', stallingFetch());
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const services = /** @type {any} */ (
       createSendServices(
-        /** @type {any} */ ({ RESEND_API_KEY: 'test' }),
+        /** @type {any} */ ({ EMAIL: stallingBinding() }),
         /** @type {any} */ ({ waitUntil: () => undefined }),
       )
     );
@@ -39,7 +32,7 @@ describe('provider budgets through the production send wiring', () => {
     /** @type {string | null} */
     let outcome = null;
     const send = services
-      .sendProvider({ from: FROM, to: ['sender@example.com'], subject: 'Hi', text: 'Hello' }, 'k')
+      .sendProvider({ from: FROM, to: ['sender@example.com'], subject: 'Hi', text: 'Hello' })
       .then((/** @type {{status: string}} */ value) => {
         outcome = value.status;
       });
@@ -47,14 +40,14 @@ describe('provider budgets through the production send wiring', () => {
     await elapse(19_999);
     expect(outcome).toBeNull();
     await elapse(1);
-    expect(outcome).toBe('retry');
+    expect(outcome).toBe('uncertain');
     await send;
   });
 
   test('an automatic reply keeps the 10-second budget', async () => {
     vi.useFakeTimers();
-    const fetchMock = stallingFetch();
-    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const EMAIL = stallingBinding();
     const { sql } = autoReplyDatabase();
     const claimed = await claimAutoReply(sql, { id: DELIVERY, user_id: OWNER }, FROM);
 
@@ -63,7 +56,7 @@ describe('provider budgets through the production send wiring', () => {
     const dispatch = dispatchAutoReply(
       sql,
       claimed,
-      /** @type {any} */ ({ env: { EMAIL_FROM: FROM, RESEND_API_KEY: 'test' } }),
+      /** @type {any} */ ({ env: { EMAIL_FROM: FROM, EMAIL } }),
     ).then((value) => {
       outcome = value;
     });
@@ -71,8 +64,8 @@ describe('provider budgets through the production send wiring', () => {
     await elapse(9_999);
     expect(outcome).toBeNull();
     await elapse(1);
-    expect(outcome).toBe('retried');
-    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(outcome).toBe('uncertain');
+    expect(EMAIL.send).toHaveBeenCalledOnce();
     await dispatch;
   });
 });

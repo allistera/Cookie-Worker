@@ -36,7 +36,6 @@
     "node-ical": "^0.27.7",
     "postal-mime": "^4.2.1",
     "postgres": "^3.4.11",
-    "resend": "^6.45.0",
     "tesseract.js-core": "^6.1.2",
     "word-extractor": "^1.0.4",
     "yauzl": "^2.10.0",

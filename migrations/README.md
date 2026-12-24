@@ -284,7 +284,7 @@ by `user_id` instead.
 Bytes never pass through the Vercel function: the browser gets a short-lived
 Blob client token scoped to `outbound-attachments/<user_id>/` and uploads
 directly, because a proxied upload would be capped at Vercel's ~4.5 MB request
-body limit — well under the 20 MB `MAX_OUTBOUND_ATTACHMENT_BYTES` ceiling. The
+body limit — well under the 17 MB `MAX_OUTBOUND_ATTACHMENT_BYTES` ceiling. The
 registration call re-derives ownership from the stored pathname and records the
 size `head()` reports, so a client cannot claim another account's blob or
 misstate what it uploaded.
@@ -351,9 +351,9 @@ tables have RLS, no browser-role privileges, and explicit server-role access.
 Worker APIs resolve Auth0 subjects through `users.auth0_sub`; these tables do not
 use Supabase Auth UUID assumptions.
 
-Delivery uses a stable provider key and immutable payload. Retry stops after 23
-hours, before Resend's 24-hour key expiry; uncertain outcomes require explicit
-owner review. Do not delete unresolved delivery/cooldown records or retry them
+Delivery uses an immutable payload. Only an attempt that certainly sent nothing
+is retried, for at most 23 hours; uncertain outcomes require explicit owner
+review. Do not delete unresolved delivery/cooldown records or retry them
 manually at the provider. See the Worker component documentation for recovery.
 
 ## Historical migration

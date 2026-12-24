@@ -114,12 +114,12 @@ describe.skipIf(!hasTestDatabase())('calendar invitations on PostgreSQL', () => 
   }
 
   function sendServices(outcome = () => ({ status: 'sent' })) {
-    /** @type {{payload: any, key: string}[]} */
+    /** @type {{payload: any}[]} */
     const sent = [];
     const services = /** @type {any} */ ({
-      env: { EMAIL_FROM, RESEND_API_KEY: 'test-key' },
-      sendProvider: vi.fn(async (payload, key) => {
-        sent.push({ payload, key });
+      env: { EMAIL_FROM },
+      sendProvider: vi.fn(async (payload) => {
+        sent.push({ payload });
         const result = outcome();
         providerCalls += 1;
         return result.status === 'sent'
@@ -271,23 +271,21 @@ describe.skipIf(!hasTestDatabase())('calendar invitations on PostgreSQL', () => 
     expect(await entries()).toHaveLength(1);
   });
 
-  it('retries an unconfirmed reply under one provider key with the identical message', async () => {
+  it('retries a reply that was not sent with the identical message', async () => {
     const { view } = await readInvitationMail(invitationIcs());
-    const outcomes = [{ status: 'retry' }, { status: 'sent' }];
+    const outcomes = [{ status: 'not_sent' }, { status: 'sent' }];
     const { services, sent } = sendServices(() => /** @type {any} */ (outcomes.shift()));
 
     const interrupted = await reply(services, view.id, 'tentative');
     expect(interrupted.status).toBe(503);
-    expect(await interrupted.json()).toMatchObject({ code: 'DELIVERY_PENDING' });
+    expect(await interrupted.json()).toMatchObject({ code: 'DELIVERY_NOT_SENT' });
     expect((await sql`SELECT response FROM calendar_invitations`)[0].response).toBeNull();
     expect(await entries()).toEqual([]);
 
     const retried = await reply(services, view.id, 'tentative');
     expect(retried.status).toBe(200);
-    // The provider deduplicates on the key, and the frozen payload (DTSTAMP
-    // included) is what is offered both times.
+    // The frozen payload (DTSTAMP included) is what is offered both times.
     expect(sent).toHaveLength(2);
-    expect(sent[1].key).toBe(sent[0].key);
     expect(sent[1].payload).toEqual(sent[0].payload);
     expect(await sql`SELECT id FROM outbound_deliveries`).toHaveLength(1);
     expect((await entries())[0]).toMatchObject({ tone: 'suggested' });
@@ -350,7 +348,7 @@ describe.skipIf(!hasTestDatabase())('calendar invitations on PostgreSQL', () => 
       'Declined: Team sync',
       'Accepted: Team sync',
     ]);
-    expect(new Set(sent.map(({ key }) => key)).size).toBe(3);
+    expect(await sql`SELECT id FROM outbound_deliveries`).toHaveLength(3);
     expect(replyCalendar(sent[1].payload).event.attendee.params.PARTSTAT).toBe('DECLINED');
     expect(await entries()).toHaveLength(1);
   });

@@ -9,7 +9,7 @@ import { createWorkerSentry } from '../../../shared/sentry.js';
  *   AUTH0_DOMAIN?: string,
  *   AUTH0_AUDIENCE?: string,
  *   OPENAI_API_KEY?: string,
- *   RESEND_API_KEY?: string,
+ *   EMAIL: SendEmail,
  *   EMAIL_FROM?: string,
  *   SCHEDULED_SEND_FLUSH_TOKEN?: string,
  *   MEILISEARCH_URL?: string,
@@ -30,7 +30,6 @@ export const { createSentryOptions, captureHandledException } = createWorkerSent
   secrets: (env) => [
     env.HYPERDRIVE.connectionString,
     env.OPENAI_API_KEY,
-    env.RESEND_API_KEY,
     env.SCHEDULED_SEND_FLUSH_TOKEN,
     env.MEILISEARCH_API_KEY,
     env.BLOB_READ_WRITE_TOKEN,
