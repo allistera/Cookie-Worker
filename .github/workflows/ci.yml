@@ -15,8 +15,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint-test:
-    name: Lint, typecheck, test, and dry-run deploy
+  # Audit, formatting, linting and dead-code checks share one setup (~14s) and
+  # finish in ~17s together, well inside the test jobs.
+  checks:
+    name: Audit, format, lint, and knip
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,23 +35,150 @@ jobs:
       - run: npm run format:check
       - run: npm run lint
       - run: npm run knip
+
+  # Generated binding types check (~23s) and TypeScript checks (~13s) run in
+  # parallel with the other jobs instead of blocking the test suite.
+  types:
+    name: Worker types and typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npx --yes npm@11 ci
       - run: npm run types -- --all --check
       - run: npm run typecheck
+
+  # Wrangler dry-run builds all Workers (~33s) independently of tests and lint.
+  dry-run:
+    name: Dry-run deploy all Workers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npx --yes npm@11 ci
+      - run: npm run dry-run -- --all
+
+  # Migration tests (16 files, ~146s of summed file runtime) dominate the suite
+  # because several re-run migrate.sh from scratch via createDatabaseBefore.
+  # Running them separately from the other 271 files (~104s summed) is a
+  # deterministic partition with zero overlap, and both run with Postgres so no
+  # database suite can ever silently skip.
+  test-migrations:
+    name: Migration tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npx --yes npm@11 ci
       # One disposable pgvector/pgvector:pg17 container. Before any test runs,
       # the Vitest global setup applies every migration, 0001 to the newest,
       # in order, with migrations/migrate.sh, to a template database; each
       # database suite tests a copy of it. A migration that does not apply
       # fails this step.
-      - name: Test, with every migration applied to a fresh database
-        run: npm run test:db -- --coverage
+      - name: Run migration tests with database
+        run: >-
+          npm run test:db --
+          migrations/__tests__
+          --coverage
+          --coverage.reporter=text-summary
+          --reporter=default
+          --reporter=blob
+          --outputFile.blob=.vitest/blobs/migrations.json
+      - name: Upload migration test blob
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && hashFiles('.vitest/blobs/migrations.json') != '' }}
+        with:
+          name: test-blob-migrations
+          path: .vitest/blobs/migrations.json
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 1
+
+  test-suite:
+    name: Worker, shared, and script tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npx --yes npm@11 ci
+      - name: Run remaining tests with database
+        run: >-
+          npm run test:db --
+          --exclude='migrations/__tests__/**'
+          --coverage
+          --coverage.reporter=text-summary
+          --reporter=default
+          --reporter=blob
+          --outputFile.blob=.vitest/blobs/suite.json
+      - name: Upload suite test blob
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && hashFiles('.vitest/blobs/suite.json') != '' }}
+        with:
+          name: test-blob-suite
+          path: .vitest/blobs/suite.json
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 1
+
+  coverage:
+    name: Merge coverage report
+    needs: [test-migrations, test-suite]
+    if: >-
+      always() &&
+      !cancelled() &&
+      (needs.test-migrations.result == 'success' || needs.test-migrations.result == 'failure') &&
+      (needs.test-suite.result == 'success' || needs.test-suite.result == 'failure')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npx --yes npm@11 ci
+
+      - name: Download test blobs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: test-blob-*
+          merge-multiple: true
+          path: .vitest/blobs
+
+      - name: Merge coverage reports
+        if: ${{ hashFiles('.vitest/blobs/*.json') != '' }}
+        run: npx vitest run --merge-reports=.vitest/blobs --coverage --reporter=dot
+
       - name: Publish test coverage summary
         if: ${{ always() && hashFiles('coverage/coverage-summary.json') != '' }}
         run: node scripts/coverage-summary.mjs
+
       - name: Upload unit coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: ${{ always() && hashFiles('coverage/**') != '' }}
         with:
           name: unit-coverage
           path: coverage/
+          overwrite: true
           retention-days: 30
-      - run: npm run dry-run -- --all
