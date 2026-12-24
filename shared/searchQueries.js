@@ -39,22 +39,31 @@ export function messagesPage(sql, { afterId, limit }) {
       m.id, m.xmin::text AS row_version, m.user_id, m.from_name, m.from_address, m.recipients, m.subject, m.body_text,
       m.sent_at, m.scheduled_for, m.is_unread, m.is_starred, m.is_archived, m.is_sent, m.is_deleted,
       m.screening_status, ai.spam_verdict,
-      EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id) AS has_attachments,
+      COALESCE(att.has_attachments, false) AS has_attachments,
       m.raw_size,
-      (SELECT sum(a.size_bytes) FROM attachments a WHERE a.message_id = m.id) AS attachment_bytes,
-      ARRAY(SELECT a.filename FROM attachments a WHERE a.message_id = m.id AND a.filename IS NOT NULL) AS attachment_names,
+      att.attachment_bytes,
+      COALESCE(att.attachment_names, '{}'::text[]) AS attachment_names,
       COALESCE(
         json_agg(json_build_object('name', l.name) ORDER BY l.name)
           FILTER (WHERE l.id IS NOT NULL),
         '[]'
       ) AS labels
     FROM messages m
+    LEFT JOIN LATERAL (
+      SELECT
+        true AS has_attachments,
+        sum(a.size_bytes) AS attachment_bytes,
+        array_agg(a.filename) FILTER (WHERE a.filename IS NOT NULL) AS attachment_names
+      FROM attachments a
+      WHERE a.message_id = m.id
+      HAVING count(*) > 0
+    ) att ON true
     LEFT JOIN message_labels ml ON ml.message_id = m.id
     LEFT JOIN labels l ON l.id = ml.label_id
     LEFT JOIN message_ai ai ON ai.message_id = m.id
     WHERE true
       ${cursor}
-    GROUP BY m.id, ai.spam_verdict
+    GROUP BY m.id, ai.spam_verdict, att.has_attachments, att.attachment_bytes, att.attachment_names
     ORDER BY m.id
     LIMIT ${limit}
   `;
@@ -103,21 +112,30 @@ export function messagesDriftPage(sql, { limit }) {
       m.id, m.xmin::text AS row_version, m.user_id, m.from_name, m.from_address, m.recipients, m.subject, m.body_text,
       m.sent_at, m.scheduled_for, m.is_unread, m.is_starred, m.is_archived, m.is_sent, m.is_deleted,
       m.screening_status, ai.spam_verdict,
-      EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id) AS has_attachments,
+      COALESCE(att.has_attachments, false) AS has_attachments,
       m.raw_size,
-      (SELECT sum(a.size_bytes) FROM attachments a WHERE a.message_id = m.id) AS attachment_bytes,
-      ARRAY(SELECT a.filename FROM attachments a WHERE a.message_id = m.id AND a.filename IS NOT NULL) AS attachment_names,
+      att.attachment_bytes,
+      COALESCE(att.attachment_names, '{}'::text[]) AS attachment_names,
       COALESCE(
         json_agg(json_build_object('name', l.name) ORDER BY l.name)
           FILTER (WHERE l.id IS NOT NULL),
         '[]'
       ) AS labels
     FROM messages m
+    LEFT JOIN LATERAL (
+      SELECT
+        true AS has_attachments,
+        sum(a.size_bytes) AS attachment_bytes,
+        array_agg(a.filename) FILTER (WHERE a.filename IS NOT NULL) AS attachment_names
+      FROM attachments a
+      WHERE a.message_id = m.id
+      HAVING count(*) > 0
+    ) att ON true
     LEFT JOIN message_labels ml ON ml.message_id = m.id
     LEFT JOIN labels l ON l.id = ml.label_id
     LEFT JOIN message_ai ai ON ai.message_id = m.id
     WHERE m.search_indexed_at IS NULL
-    GROUP BY m.id, ai.spam_verdict
+    GROUP BY m.id, ai.spam_verdict, att.has_attachments, att.attachment_bytes, att.attachment_names
     ORDER BY m.created_at
     LIMIT ${limit}
   `;

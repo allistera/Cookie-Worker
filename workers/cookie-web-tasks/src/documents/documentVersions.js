@@ -14,7 +14,7 @@ import { internalCaller } from '../../../../shared/internal-identity.js';
 import { validId } from '../../../../shared/pagination.js';
 // documents.js imports this module too. The cycle is safe: neither side uses
 // the other's exports while the modules load, only inside handlers.
-import { normalizeBlocks, updateDocument } from './documents.js';
+import { updateDocument } from './documents.js';
 
 /** @typedef {'you' | 'ai' | 'connector' | 'restore'} VersionSource */
 
@@ -288,6 +288,8 @@ export async function restoreDocumentVersion(sql, userId, body, deps, env) {
     WHERE v.id = ${body.id} AND v.user_id = ${userId}
   `;
   if (!version) return versionNotFound();
+  /** @type {any[] | null} */
+  let normalizedBlocks = null;
   const response = await updateDocument(
     sql,
     userId,
@@ -300,9 +302,14 @@ export async function restoreDocumentVersion(sql, userId, body, deps, env) {
     },
     deps,
     env,
-    { source: 'restore' },
+    {
+      source: 'restore',
+      onNormalizedBlocks: (blocks) => {
+        normalizedBlocks = blocks;
+      },
+    },
   );
   if (!response.ok) return response;
   const { document } = await response.json();
-  return Response.json({ document: { ...document, blocks: normalizeBlocks(version.blocks) } });
+  return Response.json({ document: { ...document, blocks: normalizedBlocks ?? [] } });
 }

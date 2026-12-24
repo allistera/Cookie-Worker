@@ -1602,8 +1602,9 @@ Analytics Engine is included in the Workers free plan.
 ### Query timings
 
 Every Worker with a response-time binding also binds the dataset
-`cookie_sql_queries` as `SQL_METRICS`; `blog-email-publish` has no HTTP handler
-and no database, so it binds neither.
+`cookie_sql_queries` as `SQL_METRICS`, except `scheduled-send-flusher`, which has
+no database; `blog-email-publish` has no HTTP handler and no database, so it
+binds neither.
 `withSqlMetrics` ([`shared/sqlMetrics.js`](shared/sqlMetrics.js)) opens a scope
 for each `fetch`, `scheduled`, `email` and `queue` invocation, and the client
 `createSql` returns writes one data point per query inside it

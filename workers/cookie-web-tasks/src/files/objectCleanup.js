@@ -43,12 +43,22 @@ export async function inventoryDocumentImages(sql, token, listBlobs = list) {
   });
   const nextCursor = page.hasMore ? page.cursor : null;
   if (nextCursor === undefined) throw new Error('Blob listing omitted the next page cursor');
+  const pathnames = [];
+  const userIds = [];
+  const createdAts = [];
   for (const blob of page.blobs) {
     const match = IMAGE_PATH.exec(blob.pathname);
     if (!match) continue;
+    pathnames.push(blob.pathname);
+    userIds.push(match[1]);
+    // A string, not a Date: postgres.js types an array by its first element and
+    // would declare the whole parameter as one timestamptz.
+    createdAts.push(blob.uploadedAt.toISOString());
+  }
+  if (pathnames.length > 0) {
     await sql`
       INSERT INTO document_images (pathname, user_id, created_at)
-      VALUES (${blob.pathname}, ${match[1]}, ${blob.uploadedAt})
+      SELECT * FROM unnest(${pathnames}::text[], ${userIds}::uuid[], ${createdAts}::timestamptz[])
       ON CONFLICT (pathname) DO NOTHING
     `;
   }

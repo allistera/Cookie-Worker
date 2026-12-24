@@ -114,12 +114,18 @@ export function meiliMessageFilter(filters = {}) {
   return parts.join(' AND ') || undefined;
 }
 
+const MEILI_REQUEST_TIMEOUT_MS = 15_000;
+
 /**
  * @param {any} env
  * @returns {Meilisearch}
  */
 function getClient(env) {
-  return new Meilisearch({ host: env.MEILISEARCH_URL, apiKey: env.MEILISEARCH_API_KEY });
+  return new Meilisearch({
+    host: env.MEILISEARCH_URL,
+    apiKey: env.MEILISEARCH_API_KEY,
+    timeout: MEILI_REQUEST_TIMEOUT_MS,
+  });
 }
 
 /**

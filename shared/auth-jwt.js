@@ -154,6 +154,9 @@ export async function verifyAccessToken(request, env, sql, overrides = {}) {
 
   const cached = usersBySubject.get(subject);
   if (cached && cached.expiresAt > Date.now()) {
+    // Refresh insertion order so eviction behaves as LRU rather than FIFO.
+    usersBySubject.delete(subject);
+    usersBySubject.set(subject, cached);
     return { ...payload, sub: subject, userId: cached.userId, email: cached.email };
   }
 

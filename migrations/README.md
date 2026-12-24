@@ -657,3 +657,13 @@ attachment, which is how the file is still known to have come from mail.
 Apply it before deploying `cookie-web-tasks` from the same change, which names
 both columns in every read of `document_files`; merging to `main` runs it
 before the Worker is deployed. Existing files keep `NULL` in both.
+
+## Embedded pictures in the attachment library (0154, 0155)
+
+`0154_attachment_is_inline.sql` adds `attachments.is_inline`: an image on a
+message whose HTML shows a `cid:` picture. A trigger sets it on every insert,
+so no Worker writes it, and Workers deployed before the migration get it
+right too. `0155_attachment_is_inline_backfill.sql` fills in the rows already
+stored. Apply both before deploying `cookie-web-messages` from the same
+change, which reads the column; merging to `main` runs them before the Worker
+is deployed.

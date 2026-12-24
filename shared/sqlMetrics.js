@@ -8,8 +8,8 @@
 // Same policy as the spans: never query text, parameters, table names, URLs
 // or identities. A statement is told apart by a hash of its static text.
 //
-// Every wrangler.jsonc binds the shared `cookie_sql_queries` dataset as
-// SQL_METRICS. Without the binding (Vitest) nothing is
+// A Worker wrapped in withSqlMetrics binds the shared `cookie_sql_queries`
+// dataset as SQL_METRICS. Without the binding (Vitest) nothing is
 // recorded and the database client is left untouched.
 
 /// <reference path="./async-hooks.d.ts" />

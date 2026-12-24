@@ -24,6 +24,7 @@
     // Worker used to have; leaving the key out would keep it.
     "crons": [],
   },
+  "placement": { "region": "aws:us-east-1" },
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",

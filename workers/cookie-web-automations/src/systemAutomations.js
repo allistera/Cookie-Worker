@@ -138,9 +138,9 @@ export async function syncSystemAutomations(sql, env, now, userId = null) {
   const gone = existing.filter((row) => !kept.has(String(row.id))).map((row) => String(row.id));
   // A row with no reason behind it: Todoist was disconnected, or the mailbox
   // is no longer the owner's. Its runs go with it.
-  for (const id of gone) {
-    await sql`DELETE FROM automations WHERE id = ${id} AND system`;
-    result.removed += 1;
+  if (gone.length > 0) {
+    await sql`DELETE FROM automations WHERE id = ANY(${gone}) AND system`;
+    result.removed += gone.length;
   }
   return result;
 }

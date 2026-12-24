@@ -541,7 +541,7 @@ const documentRow = ({
  * @param {any} body
  * @param {DocumentsDeps} deps
  * @param {any} env
- * @param {{source?: 'restore'}} [options]
+ * @param {{source?: 'restore', onNormalizedBlocks?: (blocks: any[]) => void}} [options]
  */
 export async function updateDocument(sql, userId, body, deps, env = {}, options = {}) {
   if (!validId(body.id)) return Response.json({ error: 'A valid id is required' }, { status: 400 });
@@ -621,6 +621,7 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
     if (!blocks)
       return Response.json({ error: 'blocks must be an array of block objects' }, { status: 400 });
     values.blocks = blocks;
+    options.onNormalizedBlocks?.(blocks);
   }
   if (Object.hasOwn(body, 'tags')) {
     const tags = normalizeDocumentTags(body.tags);
