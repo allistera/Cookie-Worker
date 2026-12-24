@@ -21,7 +21,12 @@ describe.skipIf(!hasTestDatabase())('search inside files on PostgreSQL', () => {
   const other = crypto.randomUUID();
   const object_key = owner + '/upload';
   const env = /** @type {any} */ ({
-    FILES: { get: vi.fn(async () => ({ size: 1, body: new Response('u').body })) },
+    // Holds uploads only, so the attachment is read from Blob.
+    FILES: {
+      get: vi.fn(async (/** @type {string} */ key) =>
+        key.startsWith(owner + '/') ? { size: 1, body: new Response('u').body } : null,
+      ),
+    },
     BLOB_READ_WRITE_TOKEN: 'private',
   });
   beforeAll(async () => {
