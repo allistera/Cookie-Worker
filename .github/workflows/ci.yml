@@ -105,6 +105,8 @@ jobs:
         with:
           name: test-blob-migrations
           path: .vitest/blobs/migrations.json
+          include-hidden-files: true
+          overwrite: true
           retention-days: 1
 
   test-suite:
@@ -134,6 +136,8 @@ jobs:
         with:
           name: test-blob-suite
           path: .vitest/blobs/suite.json
+          include-hidden-files: true
+          overwrite: true
           retention-days: 1
 
   coverage:
@@ -176,4 +180,5 @@ jobs:
         with:
           name: unit-coverage
           path: coverage/
+          overwrite: true
           retention-days: 30
