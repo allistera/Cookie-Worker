@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  getDocumentImageContent,
   getDocumentImageUrl,
   postImageUpload,
   sniffImageType,
@@ -35,27 +36,24 @@ describe('sniffImageType', () => {
   });
 });
 
+/** @param {any} put */
+const bucket = (put) => /** @type {any} */ ({ put });
+
 describe('postImageUpload', () => {
-  it('stores the image under a generated key and returns its blob URL', async () => {
-    const put = vi.fn().mockResolvedValue({ url: 'https://blob.example/photo.png' });
+  it('stores the image under a generated key and returns its private URL', async () => {
+    const put = vi.fn().mockResolvedValue({});
     const sql = createMockSql();
-    const response = await postImageUpload(
-      uploadRequest(),
-      { put, userId: 'user-1', sql },
-      'blob-token',
-    );
+    const response = await postImageUpload(uploadRequest(), { userId: 'user-1', sql }, bucket(put));
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ url: 'https://blob.example/photo.png' });
+    // The shape Cookie-Web and document_image_paths both recognise.
+    expect(await response.json()).toEqual({
+      url: `https://cookie-files.private.blob.vercel-storage.com/${put.mock.calls[0][0]}`,
+    });
     expect(put).toHaveBeenCalledWith(
       expect.stringMatching(/^documents\/user-1\/[0-9a-f-]{36}\.png$/),
       expect.any(ArrayBuffer),
-      {
-        access: 'private',
-        contentType: 'image/png',
-        token: 'blob-token',
-        addRandomSuffix: false,
-      },
+      { httpMetadata: { contentType: 'image/png' } },
     );
     expect(sql.calls[0].text).toContain('INSERT INTO document_images');
     expect(sql.calls[0].values).toEqual([put.mock.calls[0][0], 'user-1']);
@@ -71,7 +69,7 @@ describe('postImageUpload', () => {
       body: form,
     });
 
-    const response = await postImageUpload(request, { put }, 'blob-token');
+    const response = await postImageUpload(request, {}, bucket(put));
     expect(response.status).toBe(400);
     expect((await response.json()).error).toContain('Unexpected or duplicate multipart field');
     expect(put).not.toHaveBeenCalled();
@@ -85,7 +83,7 @@ describe('postImageUpload', () => {
       headers: { 'Content-Type': 'text/plain' },
     });
 
-    const response = await postImageUpload(request, { put }, 'blob-token');
+    const response = await postImageUpload(request, {}, bucket(put));
     expect(response.status).toBe(400);
     expect(put).not.toHaveBeenCalled();
   });
@@ -97,12 +95,11 @@ describe('postImageUpload', () => {
     const response = await postImageUpload(
       request,
       {
-        put,
         sql: /** @type {any} */ ({}),
         userId: 'owner',
         allowRequest: vi.fn().mockResolvedValue(false),
       },
-      'blob-token',
+      bucket(put),
     );
     expect(response.status).toBe(429);
     expect(getReader).not.toHaveBeenCalled();
@@ -119,19 +116,19 @@ describe('postImageUpload', () => {
         method: 'POST',
         body: form,
       }),
-      { put },
-      'blob-token',
+      {},
+      bucket(put),
     );
     expect(response.status).toBe(413);
     expect(put).not.toHaveBeenCalled();
   });
 
-  it('rejects an oversized image without calling Blob storage', async () => {
+  it('rejects an oversized image without calling storage', async () => {
     const put = vi.fn();
     const response = await postImageUpload(
       uploadRequest({ bytes: 5 * 1024 * 1024 + 1 }),
-      { put },
-      'blob-token',
+      {},
+      bucket(put),
     );
 
     expect(response.status).toBe(400);
@@ -143,8 +140,8 @@ describe('postImageUpload', () => {
     const put = vi.fn();
     const response = await postImageUpload(
       uploadRequest({ type: 'image/png', bytes: new Uint8Array(16) }),
-      { put },
-      'blob-token',
+      {},
+      bucket(put),
     );
 
     expect(response.status).toBe(400);
@@ -152,38 +149,108 @@ describe('postImageUpload', () => {
     expect(put).not.toHaveBeenCalled();
   });
 
-  it('503s when Blob storage is not configured', async () => {
+  it('503s when storage is not configured', async () => {
     const put = vi.fn();
-    const response = await postImageUpload(uploadRequest(), { put }, undefined);
+    const response = await postImageUpload(uploadRequest(), {}, undefined);
     expect(response.status).toBe(503);
     expect(put).not.toHaveBeenCalled();
   });
 
-  it('500s and does not leak details when Blob storage fails', async () => {
-    const put = vi.fn().mockRejectedValue(new Error('blob API down'));
+  it('500s and does not leak details when storage fails', async () => {
+    const put = vi.fn().mockRejectedValue(new Error('storage down'));
     const response = await postImageUpload(
       uploadRequest(),
-      { put, userId: 'user-1', sql: createMockSql() },
-      'blob-token',
+      { userId: 'user-1', sql: createMockSql() },
+      bucket(put),
     );
 
     expect(response.status).toBe(500);
-    expect(JSON.stringify(await response.json())).not.toContain('blob API down');
+    expect(JSON.stringify(await response.json())).not.toContain('storage down');
   });
 });
 
 describe('postImageUpload failures', () => {
   it('reports a storage failure instead of only logging it', async () => {
-    const error = new Error('Vercel Blob: Cannot use public access on a private store.');
+    const error = new Error('storage unavailable');
     const put = vi.fn().mockRejectedValue(error);
     const report = vi.fn();
     const response = await postImageUpload(
       uploadRequest(),
-      { put, report, userId: 'user-1', sql: createMockSql() },
-      'blob-token',
+      { report, userId: 'user-1', sql: createMockSql() },
+      bucket(put),
     );
     expect(response.status).toBe(500);
     expect(report).toHaveBeenCalledWith('image_upload', error);
+  });
+});
+
+describe('getDocumentImageContent', () => {
+  const USER = '11111111-1111-4111-8111-111111111111';
+  const KEY = `documents/${USER}/abc-XYZ.png`;
+  const requestFor = (/** @type {string | undefined} */ url) => {
+    const request = new URL('https://tasks.example/tasks/document-image-content');
+    if (url !== undefined) request.searchParams.set('url', url);
+    return request;
+  };
+  const files = () => ({
+    get: vi.fn(async () => ({
+      body: new Response('png').body,
+      size: 3,
+      httpMetadata: { contentType: 'image/png' },
+    })),
+  });
+
+  it.each(['store1', 'cookie-files'])(
+    "returns the caller's own image saved as %s",
+    async (host) => {
+      const FILES = files();
+      const sql = createMockSql([[{ pathname: KEY }]]);
+      const response = await getDocumentImageContent(
+        requestFor(`https://${host}.private.blob.vercel-storage.com/${KEY}`),
+        USER,
+        sql,
+        /** @type {any} */ ({ FILES }),
+      );
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('png');
+      expect(response.headers.get('Content-Type')).toBe('image/png');
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(FILES.get).toHaveBeenCalledExactlyOnceWith(KEY);
+      expect(sql.calls[0].values).toEqual([KEY, USER]);
+    },
+  );
+
+  it.each([
+    ['another user', 'https://s.private.blob.vercel-storage.com/documents/other/a.png', 404],
+    ['a mail attachment', 'https://s.private.blob.vercel-storage.com/mail-attachments/a/0', 404],
+    ['a traversal', `https://s.private.blob.vercel-storage.com/documents/${USER}/%2E%2E/x`, 404],
+    ['another host', `https://evil.example/${KEY}`, 400],
+    ['a missing url', undefined, 400],
+  ])('refuses %s without reading storage', async (_label, url, status) => {
+    const FILES = files();
+    const response = await getDocumentImageContent(
+      requestFor(url),
+      USER,
+      createMockSql(),
+      /** @type {any} */ ({ FILES }),
+    );
+    expect(response.status).toBe(status);
+    expect(FILES.get).not.toHaveBeenCalled();
+  });
+
+  it('refuses an image pending deletion or already deleted', async () => {
+    const FILES = files();
+    const sql = createMockSql([[]]);
+    const response = await getDocumentImageContent(
+      requestFor(`https://s.private.blob.vercel-storage.com/${KEY}`),
+      USER,
+      sql,
+      /** @type {any} */ ({ FILES }),
+    );
+    expect(response.status).toBe(404);
+    expect(FILES.get).not.toHaveBeenCalled();
+    expect(sql.calls[0].text).toContain('deleting_at IS NULL AND deleted_at IS NULL');
   });
 });
 

@@ -62,7 +62,6 @@ const putBlob = vi.fn();
 const delBlob = vi.fn();
 vi.mock('@vercel/blob', () => ({
   get: (...args) => getBlob(...args),
-  put: (...args) => putBlob(...args),
   del: (...args) => delBlob(...args),
 }));
 
@@ -98,6 +97,8 @@ const env = /** @type {any} */ ({
   EMAIL_FROM: 'Cookie <mail@example.com>',
   SCHEDULED_SEND_FLUSH_TOKEN: 'flush-secret',
   BLOB_READ_WRITE_TOKEN: 'blob-token',
+  // Empty, so reads fall back to the Blob double above.
+  FILES: { get: async () => null, put: (...args) => putBlob(...args) },
 });
 // The Durable Object binding, for the tests that queue a send. Kept off the
 // shared env because one test compares env by value and functions break that.
@@ -292,10 +293,11 @@ describe('POST /send security boundaries', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(getBlob).toHaveBeenCalledWith(attachment.blob_url, {
-      access: 'private',
-      token: 'blob-token',
-    });
+    // The key inside the saved URL, looked up in R2 first.
+    expect(getBlob).toHaveBeenCalledWith(
+      new URL(attachment.blob_url).pathname.slice(1),
+      expect.objectContaining({ access: 'private', token: 'blob-token' }),
+    );
     expect(sendEmail).toHaveBeenCalledWith(
       env.EMAIL,
       expect.objectContaining({
@@ -1519,7 +1521,7 @@ describe('composer attachment uploads', () => {
     expect(putBlob).not.toHaveBeenCalled();
   });
 
-  test('stores an upload and returns the registered row without its blob url', async () => {
+  test('stores an upload and returns the registered row without its object key', async () => {
     const stored = {
       id: ATTACHMENT_ID,
       filename: 'report.pdf',
@@ -1527,27 +1529,20 @@ describe('composer attachment uploads', () => {
       size_bytes: 3,
     };
     responses = [[{ allowed: true }], [], [stored]];
-    putBlob.mockResolvedValue({
-      url: 'https://store.private.blob.vercel-storage.com/outbound-attachments/u/report-x.pdf',
-    });
     const response = await worker.fetch(uploadRequest(), env, ctx);
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ attachment: stored });
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe(PRODUCTION);
     expect(putBlob).toHaveBeenCalledWith(
-      `outbound-attachments/${USER_ID}/report.pdf`,
+      expect.stringMatching(new RegExp(`^outbound-attachments/${USER_ID}/.+/report\\.pdf$`)),
       expect.any(ArrayBuffer),
-      expect.objectContaining({ access: 'private', token: 'blob-token' }),
+      { httpMetadata: { contentType: 'application/pdf' } },
     );
     expect(sqlEnd).toHaveBeenCalledOnce();
   });
 
-  test('answers 503 when the blob token is missing', async () => {
-    const response = await worker.fetch(
-      uploadRequest(),
-      { ...env, BLOB_READ_WRITE_TOKEN: undefined },
-      ctx,
-    );
+  test('answers 503 when the file bucket is missing', async () => {
+    const response = await worker.fetch(uploadRequest(), { ...env, FILES: undefined }, ctx);
     expect(response.status).toBe(503);
     expect(mockQuery).not.toHaveBeenCalled();
   });
@@ -1566,7 +1561,7 @@ describe('composer attachment uploads', () => {
 
   test('reports a storage failure as a handled 500', async () => {
     responses = [[{ allowed: true }]];
-    putBlob.mockRejectedValue(new Error('blob down'));
+    putBlob.mockRejectedValue(new Error('storage down'));
     const response = await worker.fetch(uploadRequest(), env, ctx);
     expect(response.status).toBe(500);
     expect(captureHandledException).toHaveBeenCalledWith(

@@ -1,7 +1,7 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
-import { get, getDownloadUrl, issueSignedToken, presignUrl } from '@vercel/blob';
 import { createSql } from '../../../shared/db.js';
 import { createRouter } from '../../../shared/router.js';
+import { readStoredFile } from '../../../shared/storedFiles.js';
 import { invitationSender } from '../../../shared/calendarInvitation.js';
 import { snoozeTasks } from './smartSnooze.js';
 import { getContacts } from './contacts.js';
@@ -11,7 +11,7 @@ import { listReadLater, removeReadLater, saveReadLater } from './readLater.js';
 import { handlePrivateNotes } from './privateNotes.js';
 import { getSubscriptions } from './subscriptions.js';
 import { getAttachmentLibrary } from './attachmentLibrary.js';
-import { getAttachment, getAttachmentContent } from './attachments.js';
+import { getAttachmentContent } from './attachments.js';
 import {
   getCalendarInvite,
   getMessage,
@@ -86,13 +86,12 @@ function reindexMessages(env, ctx, messageIds) {
  */
 
 /**
- * A private blob's bytes, for the routes that read stored mail.
+ * A stored attachment's bytes, for the routes that read stored mail.
  *
  * @param {import('./sentry.js').MessagesEnv} env
- * @returns {(blobUrl: string) => ReturnType<typeof get>}
+ * @returns {(reference: string) => ReturnType<typeof readStoredFile>}
  */
-const blobReader = (env) => (blobUrl) =>
-  get(blobUrl, { access: 'private', token: env.BLOB_READ_WRITE_TOKEN });
+const blobReader = (env) => (reference) => readStoredFile(env, reference);
 
 /**
  * The search reindexing hooks a message write calls.
@@ -105,7 +104,7 @@ const reindexHooks = ({ env, ctx }) => ({
 });
 
 /**
- * GET/POST/PATCH /messages, /messages/attachment and /messages/contacts — the
+ * GET/POST/PATCH /messages, /messages/attachment-content and /messages/contacts — the
  * same resources Cookie-Web's api/messages.js and api/_lib/contacts.js
  * served, previously reached only via
  * api/messages.js?resource=(attachment|contacts) to stay under Vercel
@@ -140,13 +139,6 @@ const router = createRouter(
       getContactInsights(sql, userId, url),
     'PATCH /messages/contact-insights': async ({ sql, userId, body }) =>
       patchContactInsights(sql, userId, await body()),
-    'GET /messages/attachment': ({ sql, userId, url, env }) =>
-      getAttachment(sql, userId, url.searchParams.get('id'), {
-        issueSignedToken,
-        presignUrl,
-        getDownloadUrl,
-        token: env.BLOB_READ_WRITE_TOKEN,
-      }),
     'GET /messages/attachment-content': ({ sql, userId, url, env }) =>
       getAttachmentContent(sql, userId, url.searchParams.get('id'), blobReader(env)),
     'GET /messages/expiry': ({ sql, userId, url }) =>

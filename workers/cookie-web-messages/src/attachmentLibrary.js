@@ -135,7 +135,7 @@ function correspondent(row) {
  *   before=<nextCursor>      the next page
  *
  * Responds {attachments, nextCursor}; nextCursor is null on the last page.
- * `id` is what GET /messages/attachment?id= downloads, and `downloadable` is
+ * `id` is what GET /messages/attachment-content?id= downloads, and `downloadable` is
  * false for a file whose bytes were never stored. The private Blob URL never
  * leaves the server. `unread`, `starred` and `archived` describe the email,
  * so the client can open it from the list in the state it is in.

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 // Routing/CORS/auth wiring is what this file tests — the business logic
 // (tasks.js/documents.js/interests.js/etc.) already has its own unit tests
-// against a mock sql, so the database, @vercel/blob, and fetch are stubbed
+// against a mock sql, so the database, storage, and fetch are stubbed
 // here rather than exercised.
 const mockQuery = vi.fn(
   /** @param {any[]} _args */ (..._args) => Promise.resolve(/** @type {any[]} */ ([])),
@@ -20,8 +20,7 @@ vi.mock('postgres', () => ({
   },
 }));
 
-const put = vi.fn().mockResolvedValue({ url: 'https://blob.example/photo.png' });
-vi.mock('@vercel/blob', () => ({ put: (/** @type {any[]} */ ...args) => put(...args) }));
+const put = vi.fn().mockResolvedValue({});
 const runObjectCleanup = vi.fn(async () => undefined);
 vi.mock('../src/files/objectCleanup.js', () => ({
   runObjectCleanup: (/** @type {any[]} */ ..._args) => runObjectCleanup(),
@@ -51,11 +50,10 @@ const env = /** @type {any} */ ({
   AUTH0_DOMAIN: 'tenant.example.auth0.com',
   AUTH0_AUDIENCE: 'https://cookie-web/api',
   ALLOWED_ORIGIN: PRODUCTION,
-  BLOB_READ_WRITE_TOKEN: 'blob-token',
   ENRICHER: { fetch: vi.fn(async () => ({ ok: true, status: 200 })) },
   ENRICHER_TRIGGER_TOKEN: 'trigger-secret',
   OWNER_EMAIL: 'owner@example.com',
-  FILES: { put: vi.fn(async () => ({})), get: vi.fn(), delete: vi.fn(async () => undefined) },
+  FILES: { put, get: vi.fn(), delete: vi.fn(async () => undefined) },
 });
 const ctx = /** @type {any} */ ({
   waitUntil: (/** @type {Promise<unknown>} */ promise) => promise,
@@ -76,7 +74,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   verifyAccessToken.mockResolvedValue({ userId: 'user-1', email: 'owner@example.com' });
   mockQuery.mockReset().mockResolvedValue([]);
-  put.mockResolvedValue({ url: 'https://blob.example/photo.png' });
+  put.mockResolvedValue({});
   runObjectCleanup.mockReset().mockResolvedValue(undefined);
   env.FILES.get.mockReset();
   vi.stubGlobal(
@@ -382,7 +380,7 @@ describe('routing — /tasks/daily-note-seed', () => {
 });
 
 describe('routing — /tasks/image-upload', () => {
-  test('POST /tasks/image-upload dispatches to postImageUpload with blob deps wired', async () => {
+  test('POST /tasks/image-upload dispatches to postImageUpload with the bucket wired', async () => {
     const form = new FormData();
     form.set(
       'image',
@@ -396,11 +394,13 @@ describe('routing — /tasks/image-upload', () => {
       ctx,
     );
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ url: 'https://blob.example/photo.png' });
+    expect(await response.json()).toEqual({
+      url: expect.stringContaining('.private.blob.vercel-storage.com/documents/'),
+    });
     expect(put).toHaveBeenCalledWith(
       expect.stringMatching(/^documents\/.+\/[0-9a-f-]{36}\.png$/),
       expect.any(ArrayBuffer),
-      expect.objectContaining({ token: 'blob-token' }),
+      { httpMetadata: { contentType: 'image/png' } },
     );
   });
 

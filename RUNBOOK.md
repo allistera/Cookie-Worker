@@ -26,7 +26,7 @@ Migrations and Worker deploys are separate steps, and Workers are deployed one a
 
 A change that cannot be split this way needs a short maintenance window and a note in its pull request saying so.
 
-For `mail-app-ingest`, confirm the Worker has its email route, Hyperdrive binding, required variables, and the `OPENAI_API_KEY`, `SENTRY_DSN`, `BLOB_READ_WRITE_TOKEN` and `MEILISEARCH_API_KEY` secrets.
+For `mail-app-ingest`, confirm the Worker has its email route, Hyperdrive and `FILES` bucket bindings, required variables, and the `OPENAI_API_KEY`, `SENTRY_DSN` and `MEILISEARCH_API_KEY` secrets.
 
 Every Worker reports to the same Sentry project and takes the same `SENTRY_DSN` secret; the `Deploy` workflow synchronizes it for each of them. Errors are separated by their `service` tag (the Worker name), and on Workers with more than one trigger by a `trigger` tag (`scheduled` or `http`).
 
@@ -81,7 +81,7 @@ Send a message from an external account to the configured Cloudflare Email Routi
 
 - The message arrives at `FORWARD_TO`.
 - A row appears in `messages`, and Worker logs contain a `stored` event.
-- Attachment rows carry private Blob URLs and download successfully in Cookie Web.
+- Attachment rows carry a `mail-attachments/…` object key in `blob_url` and download successfully in Cookie Web.
 - An `ai_enriched` event is written after classification completes.
 - `message_ai.status` becomes `completed`.
 - Suggested tags appear in Cookie Web.

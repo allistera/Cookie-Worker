@@ -1,10 +1,10 @@
 import { wrapApiWorker } from '../../../shared/instrument.js';
-import { del, get, put } from '@vercel/blob';
 import { authFailureResponse, verifyAccessToken } from '../../../shared/auth-jwt.js';
 import { createSql, withUserSql } from '../../../shared/db.js';
 import { preflightResponse, withCors } from '../../../shared/cors.js';
 import { bodyErrorResponse, readJsonBody, withJsonBody } from '../../../shared/read-body.js';
 import { methodNotAllowed, notFound } from '../../../shared/router.js';
+import { readStoredFile } from '../../../shared/storedFiles.js';
 import { timingSafeEqualStrings } from '../../../shared/auth.js';
 import { syncMessageToMeili, syncMessagesToMeili } from '../../../shared/meiliSync.js';
 import { validId } from '../../../shared/pagination.js';
@@ -119,11 +119,7 @@ function indexAfterResponse(env, ctx, sync) {
 export function createSendServices(env, ctx) {
   return {
     env,
-    readBlob: (blobUrl) => get(blobUrl, { access: 'private', token: env.BLOB_READ_WRITE_TOKEN }),
-    putBlob: (pathname, body, options) => put(pathname, body, options),
-    // Physical deletion is owned by the durable cleanup queue; this is only
-    // for a composer upload whose row could not be recorded after the put.
-    deleteBlob: (blobUrl) => del(blobUrl, { token: env.BLOB_READ_WRITE_TOKEN }),
+    readBlob: (reference) => readStoredFile(env, reference),
     sendProvider: (payload) => sendEmail(env.EMAIL, payload, USER_SEND_PROVIDER_TIMEOUT_MS),
     indexSentMessage: (messageUuid) =>
       indexAfterResponse(env, ctx, (sql) => syncMessageToMeili(sql, env, messageUuid)),

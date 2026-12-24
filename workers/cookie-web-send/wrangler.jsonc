@@ -35,6 +35,7 @@
   // sending domain onboarded there. EMAIL_FROM must be an address on it.
   "send_email": [{ "name": "EMAIL" }],
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "a276ebeb4ec84d33b050614b6b5020e5" }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "cookie-files" }],
   // Exact-time "Send Later" delivery: one alarm per the earliest pending send
   // (src/scheduledSendClock.js). The flusher cron remains the safety net.
   "durable_objects": {

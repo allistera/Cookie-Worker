@@ -34,7 +34,8 @@ function setup(files = [], images = []) {
   });
   const read = vi.fn(async (key) => {
     const file = files.find((item) => item.object_key === key);
-    if (file?.missing) return null;
+    // Images are not in the bucket here, so they are read from Blob.
+    if (!file || file.missing) return null;
     return { body: new Response(file.bytes).body, size: file.bytes.length };
   });
   const api = vi
@@ -94,7 +95,11 @@ describe('Document AI sources', () => {
     const result = /** @type {any} */ (await response.json());
     expect(response.status).toBe(200);
     expect(result.proposal.blocks).toEqual(blocks);
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read.mock.calls.map(([key]) => key)).toEqual([
+      pathname,
+      pdf.object_key,
+      notes.object_key,
+    ]);
     expect(get).toHaveBeenCalledExactlyOnceWith(
       pathname,
       expect.objectContaining({ access: 'private', token: 'storage-secret' }),

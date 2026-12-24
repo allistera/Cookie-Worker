@@ -29,6 +29,7 @@
       "id": "a276ebeb4ec84d33b050614b6b5020e5",
     },
   ],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "cookie-files" }],
   // Analytics Engine: one row per HTTP request (service, method, route,
   // duration, status; shared/responseMetrics.js) and one per database query
   // (shared/sqlMetrics.js).

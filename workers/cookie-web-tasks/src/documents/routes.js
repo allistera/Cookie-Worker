@@ -1,4 +1,4 @@
-import { issueSignedToken, presignUrl, put } from '@vercel/blob';
+import { issueSignedToken, presignUrl } from '@vercel/blob';
 import { hybridSearch } from '../../../../shared/meili.js';
 import { allowRequest } from '../../../../shared/rate-limit.js';
 import { reportPlain } from '../routeContext.js';
@@ -14,7 +14,7 @@ import {
   renameDocumentVersion,
   restoreDocumentVersion,
 } from './documentVersions.js';
-import { getDocumentImageUrl, postImageUpload } from './imageUpload.js';
+import { getDocumentImageContent, getDocumentImageUrl, postImageUpload } from './imageUpload.js';
 
 // Vercel's body cap is 4.5 MB; keep that for document payloads, but use a much
 // smaller default for the ordinary command endpoints this Worker serves.
@@ -72,11 +72,9 @@ export const documentRoutes = {
     deleteDocument(sql, userId, await body({ maxBytes: MAX_BODY_BYTES }), env),
 
   'POST /tasks/image-upload': ({ request, sql, userId, env }) =>
-    postImageUpload(
-      request,
-      { put, allowRequest, sql, userId, report: reportPlain(env) },
-      env.BLOB_READ_WRITE_TOKEN,
-    ),
+    postImageUpload(request, { allowRequest, sql, userId, report: reportPlain(env) }, env.FILES),
+  'GET /tasks/document-image-content': ({ url, sql, userId, env }) =>
+    getDocumentImageContent(url, userId, sql, env),
   'GET /tasks/document-image': ({ url, sql, userId, env }) =>
     getDocumentImageUrl(url, userId, {
       issueSignedToken,

@@ -521,7 +521,7 @@ describe('email handler', () => {
     });
   });
 
-  // With no blob token every upload fails before any bytes leave the Worker, so
+  // With no file bucket every upload fails before any bytes leave the Worker, so
   // the report is the only trace of the attachment and must name it by index.
   test('reports each failed attachment upload with its message id and index, never its bytes', async () => {
     postgres.mockReturnValue(sqlReturning());
@@ -530,7 +530,7 @@ describe('email handler', () => {
     expect(message.forward).toHaveBeenCalledOnce();
     expect(sentry.captureException).toHaveBeenCalledOnce();
     const [error, options] = sentry.captureException.mock.calls[0];
-    expect(error.message).toBe('BLOB_READ_WRITE_TOKEN is not configured');
+    expect(error.message).toBe('File storage is not configured');
     expect(options).toMatchObject({
       tags: { service: 'mail-app-ingest', operation: 'attachment_upload' },
       extra: { message_id: '<attachment@example.com>', attachment_index: 0 },

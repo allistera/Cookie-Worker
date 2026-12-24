@@ -1,6 +1,7 @@
-import { del, list } from '@vercel/blob';
 import { createSql, endSql } from '../../../../shared/db.js';
 import { queueObjectCleanup } from '../../../../shared/objectCleanup.js';
+import { deleteStoredFile } from '../../../../shared/storedFiles.js';
+import { copyBlobsToR2 } from './blobCopy.js';
 
 const BATCH_SIZE = 50;
 const IMAGE_GRACE_HOURS = 24;
@@ -13,7 +14,7 @@ const IMAGE_PATH =
 export { queueObjectCleanup };
 
 /**
- * Register before Blob put, with a deterministic UUID pathname. A failed put
+ * Register before the upload, with a deterministic UUID pathname. A failed put
  * can therefore be collected just like an image abandoned before saving.
  * @param {import('postgres').Sql} sql @param {string} userId @param {string} pathname
  */
@@ -28,32 +29,29 @@ export async function registerDocumentImage(sql, userId, pathname) {
  * registry. Starting a new grace period on discovery protects an open editor.
  * The durable cursor makes later pages reachable across worker restarts.
  * @param {import('postgres').Sql} sql
- * @param {string} token
- * @param {typeof list} [listBlobs]
+ * @param {Pick<R2Bucket, 'list'>} bucket
  */
-export async function inventoryDocumentImages(sql, token, listBlobs = list) {
+export async function inventoryDocumentImages(sql, bucket) {
   const [state] = await sql`
     SELECT cursor FROM object_cleanup_cursors WHERE name = 'document-images'
   `;
-  const page = await listBlobs({
-    token,
+  const page = await bucket.list({
     prefix: 'documents/',
     limit: 100,
     cursor: state?.cursor ?? undefined,
   });
-  const nextCursor = page.hasMore ? page.cursor : null;
-  if (nextCursor === undefined) throw new Error('Blob listing omitted the next page cursor');
+  const nextCursor = page.truncated ? page.cursor : null;
   const pathnames = [];
   const userIds = [];
   const createdAts = [];
-  for (const blob of page.blobs) {
-    const match = IMAGE_PATH.exec(blob.pathname);
+  for (const object of page.objects) {
+    const match = IMAGE_PATH.exec(object.key);
     if (!match) continue;
-    pathnames.push(blob.pathname);
+    pathnames.push(object.key);
     userIds.push(match[1]);
     // A string, not a Date: postgres.js types an array by its first element and
     // would declare the whole parameter as one timestamptz.
-    createdAts.push(blob.uploadedAt.toISOString());
+    createdAts.push(object.uploaded.toISOString());
   }
   if (pathnames.length > 0) {
     await sql`
@@ -98,7 +96,9 @@ export async function queueUnreferencedImages(sql) {
 }
 
 /**
- * What still points at the object. 'row' is a row whose cleanup trigger
+ * What still points at the object. Storage 'r2' is document files and task
+ * comment files; 'blob', the name from when they lived in Vercel Blob, is mail
+ * attachments, composer uploads and document images. 'row' is a row whose cleanup trigger
  * (migration 0103) queues the object again when that row is deleted or its
  * key changes; 'pinned' is a reference no trigger watches (a document image
  * reference, or a snapshot in an unresolved delivery).
@@ -135,11 +135,6 @@ async function findReference(tx, job, deliveryLedgerExists) {
   return delivery?.live ? 'pinned' : null;
 }
 
-/** @param {unknown} error */
-function isMissingObject(error) {
-  return error instanceof Error && error.name === 'BlobNotFoundError';
-}
-
 /**
  * Claims are bounded and expire after a worker crash. External deletion is
  * idempotent; a lost acknowledgement can safely repeat it. Keep the pointer
@@ -147,7 +142,7 @@ function isMissingObject(error) {
  *
  * @param {import('postgres').Sql} sql
  * @param {{FILES?: R2Bucket, BLOB_READ_WRITE_TOKEN?: string}} env
- * @param {{deleteBlob?: typeof del, report?: (error: unknown) => void}} [deps]
+ * @param {{report?: (error: unknown) => void}} [deps]
  */
 export async function processObjectCleanup(sql, env, deps = {}) {
   const lease = crypto.randomUUID();
@@ -220,12 +215,7 @@ export async function processObjectCleanup(sql, env, deps = {}) {
         if (!env.FILES) throw new Error('R2 cleanup storage is not configured');
         await env.FILES.delete(job.object_key);
       } else {
-        if (!env.BLOB_READ_WRITE_TOKEN) throw new Error('Blob cleanup storage is not configured');
-        try {
-          await (deps.deleteBlob ?? del)(job.object_key, { token: env.BLOB_READ_WRITE_TOKEN });
-        } catch (error) {
-          if (!isMissingObject(error)) throw error;
-        }
+        await deleteStoredFile(env, job.object_key);
       }
       await sql.begin(async (tx) => {
         const [completed] = await tx`
@@ -259,10 +249,10 @@ export async function processObjectCleanup(sql, env, deps = {}) {
 export async function runObjectCleanup(env, report) {
   const sql = createSql(env.HYPERDRIVE.connectionString);
   try {
-    // A Blob inventory outage must not prevent already-queued R2 deletions.
-    if (env.BLOB_READ_WRITE_TOKEN) {
+    // An inventory failure must not prevent already-queued deletions.
+    if (env.FILES) {
       try {
-        await inventoryDocumentImages(sql, env.BLOB_READ_WRITE_TOKEN);
+        await inventoryDocumentImages(sql, env.FILES);
       } catch (error) {
         report(error);
       }
@@ -275,6 +265,12 @@ export async function runObjectCleanup(env, report) {
       FROM object_cleanup_jobs WHERE deleted_at IS NULL
     `;
     console.log(JSON.stringify({ event: 'object_cleanup', ...summary, ...backlog }));
+    // After the deletions above, never beside them (see blobCopy.js).
+    try {
+      await copyBlobsToR2(env, report);
+    } catch (error) {
+      report(error);
+    }
   } finally {
     await endSql(sql);
   }
