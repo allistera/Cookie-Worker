@@ -97,7 +97,7 @@ describe.skipIf(!hasTestDatabase())('durable outbound delivery on PostgreSQL', (
     const row = await createDelivery(sql, OWNER, 'immediate-send/two', payload, copy, 'client-2');
     const svc = services();
     const first = await resumeDelivery(interruptedCopy(sql), row, svc);
-    expect(first).toMatchObject({ resendId: 'provider-1', sentCopyPending: true });
+    expect(first).toMatchObject({ providerId: 'provider-1', sentCopyPending: true });
     await sql`UPDATE outbound_deliveries SET first_attempt_at = now() - interval '26 hours',
       retry_until = now() - interval '3 hours' WHERE id = ${row.id}`;
     const repaired = await resumeDelivery(sql, row, svc);
@@ -111,7 +111,7 @@ describe.skipIf(!hasTestDatabase())('durable outbound delivery on PostgreSQL', (
     expect(ledger).toEqual({ provider_payload: {}, copy_payload: { followUpAt: null } });
   });
 
-  it('expires an ambiguous outcome using its original deadline and never sends again', async () => {
+  it('marks an unanswered send uncertain at once and never sends it again', async () => {
     const row = await createDelivery(
       sql,
       OWNER,
@@ -120,21 +120,29 @@ describe.skipIf(!hasTestDatabase())('durable outbound delivery on PostgreSQL', (
       copy,
       null,
     );
-    const svc = services(vi.fn(async () => ({ status: 'retry', providerId: null })));
-    await expect(resumeDelivery(sql, row, svc)).rejects.toMatchObject({ code: 'DELIVERY_PENDING' });
-    const [attempt] =
-      await sql`SELECT retry_until - first_attempt_at = interval '23 hours' AS bounded FROM outbound_deliveries`;
-    expect(attempt.bounded).toBe(true);
-    await sql`UPDATE outbound_deliveries SET first_attempt_at = now() - interval '25 hours',
-      retry_until = now() - interval '2 hours' WHERE id = ${row.id}`;
+    const svc = services(vi.fn(async () => ({ status: 'uncertain', providerId: null })));
     await expect(resumeDelivery(sql, row, svc)).rejects.toMatchObject({
       code: 'DELIVERY_UNCERTAIN',
     });
+    const [attempt] =
+      await sql`SELECT retry_until - first_attempt_at = interval '23 hours' AS bounded FROM outbound_deliveries`;
+    expect(attempt.bounded).toBe(true);
     await expect(resumeDelivery(sql, row, svc)).rejects.toMatchObject({
       code: 'DELIVERY_UNCERTAIN',
     });
     expect(svc.sendProvider).toHaveBeenCalledTimes(1);
     expect((await findDelivery(sql, OWNER, row.source_key)).status).toBe('uncertain');
+  });
+
+  it('sends the frozen payload again after an attempt the provider turned away', async () => {
+    const row = await createDelivery(sql, OWNER, 'immediate-send/limited', payload, copy, 'limit');
+    const svc = services();
+    svc.sendProvider.mockResolvedValueOnce({ status: 'not_sent', providerId: null });
+    await expect(resumeDelivery(sql, row, svc)).rejects.toMatchObject({
+      code: 'DELIVERY_NOT_SENT',
+    });
+    expect((await resumeDelivery(sql, row, svc)).providerId).toBe('provider-1');
+    expect(svc.sendProvider.mock.calls).toEqual([[payload], [payload]]);
   });
 
   it('rejects reusing a client identity with changed content', async () => {
@@ -156,7 +164,7 @@ describe.skipIf(!hasTestDatabase())('durable outbound delivery on PostgreSQL', (
     const svc = services();
     const first = await resumeDelivery(sql, legacy, svc);
     const replay = await resumeDelivery(sql, legacy, svc);
-    expect(replay.resendId).toBe(first.resendId);
+    expect(replay.providerId).toBe(first.providerId);
     expect(svc.sendProvider).toHaveBeenCalledTimes(1);
     await sql`UPDATE outbound_deliveries SET first_attempt_at = now() - interval '25 hours',
       retry_until = now() - interval '2 hours' WHERE id = ${legacy.id}`;
@@ -175,7 +183,7 @@ describe.skipIf(!hasTestDatabase())('durable outbound delivery on PostgreSQL', (
     );
     svc.sendProvider.mockResolvedValueOnce({ status: 'sent', providerId: 'provider-2' });
     const newSend = await resumeDelivery(sql, intentional, svc);
-    expect(newSend.resendId).toBe('provider-2');
+    expect(newSend.providerId).toBe('provider-2');
     expect(svc.sendProvider).toHaveBeenCalledTimes(2);
     expect(await sql`SELECT id FROM messages`).toHaveLength(2);
   });

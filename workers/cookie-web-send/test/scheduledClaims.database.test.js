@@ -20,7 +20,7 @@ const BOB = '22222222-2222-4222-8222-222222222222';
 
 /** @param {any} [sendProvider] */
 function services(
-  sendProvider = vi.fn(async (_payload, key) => ({ status: 'sent', providerId: `p-${key}` })),
+  sendProvider = vi.fn(async (payload) => ({ status: 'sent', providerId: `p-${payload.subject}` })),
 ) {
   return /** @type {any} */ ({
     env: { EMAIL_FROM: 'Cookie <sender@example.com>' },
@@ -104,7 +104,7 @@ describe.skipIf(!hasTestDatabase())('scheduled-send claims on PostgreSQL', () =>
   it('sends each due row once when two flushes start together', async () => {
     const ids = [];
     for (let i = 0; i < 4; i += 1) ids.push(await due(ALICE, `A${i}`), await due(BOB, `B${i}`));
-    const send = vi.fn(async (_payload, key) => ({ status: 'sent', providerId: `p-${key}` }));
+    const send = vi.fn(async (payload) => ({ status: 'sent', providerId: `p-${payload.subject}` }));
     const other = connect();
     try {
       const [first, second] = await Promise.all([
@@ -116,8 +116,8 @@ describe.skipIf(!hasTestDatabase())('scheduled-send claims on PostgreSQL', () =>
     } finally {
       await other.end();
     }
-    const keys = send.mock.calls.map((call) => call[1]).sort();
-    expect(keys).toEqual(ids.map((id) => `scheduled-send/${id}`).sort());
+    const subjects = send.mock.calls.map(([sent]) => sent.subject).sort();
+    expect(subjects).toEqual(['A0', 'A1', 'A2', 'A3', 'B0', 'B1', 'B2', 'B3']);
     const rows = await sql`SELECT status, count(*)::int FROM scheduled_sends GROUP BY status`;
     expect(rows).toEqual([{ status: 'sent', count: ids.length }]);
     expect(await sql`SELECT id FROM messages`).toHaveLength(ids.length);
@@ -127,11 +127,11 @@ describe.skipIf(!hasTestDatabase())('scheduled-send claims on PostgreSQL', () =>
     const ids = [];
     for (let i = 0; i < 3; i += 1) ids.push(await due(ALICE, `A${i}`), await due(BOB, `B${i}`));
     const release = Promise.withResolvers();
-    const slow = vi.fn(async (_payload, key) => {
+    const slow = vi.fn(async (payload) => {
       await release.promise;
-      return { status: 'sent', providerId: `p-${key}` };
+      return { status: 'sent', providerId: `p-${payload.subject}` };
     });
-    const fast = vi.fn(async (_payload, key) => ({ status: 'sent', providerId: `p-${key}` }));
+    const fast = vi.fn(async (payload) => ({ status: 'sent', providerId: `p-${payload.subject}` }));
     const other = connect();
     try {
       const first = flushDueScheduledSends(sql, services(slow));
@@ -227,17 +227,20 @@ describe.skipIf(!hasTestDatabase())('scheduled-send claims on PostgreSQL', () =>
     expect(await flushDueScheduledSends(sql, svc)).toMatchObject({ claimed: 0 });
   });
 
-  it('retries a provider failure after its back-off, under the same idempotency key', async () => {
+  it('retries mail the provider turned away after its back-off, as the same delivery', async () => {
     const id = await due(ALICE, 'Flaky');
     const send = vi
       .fn()
-      .mockRejectedValueOnce(new Error('provider timeout'))
-      .mockImplementation(async (_payload, key) => ({ status: 'sent', providerId: `p-${key}` }));
+      .mockResolvedValueOnce({ status: 'not_sent', providerId: null })
+      .mockImplementation(async (payload) => ({
+        status: 'sent',
+        providerId: `p-${payload.subject}`,
+      }));
     const svc = services(send);
 
     expect(await flushDueScheduledSends(sql, svc)).toMatchObject({ claimed: 1, retried: 1 });
     const retrying = await state(id);
-    expect(retrying).toMatchObject({ status: 'pending', attempts: 1, claimed_at: null });
+    expect(retrying).toMatchObject({ status: 'pending', attempts: 0, claimed_at: null });
     expect(retrying.retry_at.getTime()).toBeGreaterThan(Date.now() + 14 * 60_000);
 
     // Not due again until retry_at.
@@ -245,12 +248,21 @@ describe.skipIf(!hasTestDatabase())('scheduled-send claims on PostgreSQL', () =>
     await sql`UPDATE scheduled_sends SET retry_at = now() - interval '1 second' WHERE id = ${id}`;
     expect(await flushDueScheduledSends(sql, svc)).toMatchObject({ claimed: 1, sent: 1 });
 
-    expect(send.mock.calls.map((call) => call[1])).toEqual([
-      `scheduled-send/${id}`,
-      `scheduled-send/${id}`,
-    ]);
-    expect(await state(id)).toMatchObject({ status: 'sent', attempts: 1 });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+    expect(await state(id)).toMatchObject({ status: 'sent', attempts: 0 });
     expect(await sql`SELECT id FROM messages`).toHaveLength(1);
+  });
+
+  it('stops for confirmation when the provider never answered, and never resends', async () => {
+    const id = await due(ALICE, 'Unanswered');
+    const send = vi.fn().mockRejectedValue(new Error('provider timeout'));
+    const svc = services(send);
+    expect(await flushDueScheduledSends(sql, svc)).toMatchObject({ claimed: 1, unconfirmed: 1 });
+    expect(await state(id)).toMatchObject({ status: 'uncertain', claimed_at: null });
+    await sql`UPDATE scheduled_sends SET retry_at = now() - interval '1 second' WHERE id = ${id}`;
+    expect(await flushDueScheduledSends(sql, svc)).toMatchObject({ claimed: 0 });
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('marks a provider rejection failed and gives its quota slot back', async () => {
@@ -396,10 +408,10 @@ describe.skipIf(!hasTestDatabase())('scheduled-send claims on PostgreSQL', () =>
     const id = await due(ALICE, 'In flight');
     const release = Promise.withResolvers();
     const entered = Promise.withResolvers();
-    const send = vi.fn(async (_payload, key) => {
+    const send = vi.fn(async (payload) => {
       entered.resolve(undefined);
       await release.promise;
-      return { status: 'sent', providerId: `p-${key}` };
+      return { status: 'sent', providerId: `p-${payload.subject}` };
     });
     const other = connect();
     try {

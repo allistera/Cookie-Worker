@@ -172,7 +172,7 @@ function singleLine(value) {
 }
 
 /**
- * The mail that carries the reply. Resend sends a calendar object as an
+ * The mail that carries the reply. Cloudflare sends a calendar object as an
  * attachment and keeps the `method` parameter on its Content-Type, which is
  * what a receiving calendar reads to treat the part as a reply.
  *

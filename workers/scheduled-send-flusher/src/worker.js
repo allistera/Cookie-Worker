@@ -8,9 +8,9 @@ import { withResponseMetrics } from '../../../shared/responseMetrics.js';
 // Worker is the safety net behind it: on a cron tick it calls cookie-web-send's
 // POST /send/flush over the SEND service binding, which claims anything due
 // (retries, expired leases, a lost alarm) and runs the housekeeping sweeps.
-// That Worker owns every bit of the real logic (claiming due rows, Resend,
+// That Worker owns every bit of the real logic (claiming due rows, the mail provider,
 // storing the sent copy, retry/failure bookkeeping). This Worker never
-// touches Postgres or Resend directly. (The Sentry-grouped
+// touches Postgres or the mail provider directly. (The Sentry-grouped
 // "Cookie-Web flush responded <status>" message prefix predates the flush
 // endpoint's own move off Vercel and is kept for issue continuity.)
 

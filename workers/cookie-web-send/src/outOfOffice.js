@@ -6,7 +6,7 @@ import {
   replyTargetAddress,
 } from '../../../shared/outOfOffice.js';
 import { claimOutboundEmailQuota, configuredEmailFrom, storeSentMessage } from './outbound.js';
-import { AUTO_REPLY_PROVIDER_TIMEOUT_MS, sendAutoReply } from './autoReplyProvider.js';
+import { AUTO_REPLY_PROVIDER_TIMEOUT_MS, sendEmail } from './emailProvider.js';
 
 const AUTO_REPLY_SCAN_LIMIT = 25;
 const AUTO_REPLY_SEND_LIMIT = 10;
@@ -133,8 +133,9 @@ async function currentSuppression(tx, row, owner, from, now, { lock }) {
 
 /**
  * Commit the immutable attempt identity, reservation and retry deadline BEFORE
- * touching the provider. A crash then leaves a reclaimable lease, never a fresh
- * logical send. Reserve existing outbound quota once; no ambiguous refund.
+ * touching the provider. A crash then leaves an expired lease, which is marked
+ * uncertain: the provider cannot deduplicate, so it is never sent again.
+ * Reserve existing outbound quota once; no ambiguous refund.
  * @param {import('postgres').Sql} sql @param {any} candidate @param {string} from
  */
 export async function claimAutoReply(sql, candidate, from) {
@@ -151,6 +152,12 @@ export async function claimAutoReply(sql, candidate, from) {
       (row.status === 'sending' && new Date(row.claimed_at).getTime() > now.getTime() - LEASE_MS)
     )
       return null;
+    // Neither an interrupted attempt nor one left unanswered (a state only the
+    // previous provider's retries wrote) proves that nothing went out.
+    if (row.status === 'sending' || row.reason === 'awaiting_confirmation') {
+      await finish(tx, row, 'uncertain', 'provider_confirmation_required');
+      return null;
+    }
     if (
       row.first_attempt_at &&
       (new Date(row.retry_until).getTime() <= now.getTime() || row.attempts >= MAX_ATTEMPTS)
@@ -235,9 +242,8 @@ export async function dispatchAutoReply(sql, claimed, services, deadline = Infin
     if (timeoutMs <= 0) return 'deferred';
     const send =
       services.sendAutoReply ??
-      ((payload, key, timeout) =>
-        sendAutoReply(payload, key, services.env.RESEND_API_KEY, fetch, timeout));
-    const outcome = await send(row.payload, `out-of-office/${row.id}`, timeoutMs);
+      ((payload, timeout) => sendEmail(services.env.EMAIL, payload, timeout));
+    const outcome = await send(row.payload, timeoutMs);
     if (outcome.status === 'sent') {
       await tx`UPDATE out_of_office_deliveries SET status = 'sent', provider_id = ${outcome.providerId},
         sent_at = clock_timestamp(), claimed_at = NULL, claim_token = NULL, reason = NULL
@@ -246,11 +252,9 @@ export async function dispatchAutoReply(sql, claimed, services, deadline = Infin
         WHERE user_id = ${row.user_id} AND delivery_id = ${row.id}`;
       return 'sent';
     }
-    if (outcome.status === 'uncertain' || (outcome.status === 'rejected' && row.attempts > 1))
-      return finish(tx, row, 'uncertain', 'provider_confirmation_required');
     if (outcome.status === 'rejected') {
-      // Only a first-attempt rejection proves the reservation was unused.
-      // Keep compensation in this transaction so a crash cannot refund twice.
+      // Every earlier attempt certainly sent nothing, so the reservation was
+      // unused. Keep compensation in this transaction so a crash cannot refund twice.
       await tx`DELETE FROM out_of_office_senders
         WHERE user_id = ${row.user_id} AND delivery_id = ${row.id}`;
       if (row.quota_reserved) {
@@ -263,10 +267,12 @@ export async function dispatchAutoReply(sql, claimed, services, deadline = Infin
       }
       return finish(tx, row, 'failed', 'provider_rejected');
     }
+    if (outcome.status !== 'not_sent')
+      return finish(tx, row, 'uncertain', 'provider_confirmation_required');
     const next = new Date(
       now.getTime() + Math.min(3600, 60 * 2 ** row.attempts) * 1000,
     ).toISOString();
-    await tx`UPDATE out_of_office_deliveries SET status = 'pending', reason = 'awaiting_confirmation',
+    await tx`UPDATE out_of_office_deliveries SET status = 'pending', reason = 'provider_unavailable',
       claimed_at = NULL, claim_token = NULL, next_attempt_at = ${next}
       WHERE id = ${row.id} AND user_id = ${row.user_id}`;
     return 'retried';
@@ -291,7 +297,7 @@ async function repairSentCopies(sql, services, deadline) {
           text: row.payload.text,
           html: null,
           replyToMessageId: row.message_id,
-          resendId: row.provider_id,
+          providerId: row.provider_id,
           readReceiptToken: null,
         },
         { ...services, env: { ...services.env, EMAIL_FROM: row.payload.from } },
@@ -323,7 +329,7 @@ export async function flushOutOfOffice(sql, services) {
       const claimed = await claimAutoReply(sql, candidate, from);
       if (claimed) await dispatchAutoReply(sql, claimed, services, deadline);
     } catch {
-      // The committed lease preserves a possibly consumed reservation and key.
+      // The committed lease preserves a possibly consumed reservation.
       console.warn('out_of_office_delivery_pending');
     }
   }

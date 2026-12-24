@@ -23,6 +23,7 @@ export function ledgerFixture(actual) {
     completeDelivery: async () => {},
     deferCopyRepair: async () => {},
     stopUnconfirmedDelivery: async () => {},
-    deferDelivery: async (_sql, _row, status) => (status === 'rejected' ? 'rejected' : 'sending'),
+    deferDelivery: async (_sql, _row, status) =>
+      status === 'rejected' ? 'rejected' : status === 'not_sent' ? 'sending' : 'uncertain',
   };
 }

@@ -9,9 +9,5 @@ BLOB_READ_WRITE_TOKEN=""
 # Optional for local development. Used by manual commitment scans and AI unsubscribe.
 OPENAI_API_KEY=""
 
-# Enables mailto: unsubscribe sends. Without it, the mailto fallback hands
-# the client a mailto: URI to open instead.
-RESEND_API_KEY=""
-
 # Optional locally; required in production to send sanitized errors to Sentry.
 SENTRY_DSN=""

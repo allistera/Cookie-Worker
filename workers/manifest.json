@@ -51,7 +51,7 @@
         "OPENAI_API_KEY": "OPENAI_API_KEY"
       },
       "unsyncedSecrets": {
-        "RESEND_API_KEY": "Unsubscribe falls back to a manual link or mailto: URI without it. Set it if mailto unsubscribe sends should go live."
+        "EMAIL_FROM": "The visible From address. Unset, invitations cannot be matched to it. Mailto unsubscribe sends also need an EMAIL send_email binding; without both, unsubscribe falls back to a manual link or mailto: URI."
       }
     },
     {
@@ -91,8 +91,7 @@
         "BLOB_READ_WRITE_TOKEN": "BLOB_READ_WRITE_TOKEN"
       },
       "unsyncedSecrets": {
-        "RESEND_API_KEY": "No GitHub secret exists (Vercel marked it sensitive, so it cannot be exported). Set once with `wrangler secret put`.",
-        "EMAIL_FROM": "See RESEND_API_KEY."
+        "EMAIL_FROM": "The visible From address, on a domain onboarded to Cloudflare Email Sending. Set once with `wrangler secret put`."
       }
     },
     {

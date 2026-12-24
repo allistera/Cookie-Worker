@@ -50,32 +50,11 @@ vi.mock('../../../shared/meiliSync.js', () => ({
     syncMessagesToMeili(sql, env, uuids),
 }));
 
-const resendSend = vi.fn();
-vi.mock('resend', () => ({
-  Resend: class {
-    emails = { send: (/** @type {any[]} */ ...args) => resendSend(...args) };
-  },
-}));
-vi.mock('../src/autoReplyProvider.js', () => ({
+const sendEmail = vi.fn();
+vi.mock('../src/emailProvider.js', () => ({
   AUTO_REPLY_PROVIDER_TIMEOUT_MS: 10_000,
   USER_SEND_PROVIDER_TIMEOUT_MS: 20_000,
-  sendAutoReply: async (payload, key) => {
-    const sdkPayload = {
-      ...payload,
-      ...(payload.attachments
-        ? {
-            attachments: payload.attachments.map(({ content_type, ...attachment }) => ({
-              ...attachment,
-              contentType: content_type,
-            })),
-          }
-        : {}),
-    };
-    const result = await resendSend(sdkPayload, { idempotencyKey: key });
-    return result.data?.id
-      ? { status: 'sent', providerId: result.data.id }
-      : { status: 'rejected', providerId: null };
-  },
+  sendEmail: (/** @type {any[]} */ ...args) => sendEmail(...args),
 }));
 
 const getBlob = vi.fn();
@@ -115,7 +94,7 @@ const env = /** @type {any} */ ({
   AUTH0_DOMAIN: 'tenant.example.auth0.com',
   AUTH0_AUDIENCE: 'https://cookie-web/api',
   ALLOWED_ORIGIN: PRODUCTION,
-  RESEND_API_KEY: 'test-key',
+  EMAIL: { binding: 'EMAIL' },
   EMAIL_FROM: 'Cookie <mail@example.com>',
   SCHEDULED_SEND_FLUSH_TOKEN: 'flush-secret',
   BLOB_READ_WRITE_TOKEN: 'blob-token',
@@ -203,10 +182,10 @@ describe('POST /send security boundaries', () => {
     expect(response?.status).toBe(503);
     expect(response?.headers.get('Retry-After')).toBe('5');
   });
-  test('answers 503 when Resend or EMAIL_FROM is unconfigured', async () => {
+  test('answers 503 when the email binding or EMAIL_FROM is unconfigured', async () => {
     const response = await worker.fetch(
       request('/send', { body: sendBody() }),
-      { ...env, RESEND_API_KEY: undefined },
+      { ...env, EMAIL: undefined },
       ctx,
     );
     expect(response.status).toBe(503);
@@ -221,14 +200,14 @@ describe('POST /send security boundaries', () => {
     );
     expect(response.status).toBe(400);
     expect(mockQuery).not.toHaveBeenCalled();
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   test('stops a quota-exhausted request before constructing a provider send', async () => {
     responses = [[{ authorized: true, quota_claimed: false }]];
     const response = await worker.fetch(request('/send', { body: sendBody() }), env, ctx);
     expect(response.status).toBe(429);
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   test('stops a send over the daily cap and gives back its per-minute slot', async () => {
@@ -240,7 +219,7 @@ describe('POST /send security boundaries', () => {
     const response = await worker.fetch(request('/send', { body: sendBody() }), env, ctx);
     expect(response.status).toBe(429);
     expect(await response.json()).toEqual({ error: 'Daily email limit reached; try again later' });
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
     const [, daily, refund] = mockQuery.mock.calls;
     expect(daily[0].join(' ')).toContain('api_rate_limits');
     expect(daily.slice(1)).toEqual(
@@ -253,7 +232,7 @@ describe('POST /send security boundaries', () => {
     responses = [[{ authorized: false, quota_claimed: false }]];
     const response = await worker.fetch(request('/send', { body: sendBody() }), env, ctx);
     expect(response.status).toBe(403);
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   test('delivers a provisioned send, stores the copy, and returns the provider id', async () => {
@@ -265,18 +244,19 @@ describe('POST /send security boundaries', () => {
       [{ id: 'stored' }], // insert messages (sql.begin), RETURNING id
       [], // read receipt insert
     ];
-    resendSend.mockResolvedValue({ data: { id: 'resend-1' }, error: null });
+    sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-1' });
     const response = await worker.fetch(request('/send', { body: sendBody() }), env, ctx);
 
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ id: 'resend-1', messageId: expect.any(String) });
-    const [payload, options] = resendSend.mock.calls[0];
+    const [binding, payload, timeoutMs] = sendEmail.mock.calls[0];
+    expect(binding).toBe(env.EMAIL);
+    expect(timeoutMs).toBe(20_000);
     expect(payload.to).toEqual(['recipient@example.com']);
     expect(payload.from).toBe('Cookie <mail@example.com>');
     // Every send carries the read-receipt pixel now — there is no
     // undeployed-environment gate on a Worker.
     expect(payload.html).toContain('receipts-api.infinitywave.online/read-receipts?token=');
-    expect(options.idempotencyKey).toMatch(/^immediate-send\/[0-9a-f]{64}$/);
   });
 
   test('delivers an owned private attachment and stores it on the sent copy', async () => {
@@ -303,7 +283,7 @@ describe('POST /send security boundaries', () => {
       stream: new Response('pdf').body,
       blob: { size: 3 },
     });
-    resendSend.mockResolvedValue({ data: { id: 'resend-forward' }, error: null });
+    sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-forward' });
 
     const response = await worker.fetch(
       request('/send', { body: sendBody({ attachmentIds: [attachmentId] }) }),
@@ -316,7 +296,8 @@ describe('POST /send security boundaries', () => {
       access: 'private',
       token: 'blob-token',
     });
-    expect(resendSend).toHaveBeenCalledWith(
+    expect(sendEmail).toHaveBeenCalledWith(
+      env.EMAIL,
       expect.objectContaining({
         attachments: [
           expect.objectContaining({
@@ -326,7 +307,7 @@ describe('POST /send security boundaries', () => {
           }),
         ],
       }),
-      expect.any(Object),
+      20_000,
     );
     expect(
       mockQuery.mock.calls.some(([parts]) => parts.join(' ').includes('INSERT INTO attachments')),
@@ -354,7 +335,7 @@ describe('POST /send security boundaries', () => {
     );
     expect(unowned.status).toBe(404);
     expect(getBlob).not.toHaveBeenCalled();
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   test('rejects raw attachments that would exceed the provider limit after encoding', async () => {
@@ -379,7 +360,7 @@ describe('POST /send security boundaries', () => {
 
     expect(response.status).toBe(400);
     expect(getBlob).not.toHaveBeenCalled();
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   test('refunds the quota and reports a definitive provider rejection', async () => {
@@ -388,7 +369,7 @@ describe('POST /send security boundaries', () => {
       [{ allowed: true }], // daily cap
       [], // refund update
     ];
-    resendSend.mockResolvedValue({ data: null, error: { message: 'bounced' } });
+    sendEmail.mockResolvedValue({ status: 'rejected', providerId: null });
     const response = await worker.fetch(request('/send', { body: sendBody() }), env, ctx);
 
     // A client error without a retry hint, so the client releases the draft.
@@ -445,7 +426,7 @@ describe('agent send confirmations', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ code: 'SEND_CONFIRMATION_REQUIRED' });
     expect(mockQuery).not.toHaveBeenCalled();
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   test('an agent send with an unknown or spent confirmation is refused', async () => {
@@ -456,7 +437,7 @@ describe('agent send confirmations', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ code: 'SEND_CONFIRMATION_REQUIRED' });
     expect(mockQuery).toHaveBeenCalledOnce();
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   test('an agent send consumes its confirmation for the request id, then delivers', async () => {
@@ -469,7 +450,7 @@ describe('agent send confirmations', () => {
       [{ id: 'stored' }], // insert messages
       [], // read receipt insert
     ];
-    resendSend.mockResolvedValue({ data: { id: 'resend-agent' }, error: null });
+    sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-agent' });
     const response = await asAgent(
       request('/send', { body: sendBody({ requestId: 'agent-req-1', confirmation }) }),
     );
@@ -606,7 +587,7 @@ describe('POST /send with sendAt (schedule creation)', () => {
       expect(mockQuery).toHaveBeenCalledOnce();
       expect(mockQuery.mock.calls[0].slice(1)).toEqual([USER_ID, outgoing.requestId]);
       expect(clockArm).not.toHaveBeenCalled();
-      expect(resendSend).not.toHaveBeenCalled();
+      expect(sendEmail).not.toHaveBeenCalled();
       expect(getBlob).not.toHaveBeenCalled();
     },
   );
@@ -632,7 +613,7 @@ describe('POST /send with sendAt (schedule creation)', () => {
     expect(await response.json()).toMatchObject({ code: 'DELIVERY_CONFLICT' });
     expect(mockQuery).toHaveBeenCalledOnce();
     expect(clockArm).not.toHaveBeenCalled();
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   test('does not recreate a missing original schedule after its send time', async () => {
@@ -648,7 +629,7 @@ describe('POST /send with sendAt (schedule creation)', () => {
     expect(mockQuery).toHaveBeenCalledOnce();
     expect(mockQuery.mock.calls[0].slice(1)).toEqual([USER_ID, 'missing-schedule']);
     expect(clockArm).not.toHaveBeenCalled();
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   test('does not rearm a schedule created by an overlapping request', async () => {
@@ -681,7 +662,7 @@ describe('POST /send with sendAt (schedule creation)', () => {
       ),
     ).toBe(false);
     expect(clockArm).not.toHaveBeenCalled();
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   test('queues a scheduled_sends row instead of calling the provider', async () => {
@@ -705,7 +686,7 @@ describe('POST /send with sendAt (schedule creation)', () => {
 
     expect(response.status).toBe(201);
     expect((await response.json()).scheduledSend.id).toBe('sched-1');
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   // The Durable Object alarm is what delivers on time; the cron is only the
@@ -816,7 +797,7 @@ describe('POST /send with sendAt (schedule creation)', () => {
         parts.join(' ').includes('INSERT INTO scheduled_send_attachments'),
       ),
     ).toBe(true);
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 });
 
@@ -969,7 +950,7 @@ describe('POST /send/flush', () => {
       // no receipt row: 'sched-1' is not a UUID, so no pixel token is stored
       [], // mark 'sent'
     ];
-    resendSend.mockResolvedValue({ data: { id: 'resend-9' }, error: null });
+    sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-9' });
     const response = await worker.fetch(
       flushRequest({ Authorization: 'Bearer flush-secret' }),
       env,
@@ -991,16 +972,15 @@ describe('POST /send/flush', () => {
     expect(messageWrite[0].join('')).toContain('follow_up_at');
     expect(messageWrite.slice(1)).toContain(claimedRow.followUpAt);
     expect(mockQuery.mock.calls[0][0].join('')).toContain('s.follow_up_at AS "followUpAt"');
-    expect(resendSend).toHaveBeenCalledTimes(1);
-    expect(resendSend).toHaveBeenCalledWith(
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(sendEmail).toHaveBeenCalledWith(
+      env.EMAIL,
       expect.objectContaining({ to: ['recipient@example.com'] }),
-      {
-        idempotencyKey: 'scheduled-send/sched-1',
-      },
+      20_000,
     );
   });
 
-  test('flushes scheduled attachments through Resend and into the sent copy', async () => {
+  test('flushes scheduled attachments through the provider and into the sent copy', async () => {
     const attachment = {
       id: '22222222-2222-4222-8222-222222222222',
       filename: 'plan.pdf',
@@ -1037,7 +1017,7 @@ describe('POST /send/flush', () => {
       stream: new Response('pdf').body,
       blob: { size: 3 },
     });
-    resendSend.mockResolvedValue({ data: { id: 'resend-forward' }, error: null });
+    sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-forward' });
 
     const response = await worker.fetch(
       flushRequest({ Authorization: 'Bearer flush-secret' }),
@@ -1046,11 +1026,12 @@ describe('POST /send/flush', () => {
     );
 
     expect((await response.json()).sent).toBe(1);
-    expect(resendSend).toHaveBeenCalledWith(
+    expect(sendEmail).toHaveBeenCalledWith(
+      env.EMAIL,
       expect.objectContaining({
         attachments: [expect.objectContaining({ filename: 'plan.pdf', content: 'cGRm' })],
       }),
-      { idempotencyKey: 'scheduled-send/sched-forward' },
+      20_000,
     );
     expect(
       mockQuery.mock.calls.some(([parts]) => parts.join(' ').includes('INSERT INTO attachments')),
@@ -1130,7 +1111,7 @@ describe('POST /send/flush', () => {
       failed: 0,
       unconfirmed: 0,
     });
-    expect(resendSend).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   test('marks a row failed when its provider attempt is definitively rejected', async () => {
@@ -1152,7 +1133,7 @@ describe('POST /send/flush', () => {
       [], // refund
       [], // mark 'failed'
     ];
-    resendSend.mockResolvedValue({ data: null, error: { message: 'bounced' } });
+    sendEmail.mockResolvedValue({ status: 'rejected', providerId: null });
     const response = await worker.fetch(
       flushRequest({ Authorization: 'Bearer flush-secret' }),
       env,
@@ -1190,7 +1171,7 @@ describe('POST /send/flush', () => {
       [{ id: 'stored' }], // insert messages
       new Error('database unavailable'), // mark 'sent' fails
     ];
-    resendSend.mockResolvedValue({ data: { id: 'resend-9' }, error: null });
+    sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-9' });
     const response = await worker.fetch(
       flushRequest({ Authorization: 'Bearer flush-secret' }),
       env,
@@ -1204,7 +1185,7 @@ describe('POST /send/flush', () => {
       failed: 0,
       unconfirmed: 1,
     });
-    expect(resendSend).toHaveBeenCalledTimes(1);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
     expect(consoleError).toHaveBeenCalledWith(
       'scheduled send sched-1 delivered but could not be marked sent:',
       'database unavailable',
@@ -1299,7 +1280,7 @@ describe('routing, auth, and cleanup', () => {
   test('an invitation cannot be answered while sending is not configured', async () => {
     const response = await worker.fetch(
       request('/send/invitation-reply', { body: '{}' }),
-      { ...env, RESEND_API_KEY: undefined },
+      { ...env, EMAIL: undefined },
       ctx,
     );
     expect(response.status).toBe(503);
@@ -1348,7 +1329,7 @@ describe('search indexing of sent mail', () => {
 
   test('indexes exactly the copy an immediate send stored, on its own connection', async () => {
     responses = storedSendResponses();
-    resendSend.mockResolvedValue({ data: { id: 'resend-1' }, error: null });
+    sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-1' });
     const response = await worker.fetch(request('/send', { body: sendBody() }), env, ctx);
 
     expect(response.status).toBe(200);
@@ -1394,7 +1375,7 @@ describe('search indexing of sent mail', () => {
         return [];
       },
     );
-    resendSend.mockResolvedValue({ data: { id: 'resend-9' }, error: null });
+    sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-9' });
     const response = await worker.fetch(flushRequest(), env, ctx);
 
     expect((await response.json()).sent).toBe(2);
@@ -1414,7 +1395,7 @@ describe('search indexing of sent mail', () => {
       [{ user_id: USER_ID, thread_id: null, existing_message_id: 'already-stored' }],
       [], // read receipt insert
     ];
-    resendSend.mockResolvedValue({ data: { id: 'resend-1' }, error: null });
+    sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-1' });
     const response = await worker.fetch(request('/send', { body: sendBody() }), env, ctx);
 
     expect(response.status).toBe(200);
@@ -1436,7 +1417,7 @@ describe('search indexing of sent mail', () => {
       [{ allowed: true }], // daily cap
       new Error('database unavailable'), // storeSentMessage lookup
     ];
-    resendSend.mockResolvedValue({ data: { id: 'resend-1' }, error: null });
+    sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-1' });
     const response = await worker.fetch(request('/send', { body: sendBody() }), env, ctx);
 
     expect(response.status).toBe(200);
@@ -1450,7 +1431,7 @@ describe('search indexing of sent mail', () => {
     // guard, so even a connection that cannot be opened stays off the response.
     syncMessageToMeili.mockRejectedValueOnce(new Error('meilisearch unreachable'));
     responses = storedSendResponses();
-    resendSend.mockResolvedValue({ data: { id: 'resend-1' }, error: null });
+    sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-1' });
     const response = await worker.fetch(request('/send', { body: sendBody() }), env, ctx);
 
     expect(response.status).toBe(200);

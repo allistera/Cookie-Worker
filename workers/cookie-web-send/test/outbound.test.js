@@ -25,6 +25,7 @@ import {
   validateOutboundMessage,
   withAttachmentPayloadSlot,
   AttachmentSlotBusyError,
+  sentCopyMessageId,
 } from '../src/outbound.js';
 import { parseScheduledFor } from '../src/scheduled.js';
 import { createMockSql } from './helpers.js';
@@ -256,14 +257,10 @@ describe('retry payload stability', () => {
     const sql = /** @type {any} */ (async () => [{ existing_message_id: 'existing' }]);
     const services = /** @type {any} */ ({
       env: { EMAIL_FROM: 'Cookie <sender@example.com>' },
-      createResend: () => ({
-        emails: {
-          send: async (payload) => {
-            payloads.push(payload);
-            return { data: { id: 'provider-1' } };
-          },
-        },
-      }),
+      sendProvider: async (payload) => {
+        payloads.push(payload);
+        return { status: 'sent', providerId: 'provider-1' };
+      },
     });
     const body = {
       recipients: ['recipient@example.com'],
@@ -301,14 +298,10 @@ describe('Cc and Bcc', () => {
     ]);
     const services = /** @type {any} */ ({
       env: { EMAIL_FROM: 'Cookie <sender@example.com>' },
-      createResend: () => ({
-        emails: {
-          send: async (/** @type {Record<string, any>} */ payload) => {
-            payloads.push(payload);
-            return { data: { id: 'provider-1' } };
-          },
-        },
-      }),
+      sendProvider: async (/** @type {Record<string, any>} */ payload) => {
+        payloads.push(payload);
+        return { status: 'sent', providerId: 'provider-1' };
+      },
     });
     await deliverMail(sql, 'owner', /** @type {any} */ (message), services);
     const insert = sql.calls.find((/** @type {{text: string}} */ call) =>
@@ -355,14 +348,10 @@ describe('generated attachments', () => {
     const sql = /** @type {any} */ (async () => [{ existing_message_id: 'existing' }]);
     const services = /** @type {any} */ ({
       env: { EMAIL_FROM: 'Cookie <sender@example.com>' },
-      createResend: () => ({
-        emails: {
-          send: async (payload) => {
-            payloads.push(payload);
-            return { data: { id: 'provider-1' } };
-          },
-        },
-      }),
+      sendProvider: async (payload) => {
+        payloads.push(payload);
+        return { status: 'sent', providerId: 'provider-1' };
+      },
     });
     const part = {
       filename: 'invite.ics',
@@ -422,6 +411,7 @@ describe('reply threading headers', () => {
     for (const row of [
       { message_id: '<synthetic-abc@mail-app-ingest>', is_sent: false, headers: [] },
       { message_id: '<provider-1@resend.cookie-web>', is_sent: true, headers: [] },
+      { message_id: '<a.example.com@cloudflare.cookie-web>', is_sent: true, headers: [] },
       { message_id: 'no-brackets@example.com', is_sent: false, headers: [] },
     ]) {
       expect(await replyThreadingHeaders(createMockSql([[row]]), 'owner', REPLY_TO)).toEqual({});
@@ -455,14 +445,10 @@ describe('reply threading headers', () => {
     const payloads = [];
     const services = /** @type {any} */ ({
       env: { EMAIL_FROM: 'Cookie <sender@example.com>' },
-      createResend: () => ({
-        emails: {
-          send: async (payload) => {
-            payloads.push(payload);
-            return { data: { id: 'provider-1' } };
-          },
-        },
-      }),
+      sendProvider: async (payload) => {
+        payloads.push(payload);
+        return { status: 'sent', providerId: 'provider-1' };
+      },
     });
     const reply = {
       recipients: ['alex@example.com'],
@@ -569,8 +555,20 @@ describe('loadProviderAttachments buffering', () => {
   });
 });
 
+describe('sent copy ids', () => {
+  it('keeps a Cloudflare Message-ID apart from the inbound copy of the same mail', () => {
+    expect(sentCopyMessageId('<abc123@example.com>')).toBe(
+      '<abc123.example.com@cloudflare.cookie-web>',
+    );
+  });
+
+  it('repairs a delivery Resend accepted under the id it had before', () => {
+    expect(sentCopyMessageId('provider-1')).toBe('<provider-1@resend.cookie-web>');
+  });
+});
+
 describe('attachment payload slot', () => {
-  const env = { RESEND_API_KEY: 'k', EMAIL_FROM: 'Cookie <mail@example.com>' };
+  const env = { EMAIL_FROM: 'Cookie <mail@example.com>' };
   const forward = { id: 'a', filename: 'a.txt', size_bytes: 1, blob_url: 'https://blob.example/a' };
 
   it('builds and sends one attachment-bearing payload per isolate at a time', async () => {
@@ -580,18 +578,12 @@ describe('attachment payload slot', () => {
     const accept = [];
     const services = /** @type {any} */ ({
       env,
-      createResend: () => ({
-        emails: {
-          send: (/** @type {any} */ payload) => {
-            events.push(`send ${payload.subject}`);
-            return new Promise((resolve) => {
-              accept.push(() =>
-                resolve({ data: { id: `resend-${payload.subject}` }, error: null }),
-              );
-            });
-          },
-        },
-      }),
+      sendProvider: (/** @type {any} */ payload) => {
+        events.push(`send ${payload.subject}`);
+        return new Promise((resolve) => {
+          accept.push(() => resolve({ status: 'sent', providerId: `resend-${payload.subject}` }));
+        });
+      },
       readBlob: async () => {
         events.push('read');
         return { stream: new Response('x').body };
@@ -668,10 +660,10 @@ describe('attachment payload slot', () => {
   });
 
   it('reports an attachment that cannot be read as not sent, without calling the provider', async () => {
-    const send = vi.fn(async () => ({ data: { id: 'never' }, error: null }));
+    const send = vi.fn(async () => ({ status: 'sent', providerId: 'never' }));
     const services = /** @type {any} */ ({
       env,
-      createResend: () => ({ emails: { send } }),
+      sendProvider: send,
       readBlob: async () => {
         throw new Error('blob store unavailable');
       },
@@ -695,11 +687,11 @@ describe('attachment payload slot', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('still treats a provider call that throws as a pending delivery', async () => {
+  it('treats a provider call that throws as uncertain, never as a retry', async () => {
     const send = vi.fn(async () => {
       throw new Error('socket closed');
     });
-    const services = /** @type {any} */ ({ env, createResend: () => ({ emails: { send } }) });
+    const services = /** @type {any} */ ({ env, sendProvider: send });
     await expect(
       deliverMail(
         createMockSql([]),
@@ -714,13 +706,13 @@ describe('attachment payload slot', () => {
         },
         services,
       ),
-    ).rejects.toMatchObject({ code: 'DELIVERY_PENDING' });
+    ).rejects.toMatchObject({ code: 'DELIVERY_UNCERTAIN' });
     expect(send).toHaveBeenCalledOnce();
   });
 
   it('sends plain mail without waiting for the slot', async () => {
-    const send = vi.fn(async () => ({ data: { id: 'resend-plain' }, error: null }));
-    const services = /** @type {any} */ ({ env, createResend: () => ({ emails: { send } }) });
+    const send = vi.fn(async () => ({ status: 'sent', providerId: 'resend-plain' }));
+    const services = /** @type {any} */ ({ env, sendProvider: send });
     let release = () => {};
     const holder = withAttachmentPayloadSlot(
       () =>
@@ -742,7 +734,7 @@ describe('attachment payload slot', () => {
       },
       services,
     );
-    expect(result.resendId).toBe('resend-plain');
+    expect(result.providerId).toBe('resend-plain');
     release();
     await holder;
   });
@@ -756,7 +748,7 @@ describe('storeSentMessage under a concurrent store of the same provider id', ()
     text: 'Body',
     html: null,
     replyToMessageId: null,
-    resendId: 'resend-1',
+    providerId: 'resend-1',
     readReceiptToken: null,
     attachments: [{ filename: 'a.pdf', blob_url: 'https://blob.example/a.pdf' }],
   };

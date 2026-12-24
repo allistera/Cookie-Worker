@@ -11,6 +11,7 @@ import { Buffer } from 'node:buffer';
 import { hasControlChars, isValidEmailAddress } from '../../../shared/email-validation.js';
 import { validId } from '../../../shared/pagination.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
+import { parseSender } from '../../../shared/emailSender.js';
 import {
   acceptDelivery,
   claimDelivery,
@@ -29,9 +30,9 @@ const MAX_OUTBOUND_TEXT_BYTES = 100_000;
 const MAX_OUTBOUND_HTML_BYTES = 200_000;
 const MAX_OUTBOUND_TOTAL_BYTES = 256_000;
 const MAX_OUTBOUND_ATTACHMENTS = 20;
-// Resend's 40 MB ceiling is measured after Base64 encoding, and Workers need
-// headroom while converting streamed bytes into a provider-safe Base64 string.
-export const MAX_OUTBOUND_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+// Cloudflare caps the whole encoded message at 25 MiB. Base64 with line breaks
+// adds 37%, so 17 MiB of files leaves room for the bodies and headers.
+export const MAX_OUTBOUND_ATTACHMENT_BYTES = 17 * 1024 * 1024;
 const OUTBOUND_SENDS_PER_MINUTE = 10;
 // A ceiling on what one mailbox can send or schedule through POST /send in a
 // day, far above personal use, so a runaway client or agent stops at 300.
@@ -84,16 +85,6 @@ export function configuredEmailFrom(env) {
   const from = String(env.EMAIL_FROM || '').trim();
   if (!from) throw new Error('EMAIL_FROM is not configured');
   return from;
-}
-
-// "Name <addr@example.com>" -> { name, address }; bare address -> name null.
-/** @param {string} from */
-function parseFromEnv(from) {
-  const match = /^(.*)<([^>]+)>\s*$/.exec(from);
-  if (match) {
-    return { name: match[1].trim() || null, address: match[2].trim() };
-  }
-  return { name: null, address: from.trim() };
 }
 
 // The "to" field is a comma-separated list of addresses; returns the trimmed,
@@ -315,22 +306,21 @@ export function parseFollowUpAt(value, after = Date.now()) {
 
 /**
  * The seams the delivery path depends on, built once per request in
- * worker.js: createResend is injectable for tests, and the two index seams
+ * worker.js: sendProvider is injectable for tests, and the two index seams
  * hand a freshly stored sent copy to Meilisearch. Both are fire-and-forget —
  * worker.js owns the ExecutionContext and the connection the sync runs on, so
  * search indexing can never fail or delay a send.
  *
  * @typedef {{
  *   env: import('./sentry.js').SendEnv,
- *   createResend: (apiKey: string | undefined) => any,
  *   readBlob: (url: string) => Promise<{stream: ReadableStream<Uint8Array> | null} | null>,
  *   putBlob: (pathname: string, body: ArrayBuffer, options: {access: 'private', token: string, contentType: string, addRandomSuffix: boolean, allowOverwrite: boolean, multipart: boolean}) => Promise<{url: string}>,
  *   deleteBlob: (url: string) => Promise<unknown>,
  *   indexSentMessage: (messageUuid: string) => void,
  *   indexSentMessages: (messageUuids: string[]) => void,
  *   armScheduledSendClock?: (scheduledFor: string) => void,
- *   sendAutoReply?: (payload: Record<string, any>, key: string, timeoutMs: number) => Promise<{status: string, providerId: string | null}>,
- *   sendProvider?: (payload: Record<string, any>, key: string) => Promise<{status: string, providerId: string | null}>,
+ *   sendAutoReply?: (payload: Record<string, any>, timeoutMs: number) => Promise<{status: string, providerId: string | null}>,
+ *   sendProvider: (payload: Record<string, any>) => Promise<{status: string, providerId: string | null}>,
  * }} SendServices
  */
 
@@ -478,8 +468,8 @@ export async function loadProviderAttachments(attachments, readBlob) {
   return loaded;
 }
 
-// A 20 MB forward is buffered as bytes, then Base64, then the provider SDK's
-// JSON body: several copies of the same mail at once. Two such sends in one
+// A 17 MB forward is buffered as bytes, then Base64, then the provider
+// binding's copy: several copies of the same mail at once. Two such sends in one
 // 128 MB isolate (a user's forward next to a flush, or two users sharing the
 // isolate) would exhaust it, so payloads with attachments are built and
 // handed to the provider one at a time per isolate. A waiter never starts
@@ -552,6 +542,18 @@ export async function withAttachmentPayloadSlot(operation) {
 // Thrown inside the sent-copy transaction only to roll it back.
 const LOST_SENT_COPY_RACE = new Error('lost sent-copy race');
 
+// A sent copy is keyed on the provider's id under a placeholder domain. The
+// real Message-ID is not used: mail sent to the mailbox itself also arrives
+// inbound under that id, and the two rows would collide. Cloudflare ids are
+// whole Message-IDs, "<id@domain>"; Resend's, still being repaired, are bare.
+/** @param {string} providerId */
+export function sentCopyMessageId(providerId) {
+  const cloudflareId = /^<(.+)>$/.exec(providerId)?.[1];
+  return cloudflareId
+    ? `<${cloudflareId.replaceAll('@', '.')}@cloudflare.cookie-web>`
+    : `<${providerId}@resend.cookie-web>`;
+}
+
 // Stores the sent copy in the existing tables (is_sent=true, excluded from
 // the inbox list, included in search). Threads with the replied-to message
 // when replyToMessageId is given; otherwise starts a fresh thread. Returns
@@ -561,7 +563,7 @@ const LOST_SENT_COPY_RACE = new Error('lost sent-copy race');
 /**
  * @param {import('postgres').Sql} sql
  * @param {string} userId
- * @param {{recipients: string[], cc?: string[], bcc?: string[], subject: string, text: string, html: string | null, replyToMessageId: string | null, resendId: string, readReceiptToken: string | null, attachments?: any[], followUpAt?: string | null, sentAt?: string | null}} message
+ * @param {{recipients: string[], cc?: string[], bcc?: string[], subject: string, text: string, html: string | null, replyToMessageId: string | null, providerId: string, readReceiptToken: string | null, attachments?: any[], followUpAt?: string | null, sentAt?: string | null}} message
  * @param {SendServices} services
  */
 export async function storeSentMessage(
@@ -575,7 +577,7 @@ export async function storeSentMessage(
     text,
     html,
     replyToMessageId,
-    resendId,
+    providerId,
     readReceiptToken,
     attachments = [],
     followUpAt,
@@ -583,7 +585,7 @@ export async function storeSentMessage(
   },
   services,
 ) {
-  const messageId = resendId ? `<${resendId}@resend.cookie-web>` : null;
+  const messageId = providerId ? sentCopyMessageId(providerId) : null;
   const [lookup] = await sql`
     SELECT CASE WHEN ${replyToMessageId ?? null}::uuid IS NOT NULL THEN
              (SELECT m.thread_id FROM messages m
@@ -600,7 +602,7 @@ export async function storeSentMessage(
     throw new Error('no users row matches the authenticated user; sent copy not stored');
   }
 
-  const { name: fromName, address: fromAddress } = parseFromEnv(configuredEmailFrom(services.env));
+  const { name: fromName, address: fromAddress } = parseSender(configuredEmailFrom(services.env));
   let messageUuid = lookup.existing_message_id ?? crypto.randomUUID();
   const threadUuid = lookup.thread_id ?? crypto.randomUUID();
   const sentAt = acceptedAt ?? new Date().toISOString();
@@ -719,7 +721,7 @@ export async function storeSentMessage(
   return { messageUuid, inserted };
 }
 
-// Sends immediately through Resend, from the shared inbound handler (a
+// Sends immediately through Cloudflare, from the shared inbound handler (a
 // logged-in user's request) and the flush job (a claimed scheduled row)
 // alike. Throws on failure; callers decide how to react.
 // A reply names the message it answers (In-Reply-To) and the chain before it
@@ -735,7 +737,7 @@ function usableMessageId(id) {
     /^<[^<>\s]{1,900}>$/.test(id) &&
     !hasControlChars(id) &&
     !id.startsWith('<synthetic-') &&
-    !id.endsWith('@resend.cookie-web>')
+    !/@(resend|cloudflare)\.cookie-web>$/.test(id)
   );
 }
 
@@ -849,20 +851,12 @@ export async function resumeDelivery(sql, delivery, services) {
     /** @param {Record<string, any>} payload */
     const send = async (payload) => {
       // Payload loading must not turn an eligible claim into a send after the
-      // original provider idempotency window.
+      // delivery's retry window.
       if (row.retry_until && Date.now() >= new Date(row.retry_until).getTime()) {
         return { status: 'uncertain', providerId: null };
       }
       providerCalled = true;
-      if (services.sendProvider) return services.sendProvider(payload, row.source_key);
-      // Injection seam for existing provider tests. Production uses the
-      // fixed-origin, deadline-bound adapter in createSendServices.
-      const result = await services
-        .createResend(services.env.RESEND_API_KEY)
-        .emails.send(payload, { idempotencyKey: row.source_key });
-      return result.data?.id
-        ? { status: 'sent', providerId: result.data.id }
-        : { status: 'rejected', providerId: null };
+      return services.sendProvider(payload);
     };
     let outcome;
     try {
@@ -879,22 +873,21 @@ export async function resumeDelivery(sql, delivery, services) {
           )
         : await send(row.provider_payload);
     } catch {
-      outcome = { status: providerCalled ? 'retry' : 'not_sent', providerId: null };
+      outcome = { status: providerCalled ? 'uncertain' : 'not_sent', providerId: null };
     }
     if (outcome.status !== 'sent' || !outcome.providerId) {
       const state = await deferDelivery(sql, row, outcome.status);
       throw new DeliveryError(
         outcome.status === 'not_sent'
           ? 'DELIVERY_NOT_SENT'
-          : state === 'uncertain'
-            ? 'DELIVERY_UNCERTAIN'
-            : state === 'rejected'
-              ? 'DELIVERY_REJECTED'
-              : 'DELIVERY_PENDING',
+          : state === 'rejected'
+            ? 'DELIVERY_REJECTED'
+            : 'DELIVERY_UNCERTAIN',
       );
     }
-    // The intent is already durable. If the receipt write fails, a same-key
-    // retry can recover the provider ID within its original 23-hour window.
+    // The mail is out. If the receipt write fails here, storing the copy below
+    // records it again; if that fails too, the next claim finds an attempt
+    // without a receipt and marks the delivery uncertain instead of resending.
     row = {
       ...row,
       provider_id: outcome.providerId,
@@ -908,7 +901,7 @@ export async function resumeDelivery(sql, delivery, services) {
   }
   if (row.status === 'complete') {
     return {
-      resendId: row.provider_id,
+      providerId: row.provider_id,
       messageUuid: row.sent_message_id,
       inserted: false,
       sentCopyPending: false,
@@ -923,7 +916,7 @@ export async function resumeDelivery(sql, delivery, services) {
       row.user_id,
       {
         ...row.copy_payload,
-        resendId: row.provider_id,
+        providerId: row.provider_id,
         sentAt: row.accepted_at ? new Date(row.accepted_at).toISOString() : null,
       },
       { ...services, env: { ...services.env, EMAIL_FROM: row.provider_payload.from } },
@@ -940,7 +933,7 @@ export async function resumeDelivery(sql, delivery, services) {
       // The durable intent remains eligible after database recovery.
     }
   }
-  return { resendId: row.provider_id, messageUuid, inserted, sentCopyPending };
+  return { providerId: row.provider_id, messageUuid, inserted, sentCopyPending };
 }
 
 /**

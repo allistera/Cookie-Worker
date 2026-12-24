@@ -31,6 +31,9 @@
   "placement": { "region": "aws:us-east-1" },
   // Separate invocation budget for durable delivery/copy reconciliation.
   "triggers": { "crons": ["*/15 * * * *"] },
+  // Outbound mail goes through Cloudflare Email Service, which signs for the
+  // sending domain onboarded there. EMAIL_FROM must be an address on it.
+  "send_email": [{ "name": "EMAIL" }],
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "a276ebeb4ec84d33b050614b6b5020e5" }],
   // Exact-time "Send Later" delivery: one alarm per the earliest pending send
   // (src/scheduledSendClock.js). The flusher cron remains the safety net.
@@ -63,7 +66,7 @@
     // Workers that write to the index; with either missing the sync no-ops.
     "MEILISEARCH_URL": "https://meilisearch.infinitywave.online",
   },
-  // EMAIL_FROM (the visible From for outbound mail), RESEND_API_KEY, and
-  // BLOB_READ_WRITE_TOKEN are Worker secrets rather than vars. See the deploy
+  // EMAIL_FROM (the visible From for outbound mail) and BLOB_READ_WRITE_TOKEN
+  // are Worker secrets rather than vars. See the deploy
   // workflow's cookie-web-send step for the synchronized secret inventory.
 }

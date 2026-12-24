@@ -27,9 +27,8 @@ const CATEGORY_ID = '44444444-4444-4444-8444-444444444444';
 function unsubscribeDeps(overrides = {}) {
   return {
     requestPublicHttps: vi.fn(),
-    resendApiKey: undefined,
+    email: undefined,
     emailFrom: undefined,
-    sendEmail: vi.fn(),
     ...overrides,
   };
 }
@@ -497,9 +496,8 @@ describe('postMessage — unsubscribe action', () => {
       USER_ID,
       { id: MESSAGE_ID, action: 'unsubscribe' },
       unsubscribeDeps({
-        resendApiKey: 'key',
+        email: { send: vi.fn() },
         emailFrom: 'Cookie <mail@example.com>',
-        sendEmail: vi.fn().mockResolvedValue(undefined),
       }),
     );
 
@@ -556,22 +554,25 @@ describe('postMessage — unsubscribe action', () => {
     });
   });
 
-  test('sends a mailto unsubscribe via Resend when configured and there is no one-click link', async () => {
+  test('sends a mailto unsubscribe through Cloudflare when configured and there is no one-click link', async () => {
     const sql = createMockSql([
       [{ headers: [{ key: 'List-Unsubscribe', value: '<mailto:unsub@example.com>' }] }],
     ]);
-    const sendEmail = vi.fn().mockResolvedValue(undefined);
+    const send = vi.fn().mockResolvedValue({ messageId: '<m@example.com>' });
     const response = await postMessage(
       sql,
       USER_ID,
       { id: MESSAGE_ID, action: 'unsubscribe' },
-      unsubscribeDeps({ resendApiKey: 'key', emailFrom: 'Cookie <mail@example.com>', sendEmail }),
+      unsubscribeDeps({ email: { send }, emailFrom: 'Cookie <mail@example.com>' }),
     );
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: 'unsubscribed', method: 'mailto' });
-    expect(sendEmail).toHaveBeenCalledWith(
-      expect.objectContaining({ apiKey: 'key', to: ['unsub@example.com'] }),
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        from: { name: 'Cookie', email: 'mail@example.com' },
+        to: ['unsub@example.com'],
+      }),
     );
   });
 
@@ -588,15 +589,15 @@ describe('postMessage — unsubscribe action', () => {
         },
       ],
     ]);
-    const sendEmail = vi.fn().mockResolvedValue(undefined);
+    const send = vi.fn().mockResolvedValue({ messageId: '<m@example.com>' });
     const response = await postMessage(
       sql,
       USER_ID,
       { id: MESSAGE_ID, action: 'unsubscribe' },
-      unsubscribeDeps({ resendApiKey: 'key', emailFrom: 'Cookie <mail@example.com>', sendEmail }),
+      unsubscribeDeps({ email: { send }, emailFrom: 'Cookie <mail@example.com>' }),
     );
 
-    expect(sendEmail).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
     expect(await response.json()).toEqual({
       status: 'manual',
       method: 'link',
@@ -617,15 +618,15 @@ describe('postMessage — unsubscribe action', () => {
         },
       ],
     ]);
-    const sendEmail = vi.fn().mockResolvedValue(undefined);
+    const send = vi.fn().mockResolvedValue({ messageId: '<m@example.com>' });
     const response = await postMessage(
       sql,
       USER_ID,
       { id: MESSAGE_ID, action: 'unsubscribe' },
-      unsubscribeDeps({ resendApiKey: 'key', emailFrom: 'Cookie <mail@example.com>', sendEmail }),
+      unsubscribeDeps({ email: { send }, emailFrom: 'Cookie <mail@example.com>' }),
     );
 
-    expect(sendEmail).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
     expect(response.status).toBe(422);
   });
 
@@ -1516,18 +1517,18 @@ describe('unsubscribe fallback failures', () => {
           },
         ],
       ]);
-      const sendEmail = vi.fn().mockRejectedValue(new Error('mail provider unavailable'));
+      const send = vi.fn().mockRejectedValue(new Error('mail provider unavailable'));
       const response = await postMessage(
         sql,
         USER_ID,
         { id: MESSAGE_ID, action: 'unsubscribe' },
-        unsubscribeDeps({ resendApiKey: 'test-key', emailFrom: 'sender@example.com', sendEmail }),
+        unsubscribeDeps({ email: { send }, emailFrom: 'sender@example.com' }),
       );
       expect(response.status).toBe(hasLink ? 200 : 502);
       expect(await response.json()).toEqual(
         hasLink ? { status: 'manual', method: 'link', url } : { error: 'Failed to unsubscribe' },
       );
-      expect(sendEmail).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledOnce();
     },
   );
 });

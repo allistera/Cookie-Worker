@@ -4,7 +4,7 @@
 
 // Pragmatic RFC 5322 subset: one @, no whitespace or control characters, no
 // header-significant punctuation (so no comma-separated lists), and a dotted
-// domain. Resend would reject malformed values anyway, but rejecting here
+// domain. The provider would reject malformed values anyway, but rejecting here
 // keeps CRLF/control-character payloads (classic SMTP header-injection
 // shapes) out of the provider payload and anything stored alongside it.
 const ADDRESS_RE =
