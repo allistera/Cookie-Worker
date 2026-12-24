@@ -31,11 +31,10 @@
   // SCHEDULED_SEND_FLUSH_TOKEN).
   "services": [{ "binding": "SEND", "service": "cookie-web-send" }],
   // Analytics Engine: one row per HTTP request (service, method, route,
-  // duration, status; shared/responseMetrics.js) and one per database query
-  // (shared/sqlMetrics.js).
+  // duration, status; shared/responseMetrics.js). This Worker has no
+  // HYPERDRIVE binding, so SQL_METRICS is not needed.
   "analytics_engine_datasets": [
     { "binding": "RESPONSE_METRICS", "dataset": "cookie_response_times" },
-    { "binding": "SQL_METRICS", "dataset": "cookie_sql_queries" },
   ],
   "vars": {
     "SENTRY_ENVIRONMENT": "production",

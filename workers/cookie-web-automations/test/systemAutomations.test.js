@@ -85,8 +85,8 @@ describe('the Todoist sync automation', () => {
     const sql = createMockSql([[], [row()]]);
 
     await expect(syncSystemAutomations(sql, {}, NOW)).resolves.toEqual({ added: 0, removed: 1 });
-    expect(sql.calls[2].text).toContain('DELETE FROM automations WHERE id = ? AND system');
-    expect(sql.calls[2].values).toEqual(['row-1']);
+    expect(sql.calls[2].text).toContain('DELETE FROM automations WHERE id = ANY(?) AND system');
+    expect(sql.calls[2].values).toEqual([['row-1']]);
   });
 
   test('keeps each person’s own: one is added while another is left as it is', async () => {
@@ -136,7 +136,7 @@ describe('the AI Today automation', () => {
     await expect(syncSystemAutomations(sql, {}, NOW)).resolves.toEqual({ added: 0, removed: 1 });
     // No read of the users table at all.
     expect(sql.calls).toHaveLength(3);
-    expect(sql.calls[2].values).toEqual(['row-1']);
+    expect(sql.calls[2].values).toEqual([['row-1']]);
   });
 
   test('is removed once the owner’s address no longer has an account', async () => {

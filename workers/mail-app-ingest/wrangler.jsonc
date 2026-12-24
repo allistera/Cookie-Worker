@@ -22,6 +22,7 @@
   "triggers": {
     "crons": ["*/15 * * * *", "7,22,37,52 * * * *"],
   },
+  "placement": { "region": "aws:us-east-1" },
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",

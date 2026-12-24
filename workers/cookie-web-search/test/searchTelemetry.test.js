@@ -208,9 +208,10 @@ describe('what a federated search records', () => {
       'cookie.search.hydrated': 2,
       'cookie.search.outcome': 'ok',
     });
-    expect(response.headers.get('Server-Timing')).toMatch(
-      /^calendar;dur=[\d.]+, files;dur=[\d.]+, meili;dur=[\d.]+, hydrate;dur=[\d.]+$/,
-    );
+    const serverTiming = response.headers.get('Server-Timing') ?? '';
+    const legs = serverTiming.split(', ').map((part) => part.split(';')[0]);
+    expect([...legs].sort()).toEqual(['calendar', 'files', 'hydrate', 'meili']);
+    expect(serverTiming).toMatch(/^(?:\w+;dur=[\d.]+(?:, |$)){4}$/);
   });
 
   it('counts verified pagination batches and reports each stage once', async () => {

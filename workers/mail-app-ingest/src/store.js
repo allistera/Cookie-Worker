@@ -146,6 +146,9 @@ export async function storeEmail(sql, record, userId) {
     await applyLabelRules(tx, userId, messageUuid, record);
 
     if (record.attachments.length > 0) {
+      const hasInlineCid = Boolean(
+        record.bodyHtml && /(?:src\s*=\s*|url\()\s*["']?cid:/i.test(record.bodyHtml),
+      );
       const attachmentRows = record.attachments.map((attachment) => ({
         id: crypto.randomUUID(),
         message_id: messageUuid,
@@ -153,14 +156,15 @@ export async function storeEmail(sql, record, userId) {
         content_type: attachment.mime_type,
         size_bytes: attachment.size,
         blob_url: attachment.blob_url ?? null,
+        is_inline: hasInlineCid && /^image\//i.test(attachment.mime_type || ''),
       }));
       await tx`
-        INSERT INTO attachments (id, message_id, filename, content_type, size_bytes, blob_url)
+        INSERT INTO attachments (id, message_id, filename, content_type, size_bytes, blob_url, is_inline)
         SELECT row.id::uuid, row.message_id::uuid, row.filename, row.content_type,
-               row.size_bytes, row.blob_url
+               row.size_bytes, row.blob_url, row.is_inline
         FROM jsonb_to_recordset(${tx.json(attachmentRows)}) AS row(
           id text, message_id text, filename text, content_type text,
-          size_bytes bigint, blob_url text
+          size_bytes bigint, blob_url text, is_inline boolean
         )
       `;
     }

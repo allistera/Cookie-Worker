@@ -715,6 +715,17 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
   }
 
   const timing = createTimings();
+  // On the first page, Meilisearch's offset/limit are always 0 and limit,
+  // independent of localRows.length, so overlap the remote search with Postgres.
+  const canOverlapMeili = scope !== 'events' && scope !== 'files' && offset === 0;
+  const earlyMeili = canOverlapMeili
+    ? timing
+        .run('meili', () => deps.federatedSearch(env, units, { userId, limit, offset: 0 }))
+        .then(
+          (value) => /** @type {{ ok: true, value: any }} */ ({ ok: true, value }),
+          (error) => /** @type {{ ok: false, error: any }} */ ({ ok: false, error }),
+        )
+    : null;
   const events = wantsEvents
     ? await timing.run('calendar', () =>
         searchEvents(sql, userId, {
@@ -760,9 +771,15 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
   const indexedLimit = limit + preceding;
   let federated;
   try {
-    federated = await timing.run('meili', () =>
-      deps.federatedSearch(env, units, { userId, limit: indexedLimit, offset: indexedOffset }),
-    );
+    if (earlyMeili) {
+      const outcome = await earlyMeili;
+      if (!outcome.ok) throw outcome.error;
+      federated = outcome.value;
+    } else {
+      federated = await timing.run('meili', () =>
+        deps.federatedSearch(env, units, { userId, limit: indexedLimit, offset: indexedOffset }),
+      );
+    }
   } catch (error) {
     return timing.response(
       searchUnavailable(error, env, {

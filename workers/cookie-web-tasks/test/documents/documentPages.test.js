@@ -14,7 +14,7 @@ describe('document navigation metadata', () => {
     const tags = [{ name: 'work', count: 150 }];
     const tagStyles = [{ name: 'work', icon: 'ms:star', color: '#1a73e8' }];
     const counts = { total: 200, starred: 12 };
-    const sql = createMockSql([[], [{ revision: '7' }], folders, tags, tagStyles, [counts]]);
+    const sql = createMockSql([[], [{ revision: '7' }], folders, [{ tags, ...counts }], tagStyles]);
     const response = await getDocumentMetadata(sql, owner, url());
     expect(await response.json()).toEqual({ folders, tags, tagStyles, counts, version: '7' });
     expect(sql.begin).toHaveBeenCalledOnce();
@@ -47,9 +47,8 @@ describe('document navigation metadata', () => {
       [],
       [{ revision: '8' }],
       folders,
-      tags,
+      [{ tags, ...counts }],
       [],
-      [counts],
     ]);
     const response = await getDocumentMetadata(sql, owner, url('?version=7'));
     expect(await response.json()).toEqual({ folders, tags, tagStyles: [], counts, version: '8' });
@@ -58,7 +57,7 @@ describe('document navigation metadata', () => {
   });
 
   test('reads every tag style the caller has, used by a document or not', async () => {
-    const sql = createMockSql([[], [{ revision: '7' }], [], [], [], [{}]]);
+    const sql = createMockSql([[], [{ revision: '7' }], [], [{}], []]);
     await getDocumentMetadata(sql, owner, url());
     const styles = sql.calls.find((call) => call.text.includes('document_tag_styles'));
     expect(styles.text).toMatch(/SELECT tag AS name, icon, color\s+FROM document_tag_styles/);

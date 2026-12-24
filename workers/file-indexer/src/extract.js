@@ -22,6 +22,19 @@ function instantiate(binary) {
   };
 }
 
+/** @type {WeakMap<ArrayBuffer, Buffer>} */
+const trainedDataCache = new WeakMap();
+
+/** @param {Engines} engines */
+function getTrainedData(engines) {
+  let data = trainedDataCache.get(engines.english);
+  if (!data) {
+    data = gunzipSync(new Uint8Array(engines.english));
+    trainedDataCache.set(engines.english, data);
+  }
+  return data;
+}
+
 /** @param {Engines} engines */
 async function recognizer(engines) {
   const core = await Tesseract({
@@ -29,7 +42,7 @@ async function recognizer(engines) {
     print: () => {},
     printErr: () => {},
   });
-  core.FS.writeFile('/eng.traineddata', gunzipSync(new Uint8Array(engines.english)));
+  core.FS.writeFile('/eng.traineddata', getTrainedData(engines));
   const api = new core.TessBaseAPI();
   if (api.Init('/', 'eng', 1) !== 0) throw new Error('OCR initialization failed');
   return {

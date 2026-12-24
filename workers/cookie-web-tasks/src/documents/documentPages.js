@@ -27,15 +27,31 @@ export async function getDocumentMetadata(sql, userId, url) {
       return Response.json({ unchanged: true, version });
     const folders = await tx`SELECT id, parent_id, title, emoji, created_at
       FROM document_folders WHERE user_id = ${userId} ORDER BY title, created_at, id`;
-    const tags = await tx`SELECT tag AS name, count(*)::int AS count FROM documents,
-      LATERAL unnest(tags) AS tag WHERE user_id = ${userId} GROUP BY tag ORDER BY tag`;
+    const [summary] = await tx`
+      WITH user_docs AS (
+        SELECT starred, tags FROM documents WHERE user_id = ${userId}
+      ),
+      tag_counts AS (
+        SELECT tag AS name, count(*)::int AS count
+        FROM user_docs, LATERAL unnest(tags) AS tag
+        GROUP BY tag
+        ORDER BY tag
+      ),
+      doc_counts AS (
+        SELECT count(*)::int AS total, count(*) FILTER (WHERE starred)::int AS starred
+        FROM user_docs
+      )
+      SELECT
+        COALESCE((SELECT json_agg(t ORDER BY t.name) FROM tag_counts t), '[]'::json) AS tags,
+        (SELECT total FROM doc_counts) AS total,
+        (SELECT starred FROM doc_counts) AS starred
+    `;
+    const tags = summary?.tags ?? [];
+    const counts = { total: summary?.total ?? 0, starred: summary?.starred ?? 0 };
     // Every style the user has, not only those of tags in use: a tag typed
     // onto a document shows its look at once, before any count includes it.
     const tagStyles = await tx`SELECT tag AS name, icon, color
       FROM document_tag_styles WHERE user_id = ${userId} ORDER BY tag`;
-    const [counts] =
-      await tx`SELECT count(*)::int AS total, count(*) FILTER (WHERE starred)::int AS starred
-      FROM documents WHERE user_id = ${userId}`;
     return Response.json({ folders, tags, tagStyles, counts, version });
   });
 }

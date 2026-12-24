@@ -50,7 +50,7 @@ function fetchAttachmentPage(sql, userId, { direction, includeEmbedded, search, 
   return sql`
     SELECT a.id, a.filename, a.content_type, a.size_bytes,
            (a.blob_url IS NOT NULL) AS downloadable,
-           flags.embedded,
+           a.is_inline AS embedded,
            m.id AS message_id, m.subject, m.is_sent, m.from_name, m.from_address,
            m.is_unread, m.is_starred, m.is_archived,
            sent.sent_to,
@@ -59,14 +59,6 @@ function fetchAttachmentPage(sql, userId, { direction, includeEmbedded, search, 
     FROM attachments a
     JOIN messages m ON m.id = a.message_id
     LEFT JOIN message_ai ai ON ai.message_id = m.id
-    CROSS JOIN LATERAL (
-      SELECT CASE WHEN a.content_type ILIKE 'image/%'
-                  THEN COALESCE(
-                    m.body_html ~* '(src[[:space:]]*=[[:space:]]*|url[(])[[:space:]]*["'']?cid:',
-                    false
-                  )
-                  ELSE false END AS embedded
-    ) flags
     CROSS JOIN LATERAL (
       SELECT CASE WHEN m.is_sent
                   THEN CASE WHEN jsonb_typeof(m.recipients) = 'string'
@@ -90,7 +82,7 @@ function fetchAttachmentPage(sql, userId, { direction, includeEmbedded, search, 
       AND m.screening_status = 'allowed'
       AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
       AND (${direction}::text IS NULL OR m.is_sent = (${direction}::text = 'sent'))
-      AND (${includeEmbedded}::boolean OR NOT flags.embedded)
+      AND (${includeEmbedded}::boolean OR NOT a.is_inline)
       AND (
         ${search}::text IS NULL
         OR concat_ws(chr(10), a.filename, m.subject, people.names) ILIKE ${search}
