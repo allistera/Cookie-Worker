@@ -66,7 +66,7 @@ function monitorConfig(schedule) {
 const worker = {
   /**
    * @param {ForwardableEmailMessage} message
-   * @param {Env & {SENTRY_DSN?: string, OPENAI_API_KEY?: string, BLOB_READ_WRITE_TOKEN?: string, AI_MODEL?: string, MEILISEARCH_URL?: string, MEILISEARCH_API_KEY?: string}} env
+   * @param {Env & {SENTRY_DSN?: string, OPENAI_API_KEY?: string, AI_MODEL?: string, MEILISEARCH_URL?: string, MEILISEARCH_API_KEY?: string}} env
    * @param {ExecutionContext} ctx
    */
   async email(message, env, ctx) {
@@ -148,11 +148,7 @@ const worker = {
       if (owner.alreadyStored) {
         storeResult = { outcome: 'duplicate', messageUuid: null };
       } else {
-        uploaded = await uploadAttachments(
-          record.attachments,
-          record.messageId,
-          env.BLOB_READ_WRITE_TOKEN,
-        );
+        uploaded = await uploadAttachments(record.attachments, record.messageId, env.FILES);
         record.attachments = uploaded.attachments;
         for (const failure of uploaded.failures) {
           console.log(
@@ -160,10 +156,10 @@ const worker = {
               event: 'attachment_upload_failed',
               index: failure.index,
               message_id: record.messageId,
-              error: redact(failure.error, env.BLOB_READ_WRITE_TOKEN),
+              error: redact(failure.error),
             }),
           );
-          captureHandledException('attachment_upload', failure.error, [env.BLOB_READ_WRITE_TOKEN], {
+          captureHandledException('attachment_upload', failure.error, [], {
             message_id: record.messageId,
             attachment_index: failure.index,
           });
@@ -221,7 +217,6 @@ const worker = {
         const lateRecord = record;
         const apiKey = env.OPENAI_API_KEY;
         const lateAttachments = uploaded?.attachments ?? [];
-        const blobToken = env.BLOB_READ_WRITE_TOKEN;
         const connectionString = env.HYPERDRIVE.connectionString;
         ctx.waitUntil(
           storePromise
@@ -250,11 +245,7 @@ const worker = {
               captureHandledException('store_late', lateErr, [connectionString], {
                 message_id: lateRecord.messageId,
               });
-              await discardUploadedAttachments(
-                lateAttachments,
-                { ...env, BLOB_READ_WRITE_TOKEN: blobToken },
-                lateRecord.messageId,
-              );
+              await discardUploadedAttachments(lateAttachments, env, lateRecord.messageId);
             })
             .finally(() => endSql(lateSql)),
         );
@@ -470,12 +461,12 @@ async function runAiEnrichment(env, record, messageUuid, trigger) {
 
 /**
  * @param {{blob_url?: string | null}[]} attachments
- * @param {Env & {BLOB_READ_WRITE_TOKEN?: string}} env
+ * @param {Env} env
  * @param {string | undefined} messageId
  */
 async function discardUploadedAttachments(attachments, env, messageId) {
   try {
-    const deleted = await deleteUploadedAttachments(attachments, env.BLOB_READ_WRITE_TOKEN);
+    const deleted = await deleteUploadedAttachments(attachments, env.FILES);
     if (deleted > 0) {
       console.log(
         JSON.stringify({
@@ -490,10 +481,10 @@ async function discardUploadedAttachments(attachments, env, messageId) {
       JSON.stringify({
         event: 'attachment_blob_cleanup_failed',
         message_id: messageId,
-        error: redact(error, env.BLOB_READ_WRITE_TOKEN),
+        error: redact(error),
       }),
     );
-    captureHandledException('attachment_cleanup', error, [env.BLOB_READ_WRITE_TOKEN], {
+    captureHandledException('attachment_cleanup', error, [], {
       message_id: messageId,
     });
   }

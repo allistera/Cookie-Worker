@@ -462,7 +462,7 @@ Each replaces a Vercel API file; the first three routed multiple resources throu
 - `cookie-web-search` replaces `api/search.js` + `api/ask.js` and their shared retrieval stack (`api/_lib/retrieval.js` and `rank-fusion.js`, both since deleted along with the pgvector path — Cookie-Web keeps `query-parse.js` for its vite fixture and `api/send.js`): `GET /search` and `POST /ask` (one JSON answer; it does not stream, and `stream=1` is ignored), plus `POST /chat`, which streams Meilisearch's conversational search to the assistant drawer (needs the `MEILISEARCH_CHAT_API_KEY` secret; without it the route answers 503 "Assistant is not configured").
 - `cookie-web-drafts` is new rather than a port: nothing served drafts before, since the only outbound state that survived a reload was the undo-send holding row. `GET /drafts`, `POST /drafts`, `GET/PATCH/DELETE /drafts/:id`, and `PUT /drafts/:id/star` with `{ "starred": boolean }`, which keeps a draft from the 30-day deletion without counting as an edit. Autosave writes are rate-limited per user (`drafts-autosave` scope); reads never are, so opening the Drafts view always works.
 - `cookie-web-labels` replaces `api/labels.js` + `api/_lib/label-rules.js`: `GET/POST/PATCH/DELETE /labels` and `/labels/rules`.
-- `cookie-web-messages` replaces `api/messages.js` + `api/_lib/contacts.js`: `GET/POST/PATCH /messages`, plus `/messages/attachment`, `/messages/contacts`.
+- `cookie-web-messages` replaces `api/messages.js` + `api/_lib/contacts.js`: `GET/POST/PATCH /messages`, plus `/messages/attachment-content`, `/messages/contacts`.
 - `cookie-web-tasks` replaces `api/tasks.js` and its full dependency chain (`api/_lib/enricher.js`, `interests.js`, `dailyNoteSeed.js`, `imageUpload.js`, and the ~700-line `documents.js` folders/documents/templates/search subsystem): `GET/POST /tasks`, CRUD and natural-language interpretation under `/task-items`, `/task-labels`, `/task-filters` (saved task filters, one revisioned document per user in `users.prefs`, read back by `GET /task-items?view=page&project=filter:<id>&date=`; a filter holds either `match` and `rules` or a `query` in the language of [`taskFilterQuery.js`](workers/cookie-web-tasks/src/tasks/taskFilterQuery.js), such as `(p1 | overdue) & ##Work & !%waiting`, and a query filter's page lists sub-tasks beside top-level tasks), `/task-comments` (new, not a port — see [Task comments and attachments](#task-comments-and-attachments)), plus `/tasks/refresh`, `/tasks/enrichment-settings`, `/tasks/interests`, `/tasks/daily-note-seed`, `/tasks/image-upload`, `/tasks/todoist` (new, not a port — see [Todoist sync](#todoist-sync)), and `GET/POST/PATCH/DELETE /documents`.
 - `cookie-web-notifications` replaces `api/notification-event.js` (never multiplexed — it was a single endpoint on Vercel too): `POST /notification-event`, the claim/ack lease that guarantees exactly one tab shows a new-mail browser notification. `GET/PUT/DELETE /ntfy` and `POST /ntfy/test` are the ntfy settings (see [ntfy notifications](#ntfy-notifications)).
 - `cookie-web-automations` is new rather than a port: `GET/POST/PATCH/DELETE /automations`, `POST /automations/run`, `GET /automation-runs`. See [Automations](#automations).
@@ -899,7 +899,7 @@ Mail that the `FORWARD_TO` mailbox auto-forwarded to Cookie is not sent back to 
 
 ## Capabilities
 
-- Parses MIME bodies and uploads attachment bytes to private Vercel Blob storage.
+- Parses MIME bodies and uploads attachment bytes to the private `cookie-files` R2 bucket.
 - Rejects parsing above 10 MiB while still forwarding the original. A message the parser cannot read is likewise forwarded once and accepted without being stored (`store_skipped_parse_failed`, reported to Sentry under the `parse` operation), since the same bytes fail on every redelivery.
 - Keeps `List-Unsubscribe` and `List-Unsubscribe-Post` values up to 16 KiB, where other headers stop at 2,048 characters, because a cut unsubscribe link does not work.
 - Stores messages idempotently by user and RFC Message-ID.
@@ -976,7 +976,6 @@ Wrangler logs local forwarding instead of delivering. Posting the fixture again 
 | `AI_MODEL`                       | Variable | Structured classification model; defaults to `gpt-6-luna`.                                                                                                                                                                                                                                         |
 | `OPENAI_API_KEY`                 | Secret   | AI classification and mailbox Q&A. A restricted key needs write access to `/v1/responses` only — no Worker calls `/v1/embeddings`. The GitHub Actions secret of the same name does need the `/v1/embeddings` scope, because the reindex script hands it to Meilisearch as its embedder credential. |
 | `SENTRY_DSN`                     | Secret   | Production error reporting.                                                                                                                                                                                                                                                                        |
-| `BLOB_READ_WRITE_TOKEN`          | Secret   | Upload access to Cookie-Web's private attachment Blob store.                                                                                                                                                                                                                                       |
 | `CLOUDFLARE_EMAIL_ROUTING_TOKEN` | Secret   | Optional. Zone-scoped token that can read Email Routing rules. With `EMAIL_ROUTING_ZONE_ID` it enables the catch-all routing drift check; unset, the check is skipped.                                                                                                                             |
 | `EMAIL_ROUTING_ZONE_ID`          | Variable | Optional. Zone holding the catch-all Email Routing rule, for the drift check.                                                                                                                                                                                                                      |
 | `INBOUND_STALE_HOURS`            | Variable | Optional. Hours without new inbound mail before the stale alert fires. Defaults to 12.                                                                                                                                                                                                             |
@@ -1129,28 +1128,48 @@ Apply migration `0110_ntfy_user_servers.sql` before deploying this Worker, then 
 
 ### Composer attachment uploads
 
-Cookie-Web's browser attaches files by streaming them straight to private Vercel
-Blob storage under a short-lived client token minted by its Vercel
-`POST /api/send?resource=upload-token` route, then registering the finished
-upload with `POST /api/send?resource=attachment`. That hand-off only works
-through Vercel's JavaScript SDK, which the iOS app cannot use, so
-`cookie-web-send` also accepts the bytes itself
+Cookie-Web and the iOS app post each file to `cookie-web-send`, which stores it
+in the private `cookie-files` R2 bucket
 ([`src/attachments.js`](workers/cookie-web-send/src/attachments.js)):
 
-| Route                                           | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /send/attachments`                        | `multipart/form-data` with one `file` field, at most 17 MB (the outbound ceiling in `src/outbound.js`), rate-limited under the same per-user `attachment-upload` scope as the Vercel token route so both paths share one allowance. The bytes land under `outbound-attachments/<user id>/` with a random suffix; the filename is reduced to a control-character-free basename; the declared MIME type is kept only when well-formed. Answers `201 { attachment: { id, filename, content_type, size_bytes } }` — the same row the browser's registration returns, so `attachmentIds` on cookie-web-drafts and `POST /send` accept it unchanged. The blob url never leaves the server. `503` without `BLOB_READ_WRITE_TOKEN`, `413` past the size cap, `429` when the allowance is spent. |
-| `DELETE /send/attachments/:id[?draftId=<uuid>]` | Ports the Vercel route's reference-aware delete: with `draftId` (a draft the caller owns) the upload is first unlinked from that draft, then the row is deleted (`204`) only when no draft, no pending or sending scheduled send and no unresolved delivery still references it; otherwise it is kept (`409`). `404` for an id that is not the caller's.                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Route                                           | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /send/attachments`                        | `multipart/form-data` with one `file` field, at most 17 MB (the outbound ceiling in `src/outbound.js`), rate-limited per user under the `attachment-upload` scope. The bytes land under `outbound-attachments/<user id>/<random id>/`; the filename is reduced to a control-character-free basename; the declared MIME type is kept only when well-formed. Answers `201 { attachment: { id, filename, content_type, size_bytes } }`, whose id `attachmentIds` on cookie-web-drafts and `POST /send` accept. The object key never leaves the server. `503` without the `FILES` bucket binding, `413` past the size cap, `429` when the allowance is spent. |
+| `DELETE /send/attachments/:id[?draftId=<uuid>]` | Ports the Vercel route's reference-aware delete: with `draftId` (a draft the caller owns) the upload is first unlinked from that draft, then the row is deleted (`204`) only when no draft, no pending or sending scheduled send and no unresolved delivery still references it; otherwise it is kept (`409`). `404` for an id that is not the caller's.                                                                                                                                                                                                                                                                                                  |
 
-A cleanup pointer is recorded in `object_cleanup_jobs` between the Blob put and
+A cleanup pointer is recorded in `object_cleanup_jobs` between the R2 put and
 the row insert (24-hour grace), so a request that dies in between is collected
 by the cleanup cron like any other abandoned object; a failure the handler does
-see removes the blob at once. The row's own delete trigger (migration 0103)
+see removes the object at once. The row's own delete trigger (migration 0103)
 queues physical deletion on `DELETE`. `queueObjectCleanup` now lives in
 [`shared/objectCleanup.js`](shared/objectCleanup.js) because both Workers record
-pointers; `cookie-web-tasks` re-exports it. No new binding, secret or migration
-is needed: the Worker already holds `BLOB_READ_WRITE_TOKEN` to read attachments
-at delivery.
+pointers; `cookie-web-tasks` re-exports it.
+
+### Stored files and the move from Vercel Blob
+
+Mail attachments, composer uploads, document images, document files and task
+comment files all live in the private `cookie-files` R2 bucket.
+[`shared/storedFiles.js`](shared/storedFiles.js) reads and deletes the first
+three, which were in Vercel Blob until December 2026:
+
+- `attachments.blob_url` and `outbound_attachments.blob_url` hold the R2 object
+  key for new files and the old private Blob URL for earlier ones. The key is
+  that URL's pathname. Do not rewrite the old values: a changed `blob_url`
+  queues the old file for deletion and drops its search text.
+- Document blocks keep an image as an `https://….private.blob.vercel-storage.com/documents/…`
+  URL, which Cookie-Web and the `document_image_paths` database function both
+  recognise. The host is only a label and is never requested; the browser reads
+  the image from `GET /tasks/document-image-content?url=`.
+- `object_cleanup_jobs.storage` is still `blob` for these files and `r2` for
+  document and task comment files.
+
+While `BLOB_READ_WRITE_TOKEN` is set, a file missing from R2 is read from Blob
+(logged as `stored_file_blob_fallback`), deletes cover both stores, and the
+hourly `cookie-web-tasks` cron copies whatever is still only in Blob, up to 400
+files a run, and logs `blob_copy` with `total`, `copied`, `failed` and
+`remaining`. It never deletes from Blob. Deploy the Workers that read files
+(`cookie-web-messages`, `cookie-web-ai`, `file-indexer`, `cookie-web-tasks`)
+before those that write them (`cookie-web-send`, then `mail-app-ingest`).
 
 ### Sending limits and refusals
 
@@ -1260,7 +1279,7 @@ organises (`METHOD:REPLY`), counter-proposals and delegation are not handled.
 
 ### Private object cleanup
 
-Apply migration `0103_durable_object_cleanup.sql` before deploying `cookie-web-tasks` and the updated outbound attachment handlers. Metadata deletion and replacement transactionally record a job for Blob mail attachments and uploads, R2 document files, and task attachments, including database cascades. New R2 uploads record a provisional job before writing bytes, so a failed metadata insert or interrupted request remains recoverable. Immediate R2 cleanup is still attempted for responsiveness; the durable job retries failures.
+Apply migration `0103_durable_object_cleanup.sql` before deploying `cookie-web-tasks` and the updated outbound attachment handlers. Metadata deletion and replacement transactionally record a job for mail attachments and uploads, document files, and task attachments, including database cascades. New R2 uploads record a provisional job before writing bytes, so a failed metadata insert or interrupted request remains recoverable. Immediate R2 cleanup is still attempted for responsiveness; the durable job retries failures.
 
 The hourly tasks cron processes up to 50 jobs. It rechecks live references. A job whose object still has its row (`document_files`, `task_comments`, `attachments` or `outbound_attachments`; an upload records its key before the row exists) is deleted, because that row's cleanup trigger queues the key again when the row goes. A job held by a document image reference or an unresolved outbound delivery snapshot (migration 0104), which no trigger watches, is kept and rechecked a day later. The cron leases jobs for five minutes, retries failures with capped backoff, and records completion only after storage confirms deletion. Missing storage bindings retain jobs. Completed tombstones reject delayed registration of a deleted URL. `object_cleanup` logs contain processed, released, retained, failed, pending, and oldest-seconds counts without object paths; alert on failures or a growing due backlog. Inspect `object_cleanup_jobs WHERE deleted_at IS NULL AND available_at <= now()` to diagnose overdue work. Keep the database queue and the storage inventory in backup/restore planning.
 
@@ -1379,7 +1398,7 @@ Required repository secrets:
 - `DATABASE_URL`: read by `Migrate Database`, by `Deploy`'s check that production has every migration in the commit, and by the search workflows (see [Database migrations](#database-migrations))
 - `OPENAI_API_KEY`
 - `SENTRY_DSN`
-- `BLOB_READ_WRITE_TOKEN`
+- `BLOB_READ_WRITE_TOKEN`: the old Vercel Blob store, until it is retired (see [Stored files](#stored-files-and-the-move-from-vercel-blob))
 - `MEILISEARCH_API_KEY`, `MEILISEARCH_REINDEX_KEY` and `MEILISEARCH_CHAT_API_KEY` — the three Meilisearch keys (RUNBOOK, "Where Meilisearch runs" and "Assistant chat")
 - `HTTP_TRIGGER_TOKEN` — shared manual-trigger secret for `data-enricher`'s and `scheduled-send-flusher`'s own `POST /run` HTTP endpoints. `data-enricher` also accepts `POST /run?phase=today` (rebuild inbox triage and news and check commitments) and the legacy `?phase=digest` name (inbox triage alone); Cookie-Web's AI Today refresh calls the former through `POST /tasks/refresh`, so its `ENRICHER_TRIGGER_TOKEN` must match this value.
 
@@ -1482,7 +1501,7 @@ New inbound emails are included in the inbox and unread badge only once `message
 
 Responses contain a conversational reply and optionally a reviewable title/block proposal. The Worker never writes documents: Cookie-Web applies accepted proposals through normal autosave, refuses stale suggestions, and preserves existing non-text blocks exactly. Model content is escaped before conversion into Editor.js text blocks. Requests include the editor's live draft and up to 12 chat messages. Requests use `store: false` at OpenAI.
 
-With `includeFiles: true`, the Worker checks the first six unique references in the current draft after verifying document ownership and quota. It checks `document_images` and `document_files` for the caller before reading private Blob paths and R2 objects. Supported images, PDFs, Office files and UTF-8 text go to the model with block references. The aggregate cap is 6 MiB including at most 100,000 bytes of text. The response reports `sources` and `moreFilesSkipped` when applicable. File content is excluded by default for clients that omit the flag. All Document AI turns, including follow-ups that may quote an upload, ask AI Gateway to [exclude log payloads](https://developers.cloudflare.com/ai-gateway/observability/logging/) and [skip the cache](https://developers.cloudflare.com/ai-gateway/features/caching/).
+With `includeFiles: true`, the Worker checks the first six unique references in the current draft after verifying document ownership and quota. It checks `document_images` and `document_files` for the caller before reading the stored files. Supported images, PDFs, Office files and UTF-8 text go to the model with block references. The aggregate cap is 6 MiB including at most 100,000 bytes of text. The response reports `sources` and `moreFilesSkipped` when applicable. File content is excluded by default for clients that omit the flag. All Document AI turns, including follow-ups that may quote an upload, ask AI Gateway to [exclude log payloads](https://developers.cloudflare.com/ai-gateway/observability/logging/) and [skip the cache](https://developers.cloudflare.com/ai-gateway/features/caching/).
 
 Deploy `cookie-web-tasks` to retain relative `/documents/file/<uuid>` links in editor HTML and `cookie-web-ai` to read them before releasing the browser changes. The AI Worker uses the existing `cookie-files` bucket and `BLOB_READ_WRITE_TOKEN` GitHub secret. No database migration is needed.
 

@@ -29,12 +29,19 @@ describe.skipIf(!hasTestDatabase())('document image inventory on PostgreSQL', ()
       { pathname: `documents/${USER}/one-abc.png`, uploadedAt: new Date('2026-01-01T00:00:00Z') },
       { pathname: `documents/${USER}/two-abc.png`, uploadedAt: new Date('2026-02-01T00:00:00Z') },
     ];
-    const listBlobs = /** @type {any} */ (
-      async () => ({ blobs: images, hasMore: true, cursor: 'next-page' })
-    );
-    await inventoryDocumentImages(sql, 'test', listBlobs);
+    const bucket = /** @type {any} */ ({
+      list: async () => ({
+        objects: images.map(({ pathname, uploadedAt }) => ({
+          key: pathname,
+          uploaded: uploadedAt,
+        })),
+        truncated: true,
+        cursor: 'next-page',
+      }),
+    });
+    await inventoryDocumentImages(sql, bucket);
     // A second pass over the same page leaves the registry as it was.
-    await inventoryDocumentImages(sql, 'test', listBlobs);
+    await inventoryDocumentImages(sql, bucket);
 
     const rows = await sql`
       SELECT pathname, user_id, created_at FROM document_images ORDER BY pathname

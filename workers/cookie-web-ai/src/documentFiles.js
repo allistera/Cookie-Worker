@@ -1,8 +1,8 @@
 import { Buffer } from 'node:buffer';
-import { get } from '@vercel/blob';
 import { decodeEntities, documentFileId } from '../../../shared/documentLinks.js';
 import { sniffFileType } from '../../../shared/fileType.js';
 import { privateBlobPathname } from '../../../shared/private-blob.js';
+import { readStoredFile } from '../../../shared/storedFiles.js';
 import { validId } from '../../../shared/pagination.js';
 
 // Keep the base64 request, its JSON copy and the original bytes within a
@@ -83,7 +83,7 @@ function references(blocks, userId, origin) {
     const id = typeof url === 'string' ? linkedId(url, origin) : null;
     if (id) add('file', id, block);
     else if (type === 'image') {
-      // Only a canonical account-scoped pathname can reach Blob. Never fetch
+      // Only a canonical account-scoped pathname can reach storage. Never fetch
       // the client URL, even if its hostname looks like our storage service.
       let key = '';
       try {
@@ -205,13 +205,9 @@ export async function documentFileInputs(sql, userId, blocks, env, includeFiles)
       let object;
       if (file && env.FILES && file.object_key.startsWith(userId + '/')) {
         object = await env.FILES.get(file.object_key);
-      } else if (image && env.BLOB_READ_WRITE_TOKEN) {
-        const blob = await get(image.pathname, {
-          access: 'private',
-          token: env.BLOB_READ_WRITE_TOKEN,
-          abortSignal: signal,
-        });
-        if (blob?.stream) object = { body: blob.stream, size: blob.blob.size };
+      } else if (image) {
+        const stored = await readStoredFile(env, image.pathname, { signal });
+        if (stored) object = { body: stored.stream, size: stored.size };
       }
       if (!object) continue;
       if (!Number.isSafeInteger(object.size) || object.size <= 0 || object.size > remaining) {

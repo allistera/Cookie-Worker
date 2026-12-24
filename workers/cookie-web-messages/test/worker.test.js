@@ -20,10 +20,7 @@ vi.mock('postgres', () => ({
 }));
 
 vi.mock('@vercel/blob', () => ({
-  issueSignedToken: vi.fn().mockResolvedValue({ clientSigningToken: 'a', delegationToken: 'b' }),
-  presignUrl: vi.fn().mockResolvedValue({ presignedUrl: 'https://blob.vercel-storage.com/signed' }),
-  getDownloadUrl: vi.fn((/** @type {string} */ url) => url),
-  get: vi.fn().mockResolvedValue({ stream: new Blob(['%PDF']).stream() }),
+  get: vi.fn().mockResolvedValue({ stream: new Blob(['%PDF']).stream(), blob: { size: 4 } }),
 }));
 
 const verifyAccessToken = vi.fn();
@@ -231,24 +228,6 @@ describe('routing', () => {
     // proves the id was accepted and getMessage ran.
     expect(response.status).toBe(404);
     expect((await response.json()).error).toBe('Message not found');
-  });
-
-  test('GET /messages/attachment dispatches to getAttachment with blob deps wired', async () => {
-    mockQuery.mockResolvedValueOnce([
-      {
-        filename: 'plan.pdf',
-        content_type: 'application/pdf',
-        blob_url: 'https://store.private.blob.vercel-storage.com/plan.pdf',
-      },
-    ]);
-    const attachmentId = '33333333-3333-3333-3333-333333333333';
-    const response = await worker.fetch(
-      request(`/messages/attachment?id=${attachmentId}`),
-      env,
-      ctx,
-    );
-    expect(response.status).toBe(200);
-    expect((await response.json()).filename).toBe('plan.pdf');
   });
 
   test('GET /messages/attachment-content serves the bytes under the original filename', async () => {

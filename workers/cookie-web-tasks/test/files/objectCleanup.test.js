@@ -1,3 +1,4 @@
+import { BlobNotFoundError, del } from '@vercel/blob';
 import { describe, expect, it, vi } from 'vitest';
 import { createMockSql } from '../helpers.js';
 import {
@@ -5,6 +6,8 @@ import {
   processObjectCleanup,
   queueUnreferencedImages,
 } from '../../src/files/objectCleanup.js';
+
+vi.mock('@vercel/blob', async (original) => ({ ...(await original()), del: vi.fn() }));
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const PATH = `documents/${USER}/image-abc.png`;
@@ -79,14 +82,12 @@ describe('private object cleanup', () => {
       [{ live: true }],
       [],
     ]);
-    const deleteBlob = vi.fn();
-    const summary = await processObjectCleanup(
-      sql,
-      { BLOB_READ_WRITE_TOKEN: 'test' },
-      { deleteBlob },
-    );
+    const remove = vi.fn();
+    const summary = await processObjectCleanup(sql, {
+      FILES: /** @type {any} */ ({ delete: remove }),
+    });
     expect(summary).toEqual({ processed: 0, failed: 0, retained: 1, released: 0 });
-    expect(deleteBlob).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
     expect(sql.calls[4].text).toContain(
       "d.status IN ('pending', 'sending', 'accepted', 'uncertain')",
     );
@@ -142,20 +143,18 @@ describe('private object cleanup', () => {
       [{ live: false, pinned: true }],
       [],
     ]);
-    const deleteBlob = vi.fn();
-    const summary = await processObjectCleanup(
-      sql,
-      { BLOB_READ_WRITE_TOKEN: 'test' },
-      { deleteBlob },
-    );
+    const remove = vi.fn();
+    const summary = await processObjectCleanup(sql, {
+      FILES: /** @type {any} */ ({ delete: remove }),
+    });
     expect(summary.retained).toBe(1);
-    expect(deleteBlob).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
     expect(sql.calls.some((call) => call.text.includes('DELETE FROM object_cleanup_jobs'))).toBe(
       false,
     );
   });
 
-  it('treats an already-missing Blob as successful and keeps the image tombstone', async () => {
+  it('deletes from both stores, treats an already-missing Blob as done and keeps the image tombstone', async () => {
     const job = { storage: 'blob', object_key: PATH, attempts: 2 };
     const sql = cleanupSql([
       [job],
@@ -166,14 +165,14 @@ describe('private object cleanup', () => {
       [{ object_key: PATH }],
       [],
     ]);
-    const missing = new Error('already gone');
-    missing.name = 'BlobNotFoundError';
-    const deleteBlob = vi.fn().mockRejectedValue(missing);
-    const summary = await processObjectCleanup(
-      sql,
-      { BLOB_READ_WRITE_TOKEN: 'test' },
-      { deleteBlob },
-    );
+    const remove = vi.fn();
+    vi.mocked(del).mockRejectedValueOnce(new BlobNotFoundError());
+    const summary = await processObjectCleanup(sql, {
+      FILES: /** @type {any} */ ({ delete: remove }),
+      BLOB_READ_WRITE_TOKEN: 'test',
+    });
+    expect(remove).toHaveBeenCalledWith(PATH);
+    expect(del).toHaveBeenCalledWith(PATH, { token: 'test' });
     expect(summary.processed).toBe(1);
     expect(sql.calls.at(-1).text).toContain('UPDATE document_images SET deleted_at');
   });
@@ -196,9 +195,9 @@ describe('private object cleanup', () => {
   it('does not delete after its lease has been lost', async () => {
     const job = { storage: 'blob', object_key: PATH, attempts: 1 };
     const sql = cleanupSql([[job], [{ available: false }], []]);
-    const deleteBlob = vi.fn();
-    await processObjectCleanup(sql, { BLOB_READ_WRITE_TOKEN: 'test' }, { deleteBlob });
-    expect(deleteBlob).not.toHaveBeenCalled();
+    const remove = vi.fn();
+    await processObjectCleanup(sql, { FILES: /** @type {any} */ ({ delete: remove }) });
+    expect(remove).not.toHaveBeenCalled();
   });
 });
 
@@ -223,17 +222,16 @@ describe('document image collection', () => {
 
   it('uses and advances a durable cursor without registering unrelated namespaces', async () => {
     const sql = createMockSql([[{ cursor: 'previous-page' }], [], []]);
-    const listBlobs = vi.fn().mockResolvedValue({
-      blobs: [
-        { pathname: PATH, uploadedAt: new Date('2026-01-01T00:00:00Z') },
-        { pathname: 'outbound-attachments/other', uploadedAt: new Date() },
+    const list = vi.fn().mockResolvedValue({
+      objects: [
+        { key: PATH, uploaded: new Date('2026-01-01T00:00:00Z') },
+        { key: `documents/not-a-user/x.png`, uploaded: new Date() },
       ],
-      hasMore: true,
+      truncated: true,
       cursor: 'next-page',
     });
-    await inventoryDocumentImages(sql, 'test', listBlobs);
-    expect(listBlobs).toHaveBeenCalledWith({
-      token: 'test',
+    await inventoryDocumentImages(sql, { list });
+    expect(list).toHaveBeenCalledWith({
       prefix: 'documents/',
       limit: 100,
       cursor: 'previous-page',
@@ -244,17 +242,8 @@ describe('document image collection', () => {
 
   it('resets the inventory cursor after the last page', async () => {
     const sql = createMockSql([[{ cursor: 'last-page' }], []]);
-    const listBlobs = vi.fn().mockResolvedValue({ blobs: [], hasMore: false });
-    await inventoryDocumentImages(sql, 'test', listBlobs);
+    const list = vi.fn().mockResolvedValue({ objects: [], truncated: false });
+    await inventoryDocumentImages(sql, { list });
     expect(sql.calls[1].values).toEqual([null]);
-  });
-
-  it('preserves the inventory position when a non-final page lacks a cursor', async () => {
-    const sql = createMockSql([[{ cursor: 'previous-page' }]]);
-    const listBlobs = vi.fn().mockResolvedValue({ blobs: [], hasMore: true });
-    await expect(inventoryDocumentImages(sql, 'test', listBlobs)).rejects.toThrow(
-      'Blob listing omitted the next page cursor',
-    );
-    expect(sql.calls).toHaveLength(1);
   });
 });

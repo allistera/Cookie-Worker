@@ -1,5 +1,4 @@
-import { get } from '@vercel/blob';
-import { privateBlobPathname } from '../../../shared/private-blob.js';
+import { readStoredFile } from '../../../shared/storedFiles.js';
 
 const MAX_BYTES = 25 * 1024 * 1024;
 const MAX_BATCH = 5;
@@ -30,13 +29,9 @@ async function download(job, env) {
   let object;
   if (job.object_key?.startsWith(job.user_id + '/')) {
     object = await env.FILES.get(job.object_key);
-  } else if (job.blob_url && env.BLOB_READ_WRITE_TOKEN) {
-    const blob = await get(privateBlobPathname(job.blob_url), {
-      access: 'private',
-      token: env.BLOB_READ_WRITE_TOKEN,
-      abortSignal: AbortSignal.timeout(30000),
-    });
-    if (blob?.stream) object = { body: blob.stream, size: blob.blob.size };
+  } else if (job.blob_url) {
+    const stored = await readStoredFile(env, job.blob_url, { signal: AbortSignal.timeout(30000) });
+    if (stored) object = { body: stored.stream, size: stored.size };
   }
   if (!object) throw new Error('Object unavailable');
   if (!Number.isSafeInteger(object.size) || object.size < 1 || object.size > MAX_BYTES) {
@@ -84,7 +79,7 @@ async function save(sql, job, result) {
 
 /**
  * @param {import('postgres').Sql} sql
- * @param {{FILES:Pick<R2Bucket,'get'>,BLOB_READ_WRITE_TOKEN:string}} env
+ * @param {{FILES:R2Bucket,BLOB_READ_WRITE_TOKEN?:string}} env
  * @param {(bytes:Uint8Array,start:number,retry:boolean)=>Promise<{pages:{page:number|null,text:string}[],next:number|null,scanned:number}>} extract
  */
 export async function processBatch(sql, env, extract) {

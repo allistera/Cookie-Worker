@@ -1,18 +1,17 @@
 import { readFormBody, bodyErrorResponse } from '../../../../shared/read-body.js';
-// Stores a document image in Cookie's private Vercel Blob store (the same
-// store as mail attachments). Client-supplied MIME types and filenames are
-// not trusted: bytes are sniffed, and the object key is a generated UUID
-// under documents/<userId>/. The document keeps the private blob URL; the
-// editor shows it through a short-lived signed link from
-// GET /tasks/document-image, issued only to the image's owner.
+// Stores a document image in the private cookie-files bucket (the same bucket
+// as mail attachments). Client-supplied MIME types and filenames are not
+// trusted: bytes are sniffed, and the object key is a generated UUID under
+// documents/<userId>/. The document keeps a private URL naming that key; the
+// editor reads the image through GET /tasks/document-image-content, which
+// answers only the image's owner.
 
 import { privateBlobPathname } from '../../../../shared/private-blob.js';
+import { documentImageUrl, readStoredFile } from '../../../../shared/storedFiles.js';
 import { registerDocumentImage } from '../files/objectCleanup.js';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const UPLOAD_RATE_LIMIT = { limit: 30, windowMs: 60_000 };
-// Long enough for an editing session; the editor asks for a fresh link when
-// a document is opened again after it has expired.
 const SIGNED_URL_TTL_MS = 60 * 60 * 1000;
 
 const SIGNATURES = [
@@ -54,7 +53,6 @@ export function sniffImageType(buffer) {
 
 /**
  * @typedef {{
- *   put: (fileName: string, fileData: ArrayBuffer, options: { access: 'private', contentType: string, token: string, addRandomSuffix?: boolean }) => Promise<{ url: string }>,
  *   allowRequest?: (sql: import('postgres').Sql, userId: string, scope: string, policy: {limit: number, windowMs: number}) => Promise<boolean>,
  *   sql?: import('postgres').Sql,
  *   userId?: string,
@@ -63,14 +61,14 @@ export function sniffImageType(buffer) {
  */
 
 /**
- * POST /tasks/image-upload — stores a document image in Vercel Blob.
+ * POST /tasks/image-upload — stores a document image in R2.
  *
  * @param {Request} request
  * @param {ImageUploadDeps} deps
- * @param {string | undefined} blobToken
+ * @param {R2Bucket | undefined} bucket
  */
-export async function postImageUpload(request, deps, blobToken) {
-  if (!blobToken) {
+export async function postImageUpload(request, deps, bucket) {
+  if (!bucket) {
     return Response.json({ error: 'Image storage is not configured' }, { status: 503 });
   }
 
@@ -125,13 +123,8 @@ export async function postImageUpload(request, deps, blobToken) {
     }
     const pathname = `documents/${deps.userId}/${crypto.randomUUID()}.${sniffed.ext}`;
     await registerDocumentImage(deps.sql, deps.userId, pathname);
-    const blob = await deps.put(pathname, fileData, {
-      access: 'private',
-      contentType: sniffed.type,
-      token: /** @type {string} */ (blobToken),
-      addRandomSuffix: false,
-    });
-    return Response.json({ url: blob.url });
+    await bucket.put(pathname, fileData, { httpMetadata: { contentType: sniffed.type } });
+    return Response.json({ url: documentImageUrl(pathname) });
   } catch (error) {
     console.log(
       JSON.stringify({
@@ -147,6 +140,49 @@ export async function postImageUpload(request, deps, blobToken) {
 }
 
 /**
+ * GET /tasks/document-image-content?url=<stored image URL> — the bytes of one
+ * of the caller's own document images.
+ *
+ * @param {URL} requestUrl
+ * @param {string} userId
+ * @param {import('postgres').Sql} sql
+ * @param {import('../../../../shared/storedFiles.js').StoredFilesEnv} env
+ */
+export async function getDocumentImageContent(requestUrl, userId, sql, env) {
+  const noStore = { 'Cache-Control': 'private, no-store' };
+  let pathname;
+  try {
+    pathname = privateBlobPathname(requestUrl.searchParams.get('url') ?? '');
+  } catch {
+    return Response.json(
+      { error: 'A document image URL is required' },
+      { status: 400, headers: noStore },
+    );
+  }
+  const notFound = () =>
+    Response.json({ error: 'Image not found' }, { status: 404, headers: noStore });
+  // Only the owner's own uploads: pathnames are documents/<userId>/<uuid>...
+  // A decoded ".." would still start with this prefix, so reject it outright.
+  if (!pathname.startsWith(`documents/${userId}/`) || pathname.includes('..')) return notFound();
+  const [image] = await sql`
+    SELECT pathname FROM document_images
+    WHERE pathname = ${pathname} AND user_id = ${userId}
+      AND deleting_at IS NULL AND deleted_at IS NULL
+  `;
+  const file = image && (await readStoredFile(env, pathname));
+  if (!file) return notFound();
+  return new Response(file.stream, {
+    headers: {
+      ...noStore,
+      // Set from the sniffed bytes at upload, never from the client.
+      'Content-Type': file.contentType ?? 'application/octet-stream',
+      'Content-Length': String(file.size),
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+/**
  * @typedef {{
  *   issueSignedToken: typeof import('@vercel/blob').issueSignedToken,
  *   presignUrl: typeof import('@vercel/blob').presignUrl,
@@ -159,6 +195,8 @@ export async function postImageUpload(request, deps, blobToken) {
 /**
  * GET /tasks/document-image?url=<private blob URL> — a short-lived signed
  * link for one of the caller's own document images, usable as <img src>.
+ * Only for Cookie-Web tabs opened before GET /tasks/document-image-content
+ * existed, and only for images still in Vercel Blob; it goes with that store.
  *
  * @param {URL} requestUrl
  * @param {string} userId

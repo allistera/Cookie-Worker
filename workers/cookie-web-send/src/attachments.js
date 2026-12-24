@@ -8,18 +8,14 @@ import { MAX_OUTBOUND_ATTACHMENT_BYTES } from './outbound.js';
 // Composer uploads for both clients. The iOS app and Cookie-Web's browser
 // each post the file here and get back the same `outbound_attachments` row,
 // so drafts (`attachmentIds` on cookie-web-drafts) and `POST /send` consume
-// every upload identically. Cookie-Web used to stream bytes to Blob under a
-// client token minted by a Vercel route; rows from that era share this
-// prefix, so the cleanup and ownership rules keyed on it still cover them.
-const ATTACHMENT_BLOB_PREFIX = 'outbound-attachments';
+// every upload identically.
+const ATTACHMENT_PREFIX = 'outbound-attachments';
 // One allowance per user however the file arrives.
 const UPLOAD_RATE_LIMIT = { limit: 30, windowMs: 60_000 };
 // Multipart framing around the file itself; a declared body past the file
 // cap plus this is refused before a byte is read.
 const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
-// Above this the SDK splits the Blob put into parts, as mail-app-ingest does.
-const MULTIPART_THRESHOLD_BYTES = 4 * 1024 * 1024;
-// Until the row exists nothing references the blob; a request that dies
+// Until the row exists nothing references the object; a request that dies
 // between put and insert is collected after this grace.
 const ORPHAN_GRACE_HOURS = 24;
 const MAX_FILENAME_LENGTH = 200;
@@ -48,15 +44,15 @@ export function sanitizeAttachmentFilename(value) {
 }
 
 /**
- * A safe object key under the caller's prefix. Blob adds a random suffix, so
- * two uploads of the same name never collide.
+ * A safe object key under the caller's prefix. The random folder keeps two
+ * uploads of the same name apart.
  *
  * @param {string} userId
  * @param {string} filename
  */
 export function attachmentPathname(userId, filename) {
   const safeName = filename.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120);
-  return `${ATTACHMENT_BLOB_PREFIX}/${userId}/${safeName || 'attachment'}`;
+  return `${ATTACHMENT_PREFIX}/${userId}/${crypto.randomUUID()}/${safeName || 'attachment'}`;
 }
 
 /** @param {string} value */
@@ -67,9 +63,9 @@ function contentTypeOf(value) {
 
 /**
  * POST /send/attachments — multipart/form-data with one `file` field. Stores
- * the bytes in private Blob storage under the caller's prefix and returns the
+ * the bytes in the private R2 bucket under the caller's prefix and returns the
  * registered upload: `{ attachment: { id, filename, content_type, size_bytes } }`.
- * The blob url never leaves the server.
+ * The object key never leaves the server.
  *
  * @param {Request} request
  * @param {import('postgres').Sql} sql
@@ -77,8 +73,8 @@ function contentTypeOf(value) {
  * @param {import('./outbound.js').SendServices} services
  */
 export async function uploadAttachment(request, sql, userId, services) {
-  const token = services.env.BLOB_READ_WRITE_TOKEN;
-  if (!token) {
+  const bucket = services.env.FILES;
+  if (!bucket) {
     return Response.json({ error: 'Attachment storage is not configured' }, { status: 503 });
   }
   const declared = Number(request.headers.get('Content-Length'));
@@ -116,30 +112,24 @@ export async function uploadAttachment(request, sql, userId, services) {
   const bytes = await file.arrayBuffer();
   const filename = sanitizeAttachmentFilename(file.name);
   const contentType = contentTypeOf(file.type);
-  const blob = await services.putBlob(attachmentPathname(userId, filename), bytes, {
-    access: 'private',
-    token,
-    contentType,
-    addRandomSuffix: true,
-    allowOverwrite: false,
-    multipart: bytes.byteLength > MULTIPART_THRESHOLD_BYTES,
-  });
+  const key = attachmentPathname(userId, filename);
+  await bucket.put(key, bytes, { httpMetadata: { contentType } });
 
   // The pointer goes in before the row so a request that dies between the two
   // still ends in deletion; the row's existence is what later keeps the sweep
-  // away. A failure seen here removes the blob at once instead, and a pointer
+  // away. A failure seen here removes the object at once instead, and a pointer
   // already recorded for it finds nothing left to delete.
   let row;
   try {
-    await queueObjectCleanup(sql, 'blob', blob.url, ORPHAN_GRACE_HOURS);
+    await queueObjectCleanup(sql, 'blob', key, ORPHAN_GRACE_HOURS);
     [row] = await sql`
       INSERT INTO outbound_attachments (user_id, filename, content_type, size_bytes, blob_url)
-      VALUES (${userId}, ${filename}, ${contentType}, ${bytes.byteLength}, ${blob.url})
+      VALUES (${userId}, ${filename}, ${contentType}, ${bytes.byteLength}, ${key})
       ON CONFLICT (user_id, blob_url) DO UPDATE SET blob_url = EXCLUDED.blob_url
       RETURNING id, filename, content_type, size_bytes
     `;
   } catch (error) {
-    await services.deleteBlob(blob.url).catch(() => undefined);
+    await bucket.delete(key).catch(() => undefined);
     throw error;
   }
   return Response.json({ attachment: row }, { status: 201 });

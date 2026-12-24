@@ -12,8 +12,9 @@ import { createMockSql } from './helpers.js';
 const USER_ID = '11111111-1111-1111-1111-111111111111';
 const ATTACHMENT_ID = '22222222-2222-2222-2222-222222222222';
 const DRAFT_ID = '33333333-3333-3333-3333-333333333333';
-const BLOB_URL =
-  'https://store.private.blob.vercel-storage.com/outbound-attachments/x/report-abc.pdf';
+const KEY = expect.stringMatching(
+  new RegExp(`^outbound-attachments/${USER_ID}/[0-9a-f-]{36}/report\\.pdf$`),
+);
 
 /** @param {{name?: string, type?: string, bytes?: number}} [opts] */
 function uploadRequest({ name = 'report.pdf', type = 'application/pdf', bytes = 5 } = {}) {
@@ -30,9 +31,7 @@ function uploadRequest({ name = 'report.pdf', type = 'application/pdf', bytes = 
 /** @param {Partial<import('../src/outbound.js').SendServices>} [overrides] */
 function services(overrides = {}) {
   return /** @type {any} */ ({
-    env: { BLOB_READ_WRITE_TOKEN: 'blob-token' },
-    putBlob: vi.fn(async () => ({ url: BLOB_URL })),
-    deleteBlob: vi.fn(async () => undefined),
+    env: { FILES: { put: vi.fn(async () => ({})), delete: vi.fn(async () => undefined) } },
     ...overrides,
   });
 }
@@ -67,21 +66,30 @@ describe('sanitizeAttachmentFilename', () => {
 
 describe('attachmentPathname', () => {
   it('keys the object under the caller prefix with a safe name', () => {
-    expect(attachmentPathname(USER_ID, 'Q3 résumé (final).pdf')).toBe(
-      `outbound-attachments/${USER_ID}/Q3_r_sum___final_.pdf`,
+    const [prefix, user, folder, name] = attachmentPathname(USER_ID, 'Q3 résumé (final).pdf').split(
+      '/',
     );
-    expect(attachmentPathname(USER_ID, '***')).toBe(`outbound-attachments/${USER_ID}/___`);
+    expect([prefix, user, name]).toEqual([
+      'outbound-attachments',
+      USER_ID,
+      'Q3_r_sum___final_.pdf',
+    ]);
+    expect(folder).toMatch(/^[0-9a-f-]{36}$/);
+    expect(attachmentPathname(USER_ID, '***')).toMatch(/\/___$/);
+  });
+
+  it('never gives two uploads of the same name the same key', () => {
+    expect(attachmentPathname(USER_ID, 'a.pdf')).not.toBe(attachmentPathname(USER_ID, 'a.pdf'));
   });
 });
 
 describe('POST /send/attachments', () => {
-  it('reports storage as unconfigured when no blob token is present', async () => {
+  it('reports storage as unconfigured without a file bucket', async () => {
     const sql = createMockSql();
     const deps = services({ env: /** @type {any} */ ({}) });
     const response = await uploadAttachment(uploadRequest(), sql, USER_ID, deps);
     expect(response.status).toBe(503);
     expect(sql).not.toHaveBeenCalled();
-    expect(deps.putBlob).not.toHaveBeenCalled();
   });
 
   it('refuses a declared body past the ceiling before reading it', async () => {
@@ -106,7 +114,7 @@ describe('POST /send/attachments', () => {
     const response = await uploadAttachment(uploadRequest(), sql, USER_ID, deps);
     expect(response.status).toBe(429);
     expect(sql.calls[0].values).toContain('attachment-upload');
-    expect(deps.putBlob).not.toHaveBeenCalled();
+    expect(deps.env.FILES.put).not.toHaveBeenCalled();
   });
 
   it('rejects a body that is not multipart', async () => {
@@ -140,7 +148,7 @@ describe('POST /send/attachments', () => {
     const response = await uploadAttachment(uploadRequest({ bytes: 0 }), sql, USER_ID, deps);
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'That file is empty' });
-    expect(deps.putBlob).not.toHaveBeenCalled();
+    expect(deps.env.FILES.put).not.toHaveBeenCalled();
   });
 
   it('rejects a file past the outbound size ceiling', async () => {
@@ -153,7 +161,7 @@ describe('POST /send/attachments', () => {
       deps,
     );
     expect(response.status).toBe(413);
-    expect(deps.putBlob).not.toHaveBeenCalled();
+    expect(deps.env.FILES.put).not.toHaveBeenCalled();
   });
 
   it('stores the bytes under the caller prefix, records cleanup first, then the row', async () => {
@@ -168,46 +176,38 @@ describe('POST /send/attachments', () => {
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ attachment: storedRow[0] });
 
-    expect(deps.putBlob).toHaveBeenCalledOnce();
-    const [pathname, bytes, options] = deps.putBlob.mock.calls[0];
-    expect(pathname).toBe(`outbound-attachments/${USER_ID}/report.pdf`);
+    expect(deps.env.FILES.put).toHaveBeenCalledOnce();
+    const [key, bytes, options] = deps.env.FILES.put.mock.calls[0];
+    expect(key).toEqual(KEY);
     expect(bytes.byteLength).toBe(5);
-    expect(options).toEqual({
-      access: 'private',
-      token: 'blob-token',
-      contentType: 'application/pdf',
-      addRandomSuffix: true,
-      allowOverwrite: false,
-      multipart: false,
-    });
+    expect(options).toEqual({ httpMetadata: { contentType: 'application/pdf' } });
 
     expect(sql.calls.map((call) => call.text.trim().split(/\s+/).slice(0, 3).join(' '))).toEqual([
       'WITH claimed AS',
       'INSERT INTO object_cleanup_jobs',
       'INSERT INTO outbound_attachments',
     ]);
-    expect(sql.calls[1].values).toEqual(['blob', BLOB_URL, 24]);
-    expect(sql.calls[2].values).toEqual([USER_ID, 'report.pdf', 'application/pdf', 5, BLOB_URL]);
-    expect(deps.deleteBlob).not.toHaveBeenCalled();
+    expect(sql.calls[1].values).toEqual(['blob', key, 24]);
+    expect(sql.calls[2].values).toEqual([USER_ID, 'report.pdf', 'application/pdf', 5, key]);
+    expect(deps.env.FILES.delete).not.toHaveBeenCalled();
   });
 
-  it('switches to a multipart put above the threshold and keeps an unknown type generic', async () => {
+  it('keeps an unknown content type generic', async () => {
     const sql = createMockSql([allowed, [], storedRow]);
     const deps = services();
     const response = await uploadAttachment(
-      uploadRequest({ name: 'blob.bin', type: 'not a type', bytes: 4 * 1024 * 1024 + 1 }),
+      uploadRequest({ name: 'blob.bin', type: 'not a type' }),
       sql,
       USER_ID,
       deps,
     );
     expect(response.status).toBe(201);
-    expect(deps.putBlob.mock.calls[0][2]).toMatchObject({
-      multipart: true,
-      contentType: 'application/octet-stream',
+    expect(deps.env.FILES.put.mock.calls[0][2]).toEqual({
+      httpMetadata: { contentType: 'application/octet-stream' },
     });
   });
 
-  it('removes the blob when its cleanup pointer could not be recorded', async () => {
+  it('removes the object when its cleanup pointer could not be recorded', async () => {
     const sql = createMockSql([allowed]);
     sql.mockImplementationOnce(() => Promise.resolve(allowed));
     sql.mockImplementationOnce(() => Promise.reject(new Error('database unavailable')));
@@ -215,10 +215,10 @@ describe('POST /send/attachments', () => {
     await expect(uploadAttachment(uploadRequest(), sql, USER_ID, deps)).rejects.toThrow(
       'database unavailable',
     );
-    expect(deps.deleteBlob).toHaveBeenCalledWith(BLOB_URL);
+    expect(deps.env.FILES.delete).toHaveBeenCalledWith(KEY);
   });
 
-  it('removes the blob when the row insert fails after the pointer was recorded', async () => {
+  it('removes the object when the row insert fails after the pointer was recorded', async () => {
     const sql = createMockSql();
     sql.mockImplementationOnce(() => Promise.resolve(allowed));
     sql.mockImplementationOnce(() => Promise.resolve([]));
@@ -228,7 +228,7 @@ describe('POST /send/attachments', () => {
       'insert failed',
     );
     // The queued job later finds nothing to delete, which it treats as done.
-    expect(deps.deleteBlob).toHaveBeenCalledWith(BLOB_URL);
+    expect(deps.env.FILES.delete).toHaveBeenCalledWith(KEY);
   });
 });
 
