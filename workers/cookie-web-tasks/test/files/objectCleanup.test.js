@@ -238,7 +238,7 @@ describe('document image collection', () => {
       limit: 100,
       cursor: 'previous-page',
     });
-    expect(sql.calls[1].values.slice(0, 2)).toEqual([[PATH], [USER]]);
+    expect(sql.calls[1].values).toEqual([[PATH], [USER], ['2026-01-01T00:00:00.000Z']]);
     expect(sql.calls[2].values).toEqual(['next-page']);
   });
 

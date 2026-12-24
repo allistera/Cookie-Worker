@@ -24,10 +24,9 @@ const DIRECTIONS = new Set(['received', 'sent']);
  *
  * `embedded` marks a picture that belongs to the body of its email (a logo, a
  * signature, a screenshot placed in the text) rather than a file someone
- * attached. Ingest does not record which parts were inline, so it is read
- * from the mail: an image on a message whose HTML shows a `cid:` picture. The
- * body is only looked at for images. The pattern is written without
- * backslashes so it reads the same in JavaScript and in SQL.
+ * attached. Ingest does not record which parts were inline, so it is an image
+ * on a message whose HTML shows a `cid:` picture. A database trigger (0154)
+ * works that out when the attachment is stored, in `is_inline`.
  *
  * `search` is a "contains" pattern (see containsPattern), looked for in the
  * file's name, its indexed text, its email's subject, and the people the list names for it: who

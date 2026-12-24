@@ -1,5 +1,12 @@
 -- Targeted indexes for cron cleanup, running-automation checks, timeline
 -- document ordering, and filename full-text search inside file_search_sources.
+--
+-- DEPLOY NOTE: attachments, documents and automation_runs take writes all day,
+-- and a plain CREATE INDEX blocks those writes while it builds. On 2026-12-24
+-- the largest held about 1,200 rows, so each build is well under a second. If
+-- one has grown large, build its index by hand outside a transaction first
+-- (see the CREATE INDEX CONCURRENTLY note in migrate.sh); the IF NOT EXISTS
+-- statement below is then a no-op for it.
 BEGIN;
 
 -- runner.js deletes automation_runs older than 30 days every 5 minutes.

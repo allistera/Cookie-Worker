@@ -10,14 +10,7 @@
 // Workers egress originates from Cloudflare's edge rather than inside any
 // private network, so the residual DNS-rebinding window is accepted here.
 
-/** @type {Promise<typeof import('node-ical')> | null} */
-let icalModulePromise = null;
-
-async function loadIcal() {
-  icalModulePromise ??= import('node-ical');
-  const mod = await icalModulePromise;
-  return mod.default ?? mod;
-}
+import ical from 'node-ical';
 
 import {
   hostMatchesSuffixes,
@@ -279,7 +272,6 @@ const isCancelled = (event) => String(event?.status ?? '').toUpperCase() === 'CA
 // expandOngoing also yields an instance that started before windowStart but
 // is still running (an all-day span crossing into today).
 /**
- * @param {any} ical
  * @param {any} event
  * @param {Date} windowStart
  * @param {Date} windowEnd
@@ -287,7 +279,7 @@ const isCancelled = (event) => String(event?.status ?? '').toUpperCase() === 'CA
  * @param {boolean} [expandOngoing]
  * @returns {{spans: {start: Date, end: Date}[], truncated: boolean}}
  */
-function occurrenceSpans(ical, event, windowStart, windowEnd, max, expandOngoing = false) {
+function occurrenceSpans(event, windowStart, windowEnd, max, expandOngoing = false) {
   if (!event.rrule) {
     return {
       spans: isCancelled(event) ? [] : [{ start: event.start, end: event.end }],
@@ -307,14 +299,13 @@ function occurrenceSpans(ical, event, windowStart, windowEnd, max, expandOngoing
 // A timed (non-all-day) occurrence: one row, positioned by its actual
 // start time and duration.
 /**
- * @param {any} ical
  * @param {any} event
  * @param {Date} windowStart
  * @param {Date} windowEnd
  * @param {number} max
  */
-function timedOccurrences(ical, event, windowStart, windowEnd, max) {
-  const { spans: all, truncated } = occurrenceSpans(ical, event, windowStart, windowEnd, max);
+function timedOccurrences(event, windowStart, windowEnd, max) {
+  const { spans: all, truncated } = occurrenceSpans(event, windowStart, windowEnd, max);
   const spans = all.filter(({ start }) => start >= windowStart && start <= windowEnd);
 
   const rows = spans.map(({ start, end }) => {
@@ -339,17 +330,16 @@ function timedOccurrences(ical, event, windowStart, windowEnd, max) {
 // all-day event stretch across the entire visible timeline). RFC5545 all-day
 // DTEND is exclusive — a "Aug 10-13" span covers the 10th, 11th, and 12th.
 /**
- * @param {any} ical
  * @param {any} event
  * @param {Date} windowStart
  * @param {Date} windowEnd
  * @param {number} [max]
  */
-function allDayOccurrences(ical, event, windowStart, windowEnd, max = MAX_OCCURRENCES_PER_EVENT) {
+function allDayOccurrences(event, windowStart, windowEnd, max = MAX_OCCURRENCES_PER_EVENT) {
   const rows = [];
   const firstWindowDay = startOfLocalDay(windowStart);
   const afterLastWindowDay = addDaysLocal(startOfLocalDay(windowEnd), 1);
-  const { spans, truncated } = occurrenceSpans(ical, event, windowStart, windowEnd, max, true);
+  const { spans, truncated } = occurrenceSpans(event, windowStart, windowEnd, max, true);
   for (const { start, end } of spans) {
     const firstOccurrenceDay = startOfLocalDay(new Date(start));
     const spanDays = Math.max(
@@ -379,16 +369,15 @@ function allDayOccurrences(ical, event, windowStart, windowEnd, max = MAX_OCCURR
 // The window is split at `now` (at today's midnight for all-day rows, which
 // are per day) so the past and the future each spend their own caps.
 /**
- * @param {any} ical
  * @param {any} event
  * @param {Date} windowStart
  * @param {Date} windowEnd
  * @param {number} max
  */
-function eventOccurrences(ical, event, windowStart, windowEnd, max) {
+function eventOccurrences(event, windowStart, windowEnd, max) {
   return event.datetype === 'date'
-    ? allDayOccurrences(ical, event, windowStart, windowEnd, max)
-    : timedOccurrences(ical, event, windowStart, windowEnd, max);
+    ? allDayOccurrences(event, windowStart, windowEnd, max)
+    : timedOccurrences(event, windowStart, windowEnd, max);
 }
 
 /**
@@ -396,10 +385,9 @@ function eventOccurrences(ical, event, windowStart, windowEnd, max) {
  * @param {Date} windowStart
  * @param {Date} now
  * @param {Date} windowEnd
- * @returns {Promise<{rows: any[], truncated: boolean}>}
+ * @returns {{rows: any[], truncated: boolean}}
  */
-async function parseEvents(icsText, windowStart, now, windowEnd) {
-  const ical = await loadIcal();
+function parseEvents(icsText, windowStart, now, windowEnd) {
   const parsed = ical.parseICS(icsText);
   const today = startOfLocalDay(now);
   const rows = [];
@@ -437,12 +425,12 @@ async function parseEvents(icsText, windowStart, now, windowEnd) {
     for (const side of sides) {
       if (side.room <= 0) {
         // Only a side that still had occurrences to give is truncated.
-        if (eventOccurrences(ical, value, side.from, side.to, 1).rows.length > 0) {
+        if (eventOccurrences(value, side.from, side.to, 1).rows.length > 0) {
           truncated = true;
         }
         continue;
       }
-      const occurrences = eventOccurrences(ical, value, side.from, side.to, side.max);
+      const occurrences = eventOccurrences(value, side.from, side.to, side.max);
       if (occurrences.truncated) truncated = true;
       let added = 0;
       for (const occurrence of occurrences.rows) {
@@ -555,7 +543,7 @@ export async function syncCalendarSubscription(
   let truncated;
   try {
     const icsText = await fetchIcs(url, request);
-    ({ rows, truncated } = await parseEvents(icsText, windowStart, now, windowEnd));
+    ({ rows, truncated } = parseEvents(icsText, windowStart, now, windowEnd));
   } catch (error) {
     return recordSyncError(sql, calendarId, error);
   }

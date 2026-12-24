@@ -1,5 +1,4 @@
 import { withApplicationMetrics } from '../../../shared/applicationMetrics.js';
-import { withSqlMetrics } from '../../../shared/sqlMetrics.js';
 import { withResponseMetrics } from '../../../shared/responseMetrics.js';
 // Cookie-Web's "Send Later" feature (scheduled_sends table + scheduled_for
 // column) needs something to actually call the mail provider once a
@@ -156,7 +155,7 @@ const worker = {
 export default Sentry.withSentry(
   createSentryOptions,
   withApplicationMetrics(
-    withSqlMetrics(withResponseMetrics(worker, 'scheduled-send-flusher'), 'scheduled-send-flusher'),
+    withResponseMetrics(worker, 'scheduled-send-flusher'),
     'scheduled-send-flusher',
   ),
 );

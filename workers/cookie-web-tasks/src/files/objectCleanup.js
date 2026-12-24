@@ -51,7 +51,9 @@ export async function inventoryDocumentImages(sql, token, listBlobs = list) {
     if (!match) continue;
     pathnames.push(blob.pathname);
     userIds.push(match[1]);
-    createdAts.push(blob.uploadedAt);
+    // A string, not a Date: postgres.js types an array by its first element and
+    // would declare the whole parameter as one timestamptz.
+    createdAts.push(blob.uploadedAt.toISOString());
   }
   if (pathnames.length > 0) {
     await sql`
