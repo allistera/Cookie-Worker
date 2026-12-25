@@ -39,8 +39,8 @@ export const MAX_ENRICHMENT_ATTEMPTS = 5;
 // an email handed over by a mail server in Hong Kong or mainland China, one
 // of them while the Worker ran in Amsterdam, where every other call that
 // month was accepted. The refusal therefore lasts as long as the email
-// invocation does, and the recovery cron, which no sender triggers, gets
-// through.
+// invocation does, and the retry queue and recovery cron, which no sender
+// triggers, get through.
 const BLOCKED_REGION_CODE = 'unsupported_country_region_territory';
 
 /**

@@ -30,6 +30,21 @@
     },
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "cookie-files" }],
+  // A second look at each message's AI sorting (src/aiRetryQueue.js). One retry
+  // and no dead-letter queue: message_ai records unfinished work and the
+  // 15-minute cron picks up what is left.
+  "queues": {
+    "producers": [{ "binding": "AI_RETRY_QUEUE", "queue": "mail-ai-retry" }],
+    "consumers": [
+      {
+        "queue": "mail-ai-retry",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 1,
+        "max_concurrency": 1,
+      },
+    ],
+  },
   // Analytics Engine: one row per HTTP request (service, method, route,
   // duration, status; shared/responseMetrics.js) and one per database query
   // (shared/sqlMetrics.js).
