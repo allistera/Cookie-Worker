@@ -12,7 +12,8 @@ import { stubPublicDns } from './helpers.js';
  * ntfy delivery let it through.
  *
  * @typedef {{muted?: boolean, categoryOff?: boolean, spam?: boolean, blocked?: boolean,
- *   archived?: boolean, deleted?: boolean, snoozed?: boolean, force: boolean}} Case
+ *   archived?: boolean, deleted?: boolean, snoozed?: boolean, unsortedForMinutes?: number,
+ *   force: boolean}} Case
  */
 
 describe.skipIf(!hasTestDatabase())('force_notify on the notification queries', () => {
@@ -60,6 +61,12 @@ describe.skipIf(!hasTestDatabase())('force_notify on the notification queries', 
       await sql`INSERT INTO message_ai (message_id, status, spam_verdict)
         VALUES (${messageId}, 'completed', 'spam')
         ON CONFLICT (message_id) DO UPDATE SET spam_verdict = 'spam', status = 'completed'`;
+    }
+    if (c.unsortedForMinutes !== undefined) {
+      // A sorting retry re-stamps updated_at, so it is recent either way.
+      await sql`INSERT INTO message_ai (message_id, status, created_at, updated_at)
+        VALUES (${messageId}, 'pending',
+          now() - make_interval(mins => ${c.unsortedForMinutes}), now())`;
     }
     // Insert triggers may already have queued events, so upsert on message_id.
     const [browser] = await sql`
@@ -111,6 +118,16 @@ describe.skipIf(!hasTestDatabase())('force_notify on the notification queries', 
     expect(await outcome({ categoryOff: true, force: false })).toEqual({
       claimed: false,
       delivered: false,
+    });
+  });
+
+  test.each([
+    [4, false],
+    [6, true],
+  ])('mail still unsorted after %i minutes notifies: %s', async (minutes, notifies) => {
+    expect(await outcome({ unsortedForMinutes: minutes, force: false })).toEqual({
+      claimed: notifies,
+      delivered: notifies,
     });
   });
 

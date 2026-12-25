@@ -497,7 +497,7 @@ export async function deliverPendingNtfy(sql, options = {}) {
         AND (message.scheduled_for IS NULL OR message.scheduled_for <= now())
         AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
         AND (ai.status IS DISTINCT FROM 'pending'
-          OR ai.updated_at <= now() - interval '5 minutes')
+          OR ai.created_at <= now() - interval '5 minutes')
         AND (event.force_notify
           OR (message.category_id IS NULL OR category.notifications_enabled))
       ORDER BY event.created_at

@@ -39,8 +39,10 @@ function claimNotificationEvent(sql, userId, eventId) {
       AND NOT message.is_deleted
       AND (message.scheduled_for IS NULL OR message.scheduled_for <= now())
       AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
+      -- From arrival: every sorting retry re-stamps updated_at, and Cookie-Web
+      -- stops asking after about five minutes.
       AND (ai.status IS DISTINCT FROM 'pending'
-        OR ai.updated_at <= now() - interval '5 minutes')
+        OR ai.created_at <= now() - interval '5 minutes')
       AND (event.force_notify
         OR (message.category_id IS NULL OR category.notifications_enabled))
     RETURNING event.event_id, event.claim_token, event.claimed_until,
@@ -57,7 +59,7 @@ function claimNotificationEvent(sql, userId, eventId) {
 function findNotificationEventLease(sql, userId, eventId) {
   return sql`
     SELECT event.claimed_until,
-           (ai.status = 'pending' AND ai.updated_at > now() - interval '5 minutes')
+           (ai.status = 'pending' AND ai.created_at > now() - interval '5 minutes')
              AS enrichment_pending
     FROM browser_notification_events event
     JOIN messages message ON message.id = event.message_id AND message.user_id = event.user_id

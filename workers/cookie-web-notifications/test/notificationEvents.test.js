@@ -195,7 +195,7 @@ describe('query shapes', () => {
     expect(claim.text).toContain('t.id = message.thread_id AND t.user_id = ? AND t.is_muted');
     expect(claim.text).toContain("COALESCE(ai.spam_verdict, 'inbox') <> 'spam'");
     expect(claim.text).toContain("ai.status IS DISTINCT FROM 'pending'");
-    expect(claim.text).toContain("ai.updated_at <= now() - interval '5 minutes'");
+    expect(claim.text).toContain("ai.created_at <= now() - interval '5 minutes'");
     expect(claim.text).toContain('LEFT JOIN email_categories category');
     expect(claim.text).toContain('(message.category_id IS NULL OR category.notifications_enabled)');
     expect(claim.text).toContain('RETURNING event.event_id, event.claim_token');
