@@ -84,6 +84,12 @@ describe.skipIf(!hasTestDatabase())('claiming a message for an AI sorting retry'
     expect(await claimForRetry(sql, await message(fields))).toEqual({ state: 'finished' });
   });
 
+  it('has nothing to do for a message the user deleted', async () => {
+    const id = await message({ status: 'pending' });
+    await sql`UPDATE messages SET is_deleted = true WHERE id = ${id}`;
+    expect(await claimForRetry(sql, id)).toEqual({ state: 'finished' });
+  });
+
   it('has nothing to do for a message that is gone', async () => {
     const id = await message({ status: 'pending' });
     await sql`DELETE FROM messages WHERE id = ${id}`;

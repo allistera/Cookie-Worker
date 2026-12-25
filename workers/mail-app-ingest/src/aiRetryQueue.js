@@ -62,7 +62,7 @@ export async function claimForRetry(sql, messageUuid) {
              ai.updated_at < now() - interval '30 seconds' AS idle
       FROM message_ai ai
       JOIN messages m ON m.id = ai.message_id
-      WHERE ai.message_id = ${messageUuid}
+      WHERE ai.message_id = ${messageUuid} AND NOT m.is_deleted
       FOR UPDATE OF ai
     `;
     if (

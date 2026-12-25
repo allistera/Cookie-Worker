@@ -291,7 +291,7 @@ When rotating the database password, update the Cloudflare Hyperdrive origin and
 
 ## Incident response
 
-For AI-only failures, leave email routing active while investigating. Disable the scheduled trigger or roll back the Worker if retries are causing load or repeated errors.
+For AI-only failures, leave email routing active while investigating. If retries are causing load or repeated errors, disable the scheduled trigger and pause the retry queue (`npx wrangler queues pause-delivery mail-ai-retry`, then `resume-delivery`), or roll back the Worker.
 
 For storage or delivery failures, inspect Worker logs and Sentry first. If needed, route mail directly to the fallback mailbox while the Worker is repaired.
 

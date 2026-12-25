@@ -1,7 +1,8 @@
 # Faster retries for AI email sorting: design
 
-Status: waiting for the owner's approval. The owner picked approach A on
-2026-12-25. Changes one Worker, `mail-app-ingest`.
+Status: approved by the owner on 2026-12-25. The owner picked approach A on
+2026-12-25. Changes `mail-app-ingest`, and one condition in
+`cookie-web-notifications`.
 
 ## Intent
 
@@ -73,8 +74,15 @@ the cron none. Two consequences:
   later than today, because it waits until sorting gives up.
 
 Duplicate deliveries and overlapping runs are safe: enrichment locks the row
-and stands down if another run has completed it. The worst case is one wasted
-AI call.
+and stands down if another run has completed it. Review found that a failing run
+could still mark a message another run had sorted as failed, which hid it and
+could repeat its tasks; the failure write now leaves completed rows alone. With
+that, the worst case is one wasted AI call.
+
+Notifications for unsorted mail are held for 5 minutes. That was measured from
+`updated_at`, which each retry re-stamps, so on a day the AI budget ran out the
+browser would have given up first. It is now measured from arrival
+(`message_ai.created_at`). Deploy `cookie-web-notifications` first.
 
 ## Configuration and rollout
 

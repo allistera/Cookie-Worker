@@ -410,7 +410,9 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
     }
     // Same guard as the success path: a user's verdict is complete and must
     // not be flipped to 'failed', or the recovery sweep would retry it on
-    // every tick for nothing. Counting the failure lets the sweep stop after
+    // every tick for nothing. Nor may a run that overlaps one which has already
+    // completed: that would hide sorted mail and sort it, tasks included, again.
+    // Counting the failure lets the sweep stop after
     // MAX_ENRICHMENT_ATTEMPTS.
     const turnedAway = isOpenAiUnavailable(error);
     if (turnedAway) await returnInboundAiRequest(sql, state.user_id).catch(() => undefined);
@@ -424,7 +426,7 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
       ON CONFLICT (message_id) DO UPDATE SET
         status = 'failed', error_code = 'enrichment_failed',
         enrichment_attempts = message_ai.enrichment_attempts + EXCLUDED.enrichment_attempts, updated_at = now()
-      WHERE message_ai.provider IS DISTINCT FROM 'user'
+      WHERE message_ai.provider IS DISTINCT FROM 'user' AND message_ai.status <> 'completed'
     `.catch(() => undefined);
     throw error;
   }
