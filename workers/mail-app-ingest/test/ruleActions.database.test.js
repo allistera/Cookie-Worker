@@ -553,19 +553,6 @@ describe.skipIf(!hasTestDatabase())('AI rules and held tasks after classificatio
     expect(await sql`SELECT 1 FROM rule_task_followups`).toHaveLength(0);
   });
 
-  it('held task on mail deleted by the time it is released is dropped', async () => {
-    await rule([{ type: 'create_task', task_due: 'none' }]);
-    const id = await message();
-    await store(id);
-    await sql`UPDATE messages SET is_deleted = true WHERE id = ${id}`;
-    await sql`UPDATE rule_task_followups SET created_at = now() - interval '25 hours'`;
-
-    await releaseStaleHeldTasks(sql);
-
-    expect(await tasks()).toHaveLength(0);
-    expect(await sql`SELECT 1 FROM rule_task_followups`).toHaveLength(0);
-  });
-
   it('a user who ruled on spam first gets the held task released with their verdict', async () => {
     await rule([{ type: 'create_task', task_due: 'none' }]);
     const spam = await message();
@@ -888,6 +875,20 @@ describe.skipIf(!hasTestDatabase())('AI rules and held tasks after classificatio
     expect(await releaseStaleHeldTasks(sql)).toBe(1);
 
     expect(await tasks()).toHaveLength(1);
+    expect(await sql`SELECT 1 FROM rule_task_followups`).toHaveLength(0);
+  });
+
+  it('stale follow-up on mail deleted before it was sorted is dropped', async () => {
+    await rule([{ type: 'create_task', task_due: 'none' }]);
+    const id = await message();
+    await store(id);
+    await classification(id, { status: 'pending' });
+    await sql`UPDATE messages SET is_deleted = true WHERE id = ${id}`;
+    await ageFollowups(id, 25 * 60);
+
+    expect(await releaseStaleHeldTasks(sql)).toBe(0);
+
+    expect(await tasks()).toHaveLength(0);
     expect(await sql`SELECT 1 FROM rule_task_followups`).toHaveLength(0);
   });
 
