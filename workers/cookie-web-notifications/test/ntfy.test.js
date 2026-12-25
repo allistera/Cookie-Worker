@@ -506,7 +506,7 @@ describe('ntfy delivery', () => {
     expect(query).toContain('left(message.body_text, ) AS body_text');
     expect(sql.mock.calls[0].slice(1)).toContain(4000);
     expect(query).toContain("ai.status IS DISTINCT FROM 'pending'");
-    expect(query).toContain("ai.updated_at <= now() - interval '5 minutes'");
+    expect(query).toContain("ai.created_at <= now() - interval '5 minutes'");
     expect(query).toContain('LEFT JOIN email_categories category');
     expect(query).toContain('message.id = event.message_id AND message.user_id = event.user_id');
     expect(query).toContain('(message.category_id IS NULL OR category.notifications_enabled)');

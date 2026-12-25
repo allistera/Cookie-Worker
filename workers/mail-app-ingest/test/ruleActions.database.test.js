@@ -641,6 +641,43 @@ describe.skipIf(!hasTestDatabase())('AI rules and held tasks after classificatio
     expect(await tasks()).toHaveLength(1);
   });
 
+  // The retry queue and the cron can both reach a message a slow run still holds.
+  it('a failing run does not undo the sorting an overlapping run finished', async () => {
+    const ruleId = await aiRule([{ type: 'create_task', task_due: 'none' }]);
+    const id = await message();
+    await sql`
+      INSERT INTO message_ai (message_id, status, provider) VALUES (${id}, 'pending', 'openai')`;
+    /** @type {(response: any) => void} */
+    let refuse = () => undefined;
+    /** @type {() => void} */
+    let slowRunAsked = () => undefined;
+    const asked = new Promise((resolve) => {
+      slowRunAsked = () => resolve(undefined);
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => {
+        slowRunAsked();
+        return new Promise((resolve) => {
+          refuse = resolve;
+        });
+      }),
+    );
+    const slow = enrichMessage(sql, { messageId: '<invoice>', ...record }, id, 'key');
+    const settled = expect(slow).rejects.toThrow();
+    await asked;
+    const refuseSlowRun = refuse;
+
+    await enrich(id, matches(ruleId));
+    refuseSlowRun({ ok: false, status: 400, json: async () => ({ error: { code: 'bad' } }) });
+    await settled;
+
+    const [row] = await sql`
+      SELECT status, error_code, enrichment_attempts FROM message_ai WHERE message_id = ${id}`;
+    expect(row).toEqual({ status: 'completed', error_code: null, enrichment_attempts: 0 });
+    expect(await tasks()).toHaveLength(1);
+  });
+
   it('AI rule push never fires on spam', async () => {
     const ruleId = await aiRule([{ type: 'send_push' }]);
     const id = await message();

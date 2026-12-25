@@ -29,16 +29,18 @@ const AI_ATTEMPTS = 3;
 const AI_RETRY_BASE_DELAY_MS = 500;
 // Failed enrichments the recovery sweep retries before leaving the row
 // failed for good. Each run spends a slot of the shared inbound AI budget, so
-// a message that always fails must not keep starving new mail.
-export const MAX_ENRICHMENT_ATTEMPTS = 3;
+// a message that always fails must not keep starving new mail. The first run
+// and the retry queue (aiRetryQueue.js) can use three within minutes of
+// arrival; the other two are the sweep's.
+export const MAX_ENRICHMENT_ATTEMPTS = 5;
 
 // OpenAI's code for a request from a country it does not serve. What it
 // judges is not where the Worker runs: every occurrence of COOKIE-WEB-1C was
 // an email handed over by a mail server in Hong Kong or mainland China, one
 // of them while the Worker ran in Amsterdam, where every other call that
 // month was accepted. The refusal therefore lasts as long as the email
-// invocation does, and the recovery cron, which no sender triggers, gets
-// through.
+// invocation does, and the retry queue and recovery cron, which no sender
+// triggers, get through.
 const BLOCKED_REGION_CODE = 'unsupported_country_region_territory';
 
 /**
@@ -408,7 +410,9 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
     }
     // Same guard as the success path: a user's verdict is complete and must
     // not be flipped to 'failed', or the recovery sweep would retry it on
-    // every tick for nothing. Counting the failure lets the sweep stop after
+    // every tick for nothing. Nor may a run that overlaps one which has already
+    // completed: that would hide sorted mail and sort it, tasks included, again.
+    // Counting the failure lets the sweep stop after
     // MAX_ENRICHMENT_ATTEMPTS.
     const turnedAway = isOpenAiUnavailable(error);
     if (turnedAway) await returnInboundAiRequest(sql, state.user_id).catch(() => undefined);
@@ -422,7 +426,7 @@ export async function enrichMessage(sql, record, messageUuid, apiKey, model = AI
       ON CONFLICT (message_id) DO UPDATE SET
         status = 'failed', error_code = 'enrichment_failed',
         enrichment_attempts = message_ai.enrichment_attempts + EXCLUDED.enrichment_attempts, updated_at = now()
-      WHERE message_ai.provider IS DISTINCT FROM 'user'
+      WHERE message_ai.provider IS DISTINCT FROM 'user' AND message_ai.status <> 'completed'
     `.catch(() => undefined);
     throw error;
   }

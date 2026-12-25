@@ -130,6 +130,7 @@ function env(overrides = {}) {
     HYPERDRIVE: { connectionString: 'postgres://user:pass@example/db' },
     FORWARD_TO: 'forward@example.com',
     OWNER_EMAIL: 'owner@example.com',
+    AI_RETRY_QUEUE: { send: vi.fn(async () => undefined) },
     ...overrides,
   };
 }
@@ -167,6 +168,14 @@ function blockedRegionResponse() {
  */
 function mockedConsoleLog() {
   return console.log;
+}
+
+/** The id the store gave the message it inserted. @param {any} sql */
+function storedMessageId(sql) {
+  const [, id] = sql.mock.calls.find(([strings]) =>
+    strings.join('?').includes('INSERT INTO messages'),
+  );
+  return id;
 }
 
 describe('email handler', () => {
@@ -656,12 +665,15 @@ describe('email handler', () => {
       }),
     };
 
-    const run = worker.email(fakeMessage(simpleFixture), env({ OPENAI_API_KEY: 'key' }), context);
+    const bindings = env({ OPENAI_API_KEY: 'key' });
+    const run = worker.email(fakeMessage(simpleFixture), bindings, context);
     const settled = expect(run).rejects.toThrow();
     await vi.advanceTimersByTimeAsync(5000);
     await settled;
     expect(messageFromLog('store_failed')).toMatchObject({ event: 'store_failed' });
     expect(mockedFetch()).not.toHaveBeenCalled();
+    // Nothing is committed yet, so there is nothing to look at again.
+    expect(bindings.AI_RETRY_QUEUE.send).not.toHaveBeenCalled();
 
     releaseBegin();
     await Promise.all(pending);
@@ -669,6 +681,10 @@ describe('email handler', () => {
       event: 'stored_late',
       outcome: 'inserted',
     });
+    expect(bindings.AI_RETRY_QUEUE.send).toHaveBeenCalledExactlyOnceWith(
+      { messageUuid: storedMessageId(sql) },
+      { delaySeconds: 60 },
+    );
     expect(mockedFetch()).toHaveBeenCalledTimes(1);
     expect(sql.end).toHaveBeenCalled();
     vi.useRealTimers();
@@ -942,6 +958,137 @@ describe('email handler', () => {
     });
     expect(mockedFetch()).toHaveBeenCalledOnce();
     expect(sentry.captureException).not.toHaveBeenCalled();
+  });
+
+  test('queues a retry check for a stored message', async () => {
+    const sql = sqlReturning();
+    postgres.mockReturnValue(sql);
+    const bindings = env({ OPENAI_API_KEY: 'key' });
+    await worker.email(fakeMessage(simpleFixture), bindings, ctx());
+    expect(bindings.AI_RETRY_QUEUE.send).toHaveBeenCalledExactlyOnceWith(
+      { messageUuid: storedMessageId(sql) },
+      { delaySeconds: 60 },
+    );
+  });
+
+  // The sender's redelivery finds a duplicate, so this is the only chance.
+  test('queues the check even when forwarding then fails', async () => {
+    postgres.mockReturnValue(sqlReturning());
+    const message = fakeMessage(simpleFixture);
+    message.forward.mockRejectedValueOnce(new Error('transient error (421)'));
+    const bindings = env({ OPENAI_API_KEY: 'key' });
+    await expect(worker.email(message, bindings, ctx())).rejects.toThrow('transient error (421)');
+    expect(bindings.AI_RETRY_QUEUE.send).toHaveBeenCalledOnce();
+  });
+
+  test('queues no retry check for a duplicate', async () => {
+    postgres.mockReturnValue(sqlReturning({ outcome: 'duplicate', messageUuid: null }));
+    const bindings = env({ OPENAI_API_KEY: 'key' });
+    await worker.email(fakeMessage(simpleFixture), bindings, ctx());
+    expect(messageFromLog('stored')).toMatchObject({ outcome: 'duplicate' });
+    expect(bindings.AI_RETRY_QUEUE.send).not.toHaveBeenCalled();
+  });
+
+  test('stores, forwards and sorts when the queue is down', async () => {
+    postgres.mockReturnValue(sqlReturning());
+    const message = fakeMessage(simpleFixture);
+    const context = ctx();
+    const send = vi.fn(async () => {
+      throw new Error('queue unavailable');
+    });
+    await worker.email(message, env({ OPENAI_API_KEY: 'key', AI_RETRY_QUEUE: { send } }), context);
+    await Promise.all(context.waitUntil.mock.calls.map(([p]) => p));
+    expect(send).toHaveBeenCalledOnce();
+    expect(messageFromLog('stored')).toMatchObject({ outcome: 'inserted' });
+    expect(message.forward).toHaveBeenCalledOnce();
+    expect(mockedFetch()).toHaveBeenCalledOnce();
+  });
+});
+
+describe('AI sorting retry queue', () => {
+  beforeEach(() => {
+    postgres.mockReset();
+    sentry.captureException.mockReset();
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+
+  /** @param {boolean} [quotaAllowed] */
+  function unsortedMessage(quotaAllowed = true) {
+    const sql = sqlReturning({ outcome: 'inserted', messageUuid: 'message-1', quotaAllowed });
+    // The claim is the first transaction; the classification's comes after it.
+    sql.begin.mockImplementationOnce(async (/** @type {(tx: any) => unknown} */ callback) =>
+      callback(
+        vi.fn(async () => [
+          {
+            id: 'message-1',
+            message_id: '<stuck@example.com>',
+            from_address: 'a@b.com',
+            subject: 'Hi',
+            body_text: 'Body',
+            status: 'pending',
+            enrichment_attempts: 0,
+            idle: true,
+          },
+        ]),
+      ),
+    );
+    postgres.mockReturnValue(sql);
+    return { body: { messageUuid: 'message-1' }, attempts: 1, ack: vi.fn(), retry: vi.fn() };
+  }
+
+  /** @param {any} message */
+  function deliver(message) {
+    return worker.queue(
+      /** @type {any} */ ({ queue: 'mail-ai-retry', messages: [message] }),
+      env({ OPENAI_API_KEY: 'key' }),
+    );
+  }
+
+  test('sorts a message left pending', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          output_text: JSON.stringify({
+            labels: [],
+            spam_verdict: 'inbox',
+            spam_score: 0.01,
+            spam_reason: 'legitimate',
+            priority: 'normal',
+            category_id: null,
+          }),
+        }),
+      })),
+    );
+    const message = unsortedMessage();
+    await deliver(message);
+    expect(mockedFetch()).toHaveBeenCalledOnce();
+    expect(messageFromLog('ai_enriched')).toMatchObject({ message_id: '<stuck@example.com>' });
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(message.retry).not.toHaveBeenCalled();
+  });
+
+  // No sender triggers the queue, so as on the cron this refusal is unexpected.
+  test('retries and reports a blocked-region refusal', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => blockedRegionResponse()),
+    );
+    const message = unsortedMessage();
+    await deliver(message);
+    expect(message.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 240 });
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(sentry.captureException).toHaveBeenCalledOnce();
+  });
+
+  test('leaves a message to the cron when the AI budget is spent', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    const message = unsortedMessage(false);
+    await deliver(message);
+    expect(mockedFetch()).not.toHaveBeenCalled();
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(message.retry).not.toHaveBeenCalled();
   });
 });
 

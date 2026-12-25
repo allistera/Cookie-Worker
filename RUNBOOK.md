@@ -123,11 +123,13 @@ Worker's logs for what it did.
 No per-email task extraction runs; extracted tasks stored earlier remain
 readable.
 
-The separate `mail-app-ingest` classification and recovery flow is unchanged:
+The separate `mail-app-ingest` classification and recovery flow:
 
 After forwarding succeeds, the Worker starts best-effort enrichment with a fresh database client. Enrichment is AI classification only; search indexing is a separate best-effort write to Meilisearch.
 
-The scheduled handler runs every 15 minutes. It retries up to three `pending` or `failed` rows older than two minutes. A message is given up on after three failures, not counting those where OpenAI turned away every request (`401`, `429`, `5xx`): those are retried until it answers.
+The Worker also sends every stored message's id to the `mail-ai-retry` queue with a 60-second delay, and consumes that queue itself. A message that is already sorted needs nothing. One still `pending` or `failed` is sorted then, and tried once more 4 minutes later if that fails. Each check logs `ai_retry` with its `attempt` and an `outcome`: `finished` (nothing to do, the usual one), `done`, `deferred` (the daily AI budget is spent), `busy` (another run touched it in the last 30 seconds) or `failed`. `ai_retry_enqueue_failed` means the check could not be queued. There is no dead-letter queue: `message_ai` records what is unfinished. `npx wrangler queues info mail-ai-retry` shows the queue and its consumer.
+
+The scheduled handler runs every 15 minutes and takes what is left. It retries up to ten `pending` or `failed` rows older than two minutes. A message is given up on after five failures, queue tries included, not counting those where OpenAI turned away every request (`401`, `429`, `5xx`): those are retried until it answers.
 
 ## Search indexing
 
@@ -289,7 +291,7 @@ When rotating the database password, update the Cloudflare Hyperdrive origin and
 
 ## Incident response
 
-For AI-only failures, leave email routing active while investigating. Disable the scheduled trigger or roll back the Worker if retries are causing load or repeated errors.
+For AI-only failures, leave email routing active while investigating. If retries are causing load or repeated errors, disable the scheduled trigger and pause the retry queue (`npx wrangler queues pause-delivery mail-ai-retry`, then `resume-delivery`), or roll back the Worker.
 
 For storage or delivery failures, inspect Worker logs and Sentry first. If needed, route mail directly to the fallback mailbox while the Worker is repaired.
 

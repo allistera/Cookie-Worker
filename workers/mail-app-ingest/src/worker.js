@@ -1,6 +1,7 @@
 import { withApplicationMetrics } from '../../../shared/applicationMetrics.js';
 import { withSqlMetrics } from '../../../shared/sqlMetrics.js';
 import * as Sentry from '@sentry/cloudflare';
+import { enrichmentRecord, handleAiRetryBatch, queueAiRetry } from './aiRetryQueue.js';
 import { deleteUploadedAttachments, uploadAttachments } from './attachments.js';
 import {
   AI_MODEL,
@@ -232,6 +233,7 @@ const worker = {
                 await discardUploadedAttachments(lateAttachments, env, lateRecord.messageId);
               }
               if (lateResult.outcome === 'inserted' && lateResult.messageUuid) {
+                await queueAiRetry(env, lateResult.messageUuid);
                 // No task wait, as on the on-time path below.
                 await syncMessageToMeili(lateSql, env, lateResult.messageUuid, {
                   waitForTask: false,
@@ -287,15 +289,18 @@ const worker = {
       // to 20s of the waitUntil budget before classification even started.
       // It leaves the row unstamped; the classified sync (or the drift sweep)
       // stamps it. If the budget still runs out, the message_ai row stays
-      // pending for the recovery cron.
+      // pending for the retry queue, and after it the recovery cron.
       sqlOwnedByWaitUntil = true;
       const ingestSql = sql;
       const enrichRecord = record;
       const messageUuid = storeResult.messageUuid;
       ctx.waitUntil(
-        syncMessageToMeili(ingestSql, env, messageUuid, { waitForTask: false })
-          .then(() => endSql(ingestSql))
-          .then(() => runAiEnrichment(env, enrichRecord, messageUuid, 'email')),
+        Promise.all([
+          queueAiRetry(env, messageUuid),
+          syncMessageToMeili(ingestSql, env, messageUuid, { waitForTask: false })
+            .then(() => endSql(ingestSql))
+            .then(() => runAiEnrichment(env, enrichRecord, messageUuid, 'email')),
+        ]),
       );
     }
 
@@ -347,6 +352,19 @@ const worker = {
     }
 
     if (sql && !sqlOwnedByWaitUntil) ctx.waitUntil(endSql(sql));
+  },
+
+  /**
+   * Looks again at messages stored a minute or more ago and sorts any whose
+   * first run did not finish.
+   * @param {MessageBatch<any>} batch
+   * @param {Env & {OPENAI_API_KEY?: string, AI_MODEL?: string}} env
+   */
+  async queue(batch, env) {
+    configureOpenAi(env);
+    await handleAiRetryBatch(batch, env, (_env, record, messageUuid) =>
+      runAiEnrichment(env, record, messageUuid, 'queue'),
+    );
   },
 
   /**
@@ -408,19 +426,21 @@ const worker = {
  * `trigger` says which invocation is running the enrichment. OpenAI refuses
  * a call made while handling mail from a server in a region it does not
  * serve, whatever the Worker does about it; the failed row is left for the
- * recovery cron, so on an email that refusal is a deferral to log, not an
- * error to report. The cron has no sender, so the same refusal there is
- * unexpected and is reported like any other failure.
+ * retry queue, so on an email that refusal is a deferral to log, not an
+ * error to report. The queue and the cron have no sender, so the same refusal
+ * there is unexpected and is reported like any other failure.
  * @param {Env & {OPENAI_API_KEY?: string, AI_MODEL?: string, MEILISEARCH_URL?: string, MEILISEARCH_API_KEY?: string}} env
  * @param {any} record
  * @param {string} messageUuid
- * @param {'email' | 'email_late' | 'recovery'} trigger
+ * @param {'email' | 'email_late' | 'queue' | 'recovery'} trigger
+ * @returns {Promise<import('./aiRetryQueue.js').EnrichmentOutcome>} 'deferred'
+ *   when the daily AI budget is spent
  */
 async function runAiEnrichment(env, record, messageUuid, trigger) {
-  if (!env.OPENAI_API_KEY) return;
+  if (!env.OPENAI_API_KEY) return 'failed';
   const sql = createSql(env.HYPERDRIVE.connectionString);
   try {
-    const { changed } = await enrichMessage(
+    const { changed, deferred } = await enrichMessage(
       sql,
       record,
       messageUuid,
@@ -430,8 +450,9 @@ async function runAiEnrichment(env, record, messageUuid, trigger) {
     // Nothing indexed moved (already classified, user verdict, budget
     // deferral), so the document the ingest sync pushed is still current.
     if (changed) await syncMessageToMeili(sql, env, messageUuid);
+    return deferred ? 'deferred' : 'done';
   } catch (err) {
-    if (trigger !== 'recovery' && isBlockedRegionError(err)) {
+    if ((trigger === 'email' || trigger === 'email_late') && isBlockedRegionError(err)) {
       console.log(
         JSON.stringify({
           event: 'ai_enrichment_deferred',
@@ -439,7 +460,7 @@ async function runAiEnrichment(env, record, messageUuid, trigger) {
           message_id: record.messageId,
         }),
       );
-      return;
+      return 'failed';
     }
     console.log(
       JSON.stringify({
@@ -454,6 +475,7 @@ async function runAiEnrichment(env, record, messageUuid, trigger) {
       [env.HYPERDRIVE.connectionString, env.OPENAI_API_KEY],
       { message_id: record.messageId, late: trigger === 'email_late' },
     );
+    return 'failed';
   } finally {
     await endSql(sql);
   }
@@ -550,19 +572,7 @@ export async function recoverPendingEnrichment(env) {
   }
   if (!Array.isArray(rows)) return;
   await Promise.all(
-    rows.map((row) =>
-      runAiEnrichment(
-        env,
-        {
-          messageId: row.message_id || `<${row.id}@recovery.cookie>`,
-          fromAddress: row.from_address,
-          subject: row.subject,
-          bodyText: row.body_text,
-        },
-        row.id,
-        'recovery',
-      ),
-    ),
+    rows.map((row) => runAiEnrichment(env, enrichmentRecord(row), row.id, 'recovery')),
   );
   console.log(JSON.stringify({ event: 'ai_recovery_complete', attempted: rows.length }));
 }
