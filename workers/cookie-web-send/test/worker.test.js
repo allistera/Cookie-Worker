@@ -57,13 +57,9 @@ vi.mock('../src/emailProvider.js', () => ({
   sendEmail: (/** @type {any[]} */ ...args) => sendEmail(...args),
 }));
 
-const getBlob = vi.fn();
-const putBlob = vi.fn();
-const delBlob = vi.fn();
-vi.mock('@vercel/blob', () => ({
-  get: (...args) => getBlob(...args),
-  del: (...args) => delBlob(...args),
-}));
+const getFile = vi.fn();
+const putFile = vi.fn();
+const deleteFile = vi.fn();
 
 const verifyAccessToken = vi.fn();
 vi.mock('../../../shared/auth-jwt.js', () => ({
@@ -96,9 +92,11 @@ const env = /** @type {any} */ ({
   EMAIL: { binding: 'EMAIL' },
   EMAIL_FROM: 'Cookie <mail@example.com>',
   SCHEDULED_SEND_FLUSH_TOKEN: 'flush-secret',
-  BLOB_READ_WRITE_TOKEN: 'blob-token',
-  // Empty, so reads fall back to the Blob double above.
-  FILES: { get: async () => null, put: (...args) => putBlob(...args) },
+  FILES: {
+    get: (...args) => getFile(...args),
+    put: (...args) => putFile(...args),
+    delete: (...args) => deleteFile(...args),
+  },
 });
 // The Durable Object binding, for the tests that queue a send. Kept off the
 // shared env because one test compares env by value and functions break that.
@@ -279,11 +277,7 @@ describe('POST /send security boundaries', () => {
       [],
       [],
     ];
-    getBlob.mockResolvedValue({
-      statusCode: 200,
-      stream: new Response('pdf').body,
-      blob: { size: 3 },
-    });
+    getFile.mockResolvedValue({ body: new Response('pdf').body, size: 3 });
     sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-forward' });
 
     const response = await worker.fetch(
@@ -293,11 +287,8 @@ describe('POST /send security boundaries', () => {
     );
 
     expect(response.status).toBe(200);
-    // The key inside the saved URL, looked up in R2 first.
-    expect(getBlob).toHaveBeenCalledWith(
-      new URL(attachment.blob_url).pathname.slice(1),
-      expect.objectContaining({ access: 'private', token: 'blob-token' }),
-    );
+    // The key inside the saved URL.
+    expect(getFile).toHaveBeenCalledExactlyOnceWith('plan.pdf');
     expect(sendEmail).toHaveBeenCalledWith(
       env.EMAIL,
       expect.objectContaining({
@@ -336,7 +327,7 @@ describe('POST /send security boundaries', () => {
       ctx,
     );
     expect(unowned.status).toBe(404);
-    expect(getBlob).not.toHaveBeenCalled();
+    expect(getFile).not.toHaveBeenCalled();
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
@@ -361,7 +352,7 @@ describe('POST /send security boundaries', () => {
     );
 
     expect(response.status).toBe(400);
-    expect(getBlob).not.toHaveBeenCalled();
+    expect(getFile).not.toHaveBeenCalled();
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
@@ -590,7 +581,7 @@ describe('POST /send with sendAt (schedule creation)', () => {
       expect(mockQuery.mock.calls[0].slice(1)).toEqual([USER_ID, outgoing.requestId]);
       expect(clockArm).not.toHaveBeenCalled();
       expect(sendEmail).not.toHaveBeenCalled();
-      expect(getBlob).not.toHaveBeenCalled();
+      expect(getFile).not.toHaveBeenCalled();
     },
   );
 
@@ -1014,11 +1005,7 @@ describe('POST /send/flush', () => {
       [],
       [],
     ];
-    getBlob.mockResolvedValue({
-      statusCode: 200,
-      stream: new Response('pdf').body,
-      blob: { size: 3 },
-    });
+    getFile.mockResolvedValue({ body: new Response('pdf').body, size: 3 });
     sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-forward' });
 
     const response = await worker.fetch(
@@ -1518,7 +1505,7 @@ describe('composer attachment uploads', () => {
     verifyAccessToken.mockRejectedValue(new Error('nope'));
     const response = await worker.fetch(uploadRequest(), env, ctx);
     expect(response.status).toBe(401);
-    expect(putBlob).not.toHaveBeenCalled();
+    expect(putFile).not.toHaveBeenCalled();
   });
 
   test('stores an upload and returns the registered row without its object key', async () => {
@@ -1533,7 +1520,7 @@ describe('composer attachment uploads', () => {
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ attachment: stored });
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe(PRODUCTION);
-    expect(putBlob).toHaveBeenCalledWith(
+    expect(putFile).toHaveBeenCalledWith(
       expect.stringMatching(new RegExp(`^outbound-attachments/${USER_ID}/.+/report\\.pdf$`)),
       expect.any(ArrayBuffer),
       { httpMetadata: { contentType: 'application/pdf' } },
@@ -1556,12 +1543,12 @@ describe('composer attachment uploads', () => {
     );
     expect(response.status).toBe(204);
     // Physical deletion belongs to the queued cleanup job, not this request.
-    expect(delBlob).not.toHaveBeenCalled();
+    expect(deleteFile).not.toHaveBeenCalled();
   });
 
   test('reports a storage failure as a handled 500', async () => {
     responses = [[{ allowed: true }]];
-    putBlob.mockRejectedValue(new Error('storage down'));
+    putFile.mockRejectedValue(new Error('storage down'));
     const response = await worker.fetch(uploadRequest(), env, ctx);
     expect(response.status).toBe(500);
     expect(captureHandledException).toHaveBeenCalledWith(

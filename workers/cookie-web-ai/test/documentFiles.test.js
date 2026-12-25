@@ -1,10 +1,7 @@
 import { Buffer } from 'node:buffer';
-import { get } from '@vercel/blob';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { configureOpenAi } from '../../../shared/openai.js';
 import { handleDocumentChat } from '../src/documentChat.js';
-
-vi.mock('@vercel/blob', () => ({ get: vi.fn() }));
 
 const owner = crypto.randomUUID();
 const docId = crypto.randomUUID();
@@ -34,7 +31,7 @@ function setup(files = [], images = []) {
   });
   const read = vi.fn(async (key) => {
     const file = files.find((item) => item.object_key === key);
-    // Images are not in the bucket here, so they are read from Blob.
+    if (!file && key === pathname) return { body: new Response(png).body, size: png.length };
     if (!file || file.missing) return null;
     return { body: new Response(file.bytes).body, size: file.bytes.length };
   });
@@ -44,7 +41,6 @@ function setup(files = [], images = []) {
   const env = {
     OPENAI_API_KEY: 'test',
     FILES: { get: read },
-    BLOB_READ_WRITE_TOKEN: 'storage-secret',
   };
   const chat = (blocks, extra = {}, quota = async () => /** @type {Response|null} */ (null)) =>
     handleDocumentChat(
@@ -66,7 +62,6 @@ function setup(files = [], images = []) {
 afterEach(() => {
   configureOpenAi({});
   vi.restoreAllMocks();
-  vi.mocked(get).mockReset();
 });
 
 describe('Document AI sources', () => {
@@ -74,9 +69,6 @@ describe('Document AI sources', () => {
     const pdf = upload('Estimate.pdf', '%PDF-1.6 test');
     const notes = upload('planting.md', 'Tulips in May');
     const { chat, api, read, payload } = setup([pdf, notes], [{ pathname }]);
-    vi.mocked(get).mockResolvedValue(
-      /** @type {any} */ ({ stream: new Response(png).body, blob: { size: png.length } }),
-    );
     const blocks = [
       image(),
       para(link(pdf.id)),
@@ -100,16 +92,11 @@ describe('Document AI sources', () => {
       pdf.object_key,
       notes.object_key,
     ]);
-    expect(get).toHaveBeenCalledExactlyOnceWith(
-      pathname,
-      expect.objectContaining({ access: 'private', token: 'storage-secret' }),
-    );
     expect(result.sources.map((s) => s.blocks)).toEqual([['b0', 'b3'], ['b1', 'b2'], ['b2']]);
     expect(result.sources.every((s) => s.status === 'included')).toBe(true);
     const body = payload();
     expect(api.mock.calls[0][1]?.headers).not.toHaveProperty('cf-aig-collect-log-payload');
     expect(body.store).toBe(false);
-    expect(JSON.stringify(body)).not.toContain('storage-secret');
     expect(JSON.stringify(body)).not.toContain(pathname);
     const parts = body.input[1].content;
     expect(JSON.parse(parts[0].text).document.blocks[0]).toMatchObject({
@@ -162,7 +149,6 @@ describe('Document AI sources', () => {
     expect(sql).toHaveBeenCalledTimes(1);
     expect(api).toHaveBeenCalledTimes(1);
     expect(read).not.toHaveBeenCalled();
-    expect(get).not.toHaveBeenCalled();
     expect(typeof payload().input[1].content).toBe('string');
   });
 
@@ -289,8 +275,8 @@ describe('Document AI sources', () => {
       upload('animated.gif', 'GIF89aNETSCAPE2.0'),
       upload('sheet.xlsx', 'txt'),
     ];
-    const { chat, payload } = setup(rows, [{ pathname }]);
-    vi.mocked(get).mockRejectedValue(new Error('storage-secret'));
+    const { chat, read, payload } = setup(rows, [{ pathname }]);
+    read.mockRejectedValueOnce(new Error('storage-secret'));
     const response = await chat([
       image(),
       { type: 'table', data: { content: [rows.map((r) => link(r.id))] } },

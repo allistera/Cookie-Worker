@@ -1,7 +1,7 @@
 /**
- * The pathname inside Cookie's private Vercel Blob store for a stored blob
- * URL. Throws for anything that is not a private-store URL, so a caller can
- * never be tricked into signing a public or foreign URL.
+ * The object key inside a private file URL saved when files were in Vercel
+ * Blob, or in a document image URL, which keeps that shape. Throws for any
+ * other URL, so a caller can never be pointed at a public or foreign one.
  *
  * @param {string} blobUrl
  */

@@ -1,6 +1,5 @@
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { get } from '@vercel/blob';
 import { insertMessage, insertThread, insertUser } from '../../../test/database/fixtures.js';
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { expectContractResponse } from '../../../shared/test/contracts.js';
@@ -9,8 +8,6 @@ import { searchFiles } from '../../cookie-web-search/src/files.js';
 import { getAttachmentLibrary } from '../../cookie-web-messages/src/attachmentLibrary.js';
 import { listFiles } from '../../cookie-web-tasks/src/files/files.js';
 import { processBatch } from '../src/jobs.js';
-
-vi.mock('@vercel/blob', () => ({ get: vi.fn() }));
 
 describe.skipIf(!hasTestDatabase())('search inside files on PostgreSQL', () => {
   /** @type {Awaited<ReturnType<typeof createMigratedDatabase>>} */
@@ -21,13 +18,12 @@ describe.skipIf(!hasTestDatabase())('search inside files on PostgreSQL', () => {
   const other = crypto.randomUUID();
   const object_key = owner + '/upload';
   const env = /** @type {any} */ ({
-    // Holds uploads only, so the attachment is read from Blob.
     FILES: {
-      get: vi.fn(async (/** @type {string} */ key) =>
-        key.startsWith(owner + '/') ? { size: 1, body: new Response('u').body } : null,
-      ),
+      get: vi.fn(async (/** @type {string} */ key) => {
+        if (key === 'mail/one') return { size: 1, body: new Response('a').body };
+        return key.startsWith(owner + '/') ? { size: 1, body: new Response('u').body } : null;
+      }),
     },
-    BLOB_READ_WRITE_TOKEN: 'private',
   });
   beforeAll(async () => {
     db = await createMigratedDatabase('file indexing');
@@ -40,7 +36,7 @@ describe.skipIf(!hasTestDatabase())('search inside files on PostgreSQL', () => {
     await db?.drop();
   });
 
-  it('finds content from both stores, enforces visibility and clears deleted text', async () => {
+  it('finds content in uploads and attachments, enforces visibility and clears deleted text', async () => {
     const thread_id = await insertThread(sql, { user_id: owner });
     const messageId = await insertMessage(sql, {
       thread_id,
@@ -54,9 +50,6 @@ describe.skipIf(!hasTestDatabase())('search inside files on PostgreSQL', () => {
       VALUES (${messageId},'Receipt','application/pdf; version=1.6','https://cookie.private.blob.vercel-storage.com/mail/one') RETURNING id`;
     await sql`INSERT INTO attachments (message_id,filename,blob_url)
       VALUES (${messageId},'other.png','https://cookie.private.blob.vercel-storage.com/mail/two')`;
-    vi.mocked(get).mockResolvedValueOnce(
-      /** @type {any} */ ({ stream: new Response('a').body, blob: { size: 1 } }),
-    );
     const result = await processBatch(sql, env, async (bytes) => ({
       pages:
         bytes[0] === 117
@@ -70,7 +63,7 @@ describe.skipIf(!hasTestDatabase())('search inside files on PostgreSQL', () => {
     }));
     expect(result).toEqual({ processed: 2, failed: 0 });
     expect(env.FILES.get).toHaveBeenCalledWith(object_key);
-    expect(get).toHaveBeenCalledWith('mail/one', expect.objectContaining({ access: 'private' }));
+    expect(env.FILES.get).toHaveBeenCalledWith('mail/one');
     const url = new URL('https://cookie.test/search?q=orchard+delivery&scope=files');
     const matches = await expectContractResponse(
       'search.results',

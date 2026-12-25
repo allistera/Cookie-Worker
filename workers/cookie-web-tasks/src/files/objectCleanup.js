@@ -1,7 +1,6 @@
 import { createSql, endSql } from '../../../../shared/db.js';
 import { queueObjectCleanup } from '../../../../shared/objectCleanup.js';
 import { deleteStoredFile } from '../../../../shared/storedFiles.js';
-import { copyBlobsToR2 } from './blobCopy.js';
 
 const BATCH_SIZE = 50;
 const IMAGE_GRACE_HOURS = 24;
@@ -141,7 +140,7 @@ async function findReference(tx, job, deliveryLedgerExists) {
  * after failure and retry with capped exponential backoff.
  *
  * @param {import('postgres').Sql} sql
- * @param {{FILES?: R2Bucket, BLOB_READ_WRITE_TOKEN?: string}} env
+ * @param {{FILES?: R2Bucket}} env
  * @param {{report?: (error: unknown) => void}} [deps]
  */
 export async function processObjectCleanup(sql, env, deps = {}) {
@@ -243,7 +242,7 @@ export async function processObjectCleanup(sql, env, deps = {}) {
 }
 
 /**
- * @param {{HYPERDRIVE: {connectionString: string}, FILES?: R2Bucket, BLOB_READ_WRITE_TOKEN?: string}} env
+ * @param {{HYPERDRIVE: {connectionString: string}, FILES?: R2Bucket}} env
  * @param {(error: unknown) => void} report
  */
 export async function runObjectCleanup(env, report) {
@@ -265,12 +264,6 @@ export async function runObjectCleanup(env, report) {
       FROM object_cleanup_jobs WHERE deleted_at IS NULL
     `;
     console.log(JSON.stringify({ event: 'object_cleanup', ...summary, ...backlog }));
-    // After the deletions above, never beside them (see blobCopy.js).
-    try {
-      await copyBlobsToR2(env, report);
-    } catch (error) {
-      report(error);
-    }
   } finally {
     await endSql(sql);
   }

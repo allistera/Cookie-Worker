@@ -1,4 +1,8 @@
 {
   "extends": "../../jsconfig.json",
+  "compilerOptions": {
+    "maxNodeModuleJsDepth": 0,
+    "types": ["@cloudflare/workers-types", "vitest/globals", "node"]
+  },
   "include": ["worker-configuration.d.ts", "src/**/*.js", "test/**/*.js"]
 }

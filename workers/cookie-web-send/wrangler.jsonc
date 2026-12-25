@@ -67,7 +67,6 @@
     // Workers that write to the index; with either missing the sync no-ops.
     "MEILISEARCH_URL": "https://meilisearch.infinitywave.online",
   },
-  // EMAIL_FROM (the visible From for outbound mail) and BLOB_READ_WRITE_TOKEN
-  // are Worker secrets rather than vars. See the deploy
-  // workflow's cookie-web-send step for the synchronized secret inventory.
+  // EMAIL_FROM (the visible From for outbound mail) is a Worker secret rather
+  // than a var. workers/manifest.json has the secret inventory.
 }

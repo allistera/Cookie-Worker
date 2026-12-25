@@ -30,7 +30,7 @@ async function download(job, env) {
   if (job.object_key?.startsWith(job.user_id + '/')) {
     object = await env.FILES.get(job.object_key);
   } else if (job.blob_url) {
-    const stored = await readStoredFile(env, job.blob_url, { signal: AbortSignal.timeout(30000) });
+    const stored = await readStoredFile(env, job.blob_url);
     if (stored) object = { body: stored.stream, size: stored.size };
   }
   if (!object) throw new Error('Object unavailable');
@@ -79,7 +79,7 @@ async function save(sql, job, result) {
 
 /**
  * @param {import('postgres').Sql} sql
- * @param {{FILES:R2Bucket,BLOB_READ_WRITE_TOKEN?:string}} env
+ * @param {{FILES:R2Bucket}} env
  * @param {(bytes:Uint8Array,start:number,retry:boolean)=>Promise<{pages:{page:number|null,text:string}[],next:number|null,scanned:number}>} extract
  */
 export async function processBatch(sql, env, extract) {

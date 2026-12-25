@@ -2,8 +2,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 // Routing/CORS/auth wiring is what this file tests — the business logic
 // (contacts.js/messages.js) already has its own unit tests against a mock
-// sql, so the database and @vercel/blob are stubbed here rather than
-// exercised.
+// sql, so the database is stubbed here rather than exercised.
 const mockQuery = vi.fn(
   /** @param {any[]} _args */ (..._args) => Promise.resolve(/** @type {any[]} */ ([])),
 );
@@ -17,10 +16,6 @@ const makeClient = () => {
 const createClient = vi.fn(makeClient);
 vi.mock('postgres', () => ({
   default: (/** @type {string} */ _databaseUrl) => createClient(),
-}));
-
-vi.mock('@vercel/blob', () => ({
-  get: vi.fn().mockResolvedValue({ stream: new Blob(['%PDF']).stream(), blob: { size: 4 } }),
 }));
 
 const verifyAccessToken = vi.fn();
@@ -47,7 +42,10 @@ const env = /** @type {any} */ ({
   AUTH0_DOMAIN: 'tenant.example.auth0.com',
   AUTH0_AUDIENCE: 'https://cookie-web/api',
   ALLOWED_ORIGIN: PRODUCTION,
-  BLOB_READ_WRITE_TOKEN: 'blob-token',
+  FILES: {
+    get: async (/** @type {string} */ key) =>
+      key === 'mail-attachments/abc/1' ? { body: new Blob(['%PDF']).stream(), size: 4 } : null,
+  },
 });
 const ctx = /** @type {any} */ ({
   waitUntil: (/** @type {Promise<unknown>} */ promise) => promise,

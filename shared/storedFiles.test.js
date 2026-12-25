@@ -1,17 +1,10 @@
-import { BlobNotFoundError, del, get } from '@vercel/blob';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import {
   deleteStoredFile,
   documentImageUrl,
   readStoredFile,
   storedFileKey,
 } from './storedFiles.js';
-
-vi.mock('@vercel/blob', async (original) => ({
-  ...(await original()),
-  del: vi.fn(),
-  get: vi.fn(),
-}));
 
 const KEY = 'mail-attachments/abc/0';
 const URL_FORM = `https://store.private.blob.vercel-storage.com/${KEY}`;
@@ -20,14 +13,7 @@ const URL_FORM = `https://store.private.blob.vercel-storage.com/${KEY}`;
 const envWith = (object = null) =>
   /** @type {any} */ ({
     FILES: { get: vi.fn(async () => object), delete: vi.fn(async () => undefined) },
-    BLOB_READ_WRITE_TOKEN: 'token',
   });
-
-beforeEach(() => {
-  vi.mocked(del).mockReset();
-  vi.mocked(get).mockReset();
-  vi.spyOn(console, 'log').mockImplementation(() => undefined);
-});
 
 describe('storedFileKey', () => {
   test('reads the same key from an object key and an old Blob URL', () => {
@@ -47,71 +33,42 @@ describe('storedFileKey', () => {
 });
 
 describe('readStoredFile', () => {
-  test('reads R2 and leaves Blob alone when the file is there', async () => {
+  test('reads the key inside an old Blob URL from R2', async () => {
     const env = envWith({ body: 'stream', size: 6, httpMetadata: { contentType: 'text/plain' } });
     expect(await readStoredFile(env, URL_FORM)).toEqual({
       stream: 'stream',
       size: 6,
       contentType: 'text/plain',
     });
-    expect(env.FILES.get).toHaveBeenCalledWith(KEY);
-    expect(get).not.toHaveBeenCalled();
+    expect(env.FILES.get).toHaveBeenCalledExactlyOnceWith(KEY);
   });
 
-  test('falls back to Blob and logs it without the full key', async () => {
-    vi.mocked(get).mockResolvedValue(
-      /** @type {any} */ ({ stream: 'old', blob: { size: 3, contentType: 'image/png' } }),
-    );
-    expect(await readStoredFile(envWith(), URL_FORM)).toEqual({
-      stream: 'old',
-      size: 3,
-      contentType: 'image/png',
-    });
-    expect(get).toHaveBeenCalledWith(
-      KEY,
-      expect.objectContaining({ access: 'private', token: 'token' }),
-    );
-    expect(vi.mocked(console.log).mock.calls).toEqual([
-      ['{"event":"stored_file_blob_fallback","folder":"mail-attachments"}'],
-    ]);
-  });
-
-  test('answers null when neither store has the file, or Blob is retired', async () => {
-    vi.mocked(get).mockResolvedValue(null);
+  test('answers null for a missing file or bucket', async () => {
     expect(await readStoredFile(envWith(), KEY)).toBeNull();
-    vi.mocked(get).mockClear();
-    expect(
-      await readStoredFile({ ...envWith(), BLOB_READ_WRITE_TOKEN: undefined }, KEY),
-    ).toBeNull();
-    expect(get).not.toHaveBeenCalled();
+    expect(await readStoredFile({}, KEY)).toBeNull();
   });
 
-  test('raises an R2 failure rather than hiding it behind the fallback', async () => {
+  test('raises an R2 failure rather than reporting a missing file', async () => {
     const env = envWith();
     env.FILES.get.mockRejectedValue(new Error('r2 down'));
     await expect(readStoredFile(env, KEY)).rejects.toThrow('r2 down');
-    expect(get).not.toHaveBeenCalled();
   });
 });
 
 describe('deleteStoredFile', () => {
-  test('deletes from both stores and accepts a file Blob no longer has', async () => {
+  test('deletes the key inside an old Blob URL', async () => {
     const env = envWith();
-    vi.mocked(del).mockRejectedValue(new BlobNotFoundError());
     await deleteStoredFile(env, URL_FORM);
-    expect(env.FILES.delete).toHaveBeenCalledWith(KEY);
-    expect(del).toHaveBeenCalledWith(KEY, { token: 'token' });
+    expect(env.FILES.delete).toHaveBeenCalledExactlyOnceWith(KEY);
   });
 
-  test('raises any other Blob failure so the job is retried', async () => {
-    vi.mocked(del).mockRejectedValue(new Error('blob down'));
-    await expect(deleteStoredFile(envWith(), KEY)).rejects.toThrow('blob down');
+  test('raises an R2 failure so the job is retried', async () => {
+    const env = envWith();
+    env.FILES.delete.mockRejectedValue(new Error('r2 down'));
+    await expect(deleteStoredFile(env, KEY)).rejects.toThrow('r2 down');
   });
 
   test('refuses to report success without a bucket', async () => {
-    await expect(deleteStoredFile({ BLOB_READ_WRITE_TOKEN: 'token' }, KEY)).rejects.toThrow(
-      'File storage is not configured',
-    );
-    expect(del).not.toHaveBeenCalled();
+    await expect(deleteStoredFile({}, KEY)).rejects.toThrow('File storage is not configured');
   });
 });

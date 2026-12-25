@@ -49,7 +49,7 @@ describe.skipIf(!hasTestDatabase())('Document AI file ownership', () => {
             data: { file: { url: `https://store.private.blob.vercel-storage.com/${path}` } },
           },
         ],
-        { FILES: /** @type {any} */ ({ get }), BLOB_READ_WRITE_TOKEN: 'test' },
+        { FILES: /** @type {any} */ ({ get }) },
         true,
       );
       expect(get.mock.calls).toEqual([[owner + '/one']]);

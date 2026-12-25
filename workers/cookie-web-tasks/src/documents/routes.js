@@ -1,4 +1,3 @@
-import { issueSignedToken, presignUrl } from '@vercel/blob';
 import { hybridSearch } from '../../../../shared/meili.js';
 import { allowRequest } from '../../../../shared/rate-limit.js';
 import { reportPlain } from '../routeContext.js';
@@ -14,7 +13,7 @@ import {
   renameDocumentVersion,
   restoreDocumentVersion,
 } from './documentVersions.js';
-import { getDocumentImageContent, getDocumentImageUrl, postImageUpload } from './imageUpload.js';
+import { getDocumentImageContent, postImageUpload } from './imageUpload.js';
 
 // Vercel's body cap is 4.5 MB; keep that for document payloads, but use a much
 // smaller default for the ordinary command endpoints this Worker serves.
@@ -75,13 +74,6 @@ export const documentRoutes = {
     postImageUpload(request, { allowRequest, sql, userId, report: reportPlain(env) }, env.FILES),
   'GET /tasks/document-image-content': ({ url, sql, userId, env }) =>
     getDocumentImageContent(url, userId, sql, env),
-  'GET /tasks/document-image': ({ url, sql, userId, env }) =>
-    getDocumentImageUrl(url, userId, {
-      issueSignedToken,
-      presignUrl,
-      sql,
-      token: env.BLOB_READ_WRITE_TOKEN,
-    }),
   'GET /tasks/daily-note-seed': ({ sql, userId }) => getDailyNoteSeed(sql, userId),
   'PUT /tasks/daily-note-seed': async ({ sql, userId, body }) =>
     putDailyNoteSeed(sql, userId, await body()),

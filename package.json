@@ -26,7 +26,6 @@
     "@sentry/cloudflare": "^11.27.0",
     "@sentry/core": "^11.27.0",
     "@tesseract.js-data/eng": "^1.0.0",
-    "@vercel/blob": "^2.9.0",
     "hast-util-from-html": "^2.1.0",
     "hast-util-to-mdast": "^10.1.4",
     "jose": "^6.3.1",
@@ -58,12 +57,6 @@
     "wrangler": "^4.173.1"
   },
   "overrides": {
-    "@vercel/blob": {
-      "undici": "6.29.2"
-    },
-    "@vercel/cli-config": {
-      "zod": "4.6.7"
-    },
     "miniflare": {
       "undici": "7.30.5"
     },

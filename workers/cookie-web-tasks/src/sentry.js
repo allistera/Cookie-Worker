@@ -13,7 +13,6 @@ export { tagTrigger } from '../../../shared/sentry.js';
  *   OPENAI_API_KEY?: string,
  *   ENRICHER_TRIGGER_TOKEN?: string,
  *   OWNER_EMAIL?: string,
- *   BLOB_READ_WRITE_TOKEN?: string,
  *   TODOIST_TOKEN_ENCRYPTION_KEY?: string,
  *   FILES?: R2Bucket,
  * }} TasksEnv
@@ -26,7 +25,6 @@ export const { createSentryOptions, captureHandledException } = createWorkerSent
     env.HYPERDRIVE.connectionString,
     env.OPENAI_API_KEY,
     env.ENRICHER_TRIGGER_TOKEN,
-    env.BLOB_READ_WRITE_TOKEN,
     env.TODOIST_TOKEN_ENCRYPTION_KEY,
   ],
 });
