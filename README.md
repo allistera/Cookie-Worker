@@ -140,7 +140,7 @@ Apply `0148_file_search.sql` before deploying `file-indexer`, `cookie-web-search
 `cookie-web-messages` and `cookie-web-tasks`. The migration queues existing
 PDFs, DOCs and DOCXs and tracks changes to private uploads and mail attachments.
 No Meilisearch rebuild or additional API key is needed. The indexer uses
-Hyperdrive, the `cookie-files` R2 bucket and the existing `BLOB_READ_WRITE_TOKEN`.
+Hyperdrive and the `cookie-files` R2 bucket.
 
 Every minute the indexer leases up to five files. It reads embedded text with
 PDFium or word-extractor. On PDF pages with no text or little text and images,
@@ -1145,7 +1145,7 @@ queues physical deletion on `DELETE`. `queueObjectCleanup` now lives in
 [`shared/objectCleanup.js`](shared/objectCleanup.js) because both Workers record
 pointers; `cookie-web-tasks` re-exports it.
 
-### Stored files and the move from Vercel Blob
+### Stored files
 
 Mail attachments, composer uploads, document images, document files and task
 comment files all live in the private `cookie-files` R2 bucket.
@@ -1162,14 +1162,6 @@ three, which were in Vercel Blob until December 2026:
   the image from `GET /tasks/document-image-content?url=`.
 - `object_cleanup_jobs.storage` is still `blob` for these files and `r2` for
   document and task comment files.
-
-While `BLOB_READ_WRITE_TOKEN` is set, a file missing from R2 is read from Blob
-(logged as `stored_file_blob_fallback`), deletes cover both stores, and the
-hourly `cookie-web-tasks` cron copies whatever is still only in Blob, up to 400
-files a run, and logs `blob_copy` with `total`, `copied`, `failed` and
-`remaining`. It never deletes from Blob. Deploy the Workers that read files
-(`cookie-web-messages`, `cookie-web-ai`, `file-indexer`, `cookie-web-tasks`)
-before those that write them (`cookie-web-send`, then `mail-app-ingest`).
 
 ### Sending limits and refusals
 
@@ -1398,7 +1390,6 @@ Required repository secrets:
 - `DATABASE_URL`: read by `Migrate Database`, by `Deploy`'s check that production has every migration in the commit, and by the search workflows (see [Database migrations](#database-migrations))
 - `OPENAI_API_KEY`
 - `SENTRY_DSN`
-- `BLOB_READ_WRITE_TOKEN`: the old Vercel Blob store, until it is retired (see [Stored files](#stored-files-and-the-move-from-vercel-blob))
 - `MEILISEARCH_API_KEY`, `MEILISEARCH_REINDEX_KEY` and `MEILISEARCH_CHAT_API_KEY` — the three Meilisearch keys (RUNBOOK, "Where Meilisearch runs" and "Assistant chat")
 - `HTTP_TRIGGER_TOKEN` — shared manual-trigger secret for `data-enricher`'s and `scheduled-send-flusher`'s own `POST /run` HTTP endpoints. `data-enricher` also accepts `POST /run?phase=today` (rebuild inbox triage and news and check commitments) and the legacy `?phase=digest` name (inbox triage alone); Cookie-Web's AI Today refresh calls the former through `POST /tasks/refresh`, so its `ENRICHER_TRIGGER_TOKEN` must match this value.
 

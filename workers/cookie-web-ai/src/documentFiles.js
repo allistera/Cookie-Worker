@@ -12,7 +12,7 @@ const MAX_BYTES = 6 * 1024 * 1024;
 // A small text file can still use more tokens than the whole draft.
 const MAX_TEXT_BYTES = 100_000;
 
-/** @typedef {{FILES?: R2Bucket, BLOB_READ_WRITE_TOKEN?: string, ALLOWED_ORIGIN?: string}} FileEnv */
+/** @typedef {{FILES?: R2Bucket, ALLOWED_ORIGIN?: string}} FileEnv */
 /** @typedef {{kind: 'file' | 'image', key: string, blocks: string[]}} Reference */
 
 /** @param {string} url @param {string} origin */
@@ -206,7 +206,7 @@ export async function documentFileInputs(sql, userId, blocks, env, includeFiles)
       if (file && env.FILES && file.object_key.startsWith(userId + '/')) {
         object = await env.FILES.get(file.object_key);
       } else if (image) {
-        const stored = await readStoredFile(env, image.pathname, { signal });
+        const stored = await readStoredFile(env, image.pathname);
         if (stored) object = { body: stored.stream, size: stored.size };
       }
       if (!object) continue;

@@ -14,7 +14,6 @@ import { createWorkerSentry } from '../../../shared/sentry.js';
  *   SCHEDULED_SEND_FLUSH_TOKEN?: string,
  *   MEILISEARCH_URL?: string,
  *   MEILISEARCH_API_KEY?: string,
- *   BLOB_READ_WRITE_TOKEN?: string,
  * }} SendEnv
  */
 
@@ -32,6 +31,5 @@ export const { createSentryOptions, captureHandledException } = createWorkerSent
     env.OPENAI_API_KEY,
     env.SCHEDULED_SEND_FLUSH_TOKEN,
     env.MEILISEARCH_API_KEY,
-    env.BLOB_READ_WRITE_TOKEN,
   ],
 });

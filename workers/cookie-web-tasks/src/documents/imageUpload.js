@@ -12,7 +12,6 @@ import { registerDocumentImage } from '../files/objectCleanup.js';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const UPLOAD_RATE_LIMIT = { limit: 30, windowMs: 60_000 };
-const SIGNED_URL_TTL_MS = 60 * 60 * 1000;
 
 const SIGNATURES = [
   { type: 'image/jpeg', ext: 'jpg', bytes: [0xff, 0xd8, 0xff] },
@@ -180,80 +179,4 @@ export async function getDocumentImageContent(requestUrl, userId, sql, env) {
       'X-Content-Type-Options': 'nosniff',
     },
   });
-}
-
-/**
- * @typedef {{
- *   issueSignedToken: typeof import('@vercel/blob').issueSignedToken,
- *   presignUrl: typeof import('@vercel/blob').presignUrl,
- *   token: string | undefined,
- *   sql: import('postgres').Sql,
- *   now?: () => number,
- * }} ImageSigner
- */
-
-/**
- * GET /tasks/document-image?url=<private blob URL> — a short-lived signed
- * link for one of the caller's own document images, usable as <img src>.
- * Only for Cookie-Web tabs opened before GET /tasks/document-image-content
- * existed, and only for images still in Vercel Blob; it goes with that store.
- *
- * @param {URL} requestUrl
- * @param {string} userId
- * @param {ImageSigner} signer
- */
-export async function getDocumentImageUrl(requestUrl, userId, signer) {
-  const noStore = { 'Cache-Control': 'private, no-store' };
-  if (!signer.token) {
-    return Response.json(
-      { error: 'Image storage is not configured' },
-      { status: 503, headers: noStore },
-    );
-  }
-  let pathname;
-  try {
-    pathname = privateBlobPathname(requestUrl.searchParams.get('url') ?? '');
-  } catch {
-    return Response.json(
-      { error: 'A document image URL is required' },
-      { status: 400, headers: noStore },
-    );
-  }
-  // Only the owner's own uploads: pathnames are documents/<userId>/<uuid>...
-  // A decoded ".." would still start with this prefix, so reject it outright.
-  if (!pathname.startsWith(`documents/${userId}/`) || pathname.includes('..')) {
-    return Response.json({ error: 'Image not found' }, { status: 404, headers: noStore });
-  }
-  const validUntil = (signer.now?.() ?? Date.now()) + SIGNED_URL_TTL_MS;
-  // Asked for while the ownership read below runs rather than after it: the
-  // pathname is already confined to the caller's own folder, and the round
-  // trip to the storage API is the slow part. The token stays in this
-  // function until that read has found a live image. Otherwise it is dropped
-  // unread, and so is a failure to issue it: the answer is still the 404.
-  const signing = signer.issueSignedToken({
-    pathname,
-    operations: ['get'],
-    validUntil,
-    token: signer.token,
-  });
-  signing.catch(() => undefined);
-  const [image] = await signer.sql`
-    SELECT pathname FROM document_images
-    WHERE pathname = ${pathname} AND user_id = ${userId}
-      AND deleting_at IS NULL AND deleted_at IS NULL
-  `;
-  if (!image) {
-    return Response.json({ error: 'Image not found' }, { status: 404, headers: noStore });
-  }
-  const signedToken = await signing;
-  const { presignedUrl } = await signer.presignUrl(signedToken, {
-    access: 'private',
-    operation: 'get',
-    pathname,
-    validUntil,
-  });
-  return Response.json(
-    { url: presignedUrl, expiresAt: new Date(validUntil).toISOString() },
-    { headers: noStore },
-  );
 }

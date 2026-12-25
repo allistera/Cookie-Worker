@@ -1,4 +1,3 @@
-import { BlobNotFoundError, del } from '@vercel/blob';
 import { describe, expect, it, vi } from 'vitest';
 import { createMockSql } from '../helpers.js';
 import {
@@ -6,8 +5,6 @@ import {
   processObjectCleanup,
   queueUnreferencedImages,
 } from '../../src/files/objectCleanup.js';
-
-vi.mock('@vercel/blob', async (original) => ({ ...(await original()), del: vi.fn() }));
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const PATH = `documents/${USER}/image-abc.png`;
@@ -154,7 +151,7 @@ describe('private object cleanup', () => {
     );
   });
 
-  it('deletes from both stores, treats an already-missing Blob as done and keeps the image tombstone', async () => {
+  it('deletes a document image and keeps its tombstone', async () => {
     const job = { storage: 'blob', object_key: PATH, attempts: 2 };
     const sql = cleanupSql([
       [job],
@@ -166,13 +163,10 @@ describe('private object cleanup', () => {
       [],
     ]);
     const remove = vi.fn();
-    vi.mocked(del).mockRejectedValueOnce(new BlobNotFoundError());
     const summary = await processObjectCleanup(sql, {
       FILES: /** @type {any} */ ({ delete: remove }),
-      BLOB_READ_WRITE_TOKEN: 'test',
     });
     expect(remove).toHaveBeenCalledWith(PATH);
-    expect(del).toHaveBeenCalledWith(PATH, { token: 'test' });
     expect(summary.processed).toBe(1);
     expect(sql.calls.at(-1).text).toContain('UPDATE document_images SET deleted_at');
   });

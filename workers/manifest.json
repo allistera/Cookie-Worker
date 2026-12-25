@@ -7,7 +7,6 @@
       "healthUrl": "https://ai-api.infinitywave.online/health",
       "secrets": {
         "OPENAI_API_KEY": "OPENAI_API_KEY",
-        "BLOB_READ_WRITE_TOKEN": "BLOB_READ_WRITE_TOKEN",
         "SENTRY_DSN": "SENTRY_DSN"
       }
     },
@@ -46,7 +45,6 @@
       "healthUrl": "https://messages-api.infinitywave.online/health",
       "secrets": {
         "SENTRY_DSN": "SENTRY_DSN",
-        "BLOB_READ_WRITE_TOKEN": "BLOB_READ_WRITE_TOKEN",
         "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY",
         "OPENAI_API_KEY": "OPENAI_API_KEY"
       },
@@ -87,8 +85,7 @@
       "secrets": {
         "SCHEDULED_SEND_FLUSH_TOKEN": "COOKIE_WEB_FLUSH_TOKEN",
         "SENTRY_DSN": "SENTRY_DSN",
-        "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY",
-        "BLOB_READ_WRITE_TOKEN": "BLOB_READ_WRITE_TOKEN"
+        "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY"
       },
       "unsyncedSecrets": {
         "EMAIL_FROM": "The visible From address, on a domain onboarded to Cloudflare Email Sending. Set once with `wrangler secret put`."
@@ -101,7 +98,6 @@
       "secrets": {
         "OPENAI_API_KEY": "OPENAI_API_KEY",
         "ENRICHER_TRIGGER_TOKEN": "HTTP_TRIGGER_TOKEN",
-        "BLOB_READ_WRITE_TOKEN": "BLOB_READ_WRITE_TOKEN",
         "SENTRY_DSN": "SENTRY_DSN",
         "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY"
       },
@@ -113,7 +109,7 @@
       "name": "file-indexer",
       "tier": 1,
       "healthUrl": null,
-      "secrets": { "BLOB_READ_WRITE_TOKEN": "BLOB_READ_WRITE_TOKEN" }
+      "secrets": {}
     },
     {
       "name": "cookie-web-automations",

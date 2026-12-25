@@ -4,7 +4,7 @@ import { extract } from './extract.js';
 import { processBatch } from './jobs.js';
 
 export default {
-  /** @param {ScheduledController} _event @param {Env & {BLOB_READ_WRITE_TOKEN:string}} env */
+  /** @param {ScheduledController} _event @param {Env} env */
   async scheduled(_event, env) {
     const sql = createSql(env.HYPERDRIVE.connectionString);
     try {

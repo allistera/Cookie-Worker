@@ -8,7 +8,6 @@ import { createWorkerSentry } from '../../../shared/sentry.js';
  *   SENTRY_DSN?: string,
  *   AUTH0_DOMAIN?: string,
  *   AUTH0_AUDIENCE?: string,
- *   BLOB_READ_WRITE_TOKEN?: string,
  *   EMAIL?: SendEmail,
  *   EMAIL_FROM?: string,
  *   MEILISEARCH_API_KEY?: string,
@@ -20,10 +19,5 @@ import { createWorkerSentry } from '../../../shared/sentry.js';
 export const { createSentryOptions, captureHandledException } = createWorkerSentry({
   service: 'cookie-web-messages',
   /** @param {MessagesEnv} env */
-  secrets: (env) => [
-    env.HYPERDRIVE.connectionString,
-    env.BLOB_READ_WRITE_TOKEN,
-    env.MEILISEARCH_API_KEY,
-    env.OPENAI_API_KEY,
-  ],
+  secrets: (env) => [env.HYPERDRIVE.connectionString, env.MEILISEARCH_API_KEY, env.OPENAI_API_KEY],
 });

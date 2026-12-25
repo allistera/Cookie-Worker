@@ -45,8 +45,8 @@ async function ownerOnly({ sql, userId, env }, message, handle) {
 
 /**
  * GET/POST /tasks and its sub-resources (refresh, interests,
- * enrichment-settings, daily-note-seed, image-upload, document-image,
- * todoist), /task-items (with reorder, generate and interpret), /projects,
+ * enrichment-settings, daily-note-seed, image-upload,
+ * document-image-content, todoist), /task-items (with reorder, generate and interpret), /projects,
  * /task-labels, /task-dependencies, /task-filters, /task-activity,
  * /task-progress, /task-goals, /task-comments (and /:id, /:id/attachment),
  * /files (and /:id, /:id/content), and /documents (with links, versions and
