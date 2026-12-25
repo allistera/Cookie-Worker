@@ -29,7 +29,8 @@
   "triggers": {
     // Cron Triggers run on UTC. Each tick runs bounded private-object
     // cleanup (src/objectCleanup.js), including a page of legacy
-    // document-image inventory. The Todoist sync is scheduled by
+    // document-image inventory, then the file backup (src/files/fileBackup.js).
+    // The Todoist sync is scheduled by
     // cookie-web-automations, not here.
     "crons": ["0 * * * *"],
   },
@@ -39,7 +40,12 @@
   // secret is still sent — data-enricher's /run stays token-protected because
   // it is also publicly routable on its own workers.dev URL.
   "services": [{ "binding": "ENRICHER", "service": "data-enricher" }],
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "cookie-files" }],
+  // BACKUP_FILES holds a second copy of every file, behind a 30-day bucket
+  // lock (README, "File backup"). Only the hourly cron touches it.
+  "r2_buckets": [
+    { "binding": "FILES", "bucket_name": "cookie-files" },
+    { "binding": "BACKUP_FILES", "bucket_name": "cookie-files-backup" },
+  ],
   // Analytics Engine: one row per HTTP request (service, method, route,
   // duration, status; shared/responseMetrics.js) and one per database query
   // (shared/sqlMetrics.js).

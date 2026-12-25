@@ -1165,6 +1165,35 @@ three, which were in Vercel Blob until December 2026:
 - `object_cleanup_jobs.storage` is still `blob` for these files and `r2` for
   document and task comment files.
 
+### File backup
+
+After object cleanup, the hourly `cookie-web-tasks` cron copies every file the
+private `cookie-files-backup` bucket does not hold yet, at most 400 a run
+([`src/files/fileBackup.js`](workers/cookie-web-tasks/src/files/fileBackup.js),
+binding `BACKUP_FILES`). R2 checks each copy against the original's MD5. A copy
+is never overwritten.
+
+- A bucket lock refuses to delete or replace any copy for its first 30 days.
+- A copy is removed once Cookie deleted the file itself, with a completed
+  `object_cleanup_jobs` row, more than 31 days ago. A file that goes missing any
+  other way keeps its copy. So a deleted file can be recovered for a month, and
+  is gone from both buckets after that.
+- `file_backup` logs `copied`, `waiting` (left for the next run), `failed`,
+  `differing` (a copy whose size no longer matches the file), `removed` and
+  `only_in_backup`, without object keys. Failures reach Sentry as `file_backup`.
+
+Both buckets are in the same Cloudflare account, so this covers a mistaken
+deletion, not the loss of the account. It covers files only, not the database.
+
+Create the bucket and its lock before deploying:
+
+```sh
+npx wrangler r2 bucket create cookie-files-backup --location weur
+npx wrangler r2 bucket lock add cookie-files-backup keep-30-days "" --retention-days 30 --force
+```
+
+To restore files, see [RUNBOOK.md](RUNBOOK.md#restore-files-from-the-backup).
+
 ### Sending limits and refusals
 
 `POST /send` allows ten immediate sends a minute per user

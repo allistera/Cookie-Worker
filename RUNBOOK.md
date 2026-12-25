@@ -295,6 +295,19 @@ For AI-only failures, leave email routing active while investigating. If retries
 
 For storage or delivery failures, inspect Worker logs and Sentry first. If needed, route mail directly to the fallback mailbox while the Worker is repaired.
 
+## Restore files from the backup
+
+`cookie-files-backup` holds a copy of every file in `cookie-files` under the same key (README, "File backup"). The hourly `file_backup` log's `only_in_backup` counts copies whose file is gone: a few are files deleted in the last month, a jump means files were lost.
+
+Find the key in `attachments.blob_url`, `outbound_attachments.blob_url`, `document_images.pathname`, `document_files.object_key` or `task_comments.object_key`. For an old Vercel Blob address, the key is its path without the leading slash. Then copy the file back with its original content type:
+
+```sh
+npx wrangler r2 object get "cookie-files-backup/<key>" --remote --file restored
+npx wrangler r2 object put "cookie-files/<key>" --remote --file restored --content-type "<type>"
+```
+
+For many files, use R2's Super Slurper (Cloudflare dashboard, R2, Data migration) from `cookie-files-backup` to `cookie-files` with **Overwrite files?** set to **Skip**. It also brings back files deleted on purpose in the last month; nothing refers to those, and they can be left.
+
 ## Rollback
 
 Any Worker can be rolled back to an earlier version. Every version `Deploy` creates is tagged with the first 12 characters of its commit SHA and carries the full SHA in its message, so the target is the version whose tag is the last good commit. Run these from the repository root with Cloudflare credentials (`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, or `wrangler login`):
