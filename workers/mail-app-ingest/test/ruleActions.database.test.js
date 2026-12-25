@@ -878,6 +878,20 @@ describe.skipIf(!hasTestDatabase())('AI rules and held tasks after classificatio
     expect(await sql`SELECT 1 FROM rule_task_followups`).toHaveLength(0);
   });
 
+  it('stale follow-up on mail deleted before it was sorted is dropped', async () => {
+    await rule([{ type: 'create_task', task_due: 'none' }]);
+    const id = await message();
+    await store(id);
+    await classification(id, { status: 'pending' });
+    await sql`UPDATE messages SET is_deleted = true WHERE id = ${id}`;
+    await ageFollowups(id, 25 * 60);
+
+    expect(await releaseStaleHeldTasks(sql)).toBe(0);
+
+    expect(await tasks()).toHaveLength(0);
+    expect(await sql`SELECT 1 FROM rule_task_followups`).toHaveLength(0);
+  });
+
   it('stale follow-up still awaiting classification is left alone', async () => {
     await rule([{ type: 'create_task', task_due: 'none' }]);
     const pending = await message();

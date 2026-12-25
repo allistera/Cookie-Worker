@@ -537,6 +537,7 @@ export async function recoverPendingEnrichment(env) {
               JOIN messages m ON m.id = ai.message_id
               JOIN users u ON u.id = m.user_id
               WHERE u.email = ${env.OWNER_EMAIL}
+                AND NOT m.is_deleted
                 AND ai.status IN ('pending', 'failed')
                 -- A row that has failed MAX_ENRICHMENT_ATTEMPTS times stays
                 -- failed rather than spending the shared AI budget forever.

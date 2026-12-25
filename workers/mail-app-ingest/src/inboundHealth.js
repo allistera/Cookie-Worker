@@ -73,7 +73,7 @@ export async function checkStaleInbound(sql, { ownerEmail, staleHours, now }) {
  * Classification rows still pending after the limit, for any message. The age
  * comes from `message_ai.created_at`, the arrival time. `updated_at` is re-stamped
  * as the recovery lease on every retry, so it cannot age a row that keeps being
- * retried without finishing.
+ * retried without finishing. Deleted mail is never sorted, so it does not count.
  *
  * @param {import('postgres').Sql} sql
  * @param {{maxMinutes: number, now: Date}} options
@@ -83,7 +83,8 @@ export async function checkPendingEnrichment(sql, { maxMinutes, now }) {
   const [row] = await sql`
     SELECT count(*)::int AS pending, min(ai.created_at) AS oldest
     FROM message_ai ai
-    WHERE ai.status = 'pending'
+    JOIN messages m ON m.id = ai.message_id
+    WHERE ai.status = 'pending' AND NOT m.is_deleted
       AND ai.created_at < ${cutoff}::timestamptz
   `;
   const oldest = row?.oldest ? new Date(row.oldest) : null;

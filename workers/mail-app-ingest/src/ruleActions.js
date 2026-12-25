@@ -189,7 +189,7 @@ export async function applyRulePlan(tx, ctx, plan) {
  * Creates the tasks that conditions rules held at storage time, now that the
  * spam verdict is known, and deletes the follow-ups so a retried enrichment
  * creates none twice. Spam gets no task, and nor does mail that is no longer
- * screened in or whose sender was blocked meanwhile. Never throws: a task
+ * screened in, was deleted, or whose sender was blocked meanwhile. Never throws: a task
  * that fails to insert is logged and dropped, and any other failure is logged
  * and leaves the follow-ups for the stale-task sweep.
  *
@@ -282,7 +282,7 @@ export async function releaseStaleHeldTasks(sql, olderThanMinutes = 30) {
 
 /**
  * The fields a task is written from, or null when rules may not act on the
- * message: it is not screened in, or its sender is blocked.
+ * message: it is not screened in, was deleted, or its sender is blocked.
  *
  * @param {import('postgres').TransactionSql} tx
  * @param {string} userId
@@ -292,7 +292,7 @@ export async function releaseStaleHeldTasks(sql, olderThanMinutes = 30) {
 async function ruleTarget(tx, userId, messageUuid) {
   const [row] = await tx`
     SELECT m.subject, m.from_name, m.from_address,
-           m.screening_status = 'allowed' AND NOT EXISTS (
+           m.screening_status = 'allowed' AND NOT m.is_deleted AND NOT EXISTS (
              SELECT 1 FROM effective_sender_decision(m.user_id, m.from_address) sender
              WHERE sender.decision = 'blocked'
            ) AS eligible
