@@ -29,8 +29,10 @@ const AI_ATTEMPTS = 3;
 const AI_RETRY_BASE_DELAY_MS = 500;
 // Failed enrichments the recovery sweep retries before leaving the row
 // failed for good. Each run spends a slot of the shared inbound AI budget, so
-// a message that always fails must not keep starving new mail.
-export const MAX_ENRICHMENT_ATTEMPTS = 3;
+// a message that always fails must not keep starving new mail. The first run
+// and the retry queue (aiRetryQueue.js) can use three within minutes of
+// arrival; the other two are the sweep's.
+export const MAX_ENRICHMENT_ATTEMPTS = 5;
 
 // OpenAI's code for a request from a country it does not serve. What it
 // judges is not where the Worker runs: every occurrence of COOKIE-WEB-1C was
