@@ -6,6 +6,7 @@ import { createRouter } from '../../../shared/router.js';
 import { documentRoutes } from './documents/routes.js';
 import { getEnrichmentSettings, putEnrichmentSettings } from './enrichmentSettings.js';
 import { fileRoutes } from './files/routes.js';
+import { runFileBackup } from './files/fileBackup.js';
 import { runObjectCleanup } from './files/objectCleanup.js';
 import { getInterests, putInterests } from './interests.js';
 import { postRefresh } from './refresh.js';
@@ -187,6 +188,11 @@ const { worker, Internal } = createApiWorker({
         );
       } catch (error) {
         captureHandledException('scheduled', error, env);
+      }
+      try {
+        await runFileBackup(env, (error) => captureHandledException('file_backup', error, env));
+      } catch (error) {
+        captureHandledException('file_backup', error, env);
       }
     },
   },

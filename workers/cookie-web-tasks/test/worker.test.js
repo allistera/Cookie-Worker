@@ -28,6 +28,11 @@ vi.mock('../src/files/objectCleanup.js', () => ({
   registerDocumentImage: async () => undefined,
 }));
 
+const runFileBackup = vi.fn(async () => undefined);
+vi.mock('../src/files/fileBackup.js', () => ({
+  runFileBackup: (/** @type {any[]} */ ..._args) => runFileBackup(),
+}));
+
 const verifyAccessToken = vi.fn();
 vi.mock('../../../shared/auth-jwt.js', () => ({
   verifyAccessToken: (/** @type {any[]} */ ...args) => verifyAccessToken(...args),
@@ -76,6 +81,7 @@ beforeEach(() => {
   mockQuery.mockReset().mockResolvedValue([]);
   put.mockResolvedValue({});
   runObjectCleanup.mockReset().mockResolvedValue(undefined);
+  runFileBackup.mockReset().mockResolvedValue(undefined);
   env.FILES.get.mockReset();
   vi.stubGlobal(
     'fetch',
@@ -263,22 +269,31 @@ describe('routing — /tasks/todoist', () => {
 describe('scheduled', () => {
   const controller = /** @type {any} */ ({ scheduledTime: Date.parse('2026-12-01T09:00:00Z') });
 
-  test('runs storage cleanup and nothing else: the Todoist sync is not scheduled here', async () => {
+  test('runs storage cleanup and the file backup, nothing else: the Todoist sync is not scheduled here', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
     await worker.scheduled(controller, env, ctx);
 
     expect(runObjectCleanup).toHaveBeenCalledTimes(1);
+    expect(runFileBackup).toHaveBeenCalledTimes(1);
     expect(mockQuery).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  test('reports a cleanup failure', async () => {
+  test('reports a cleanup failure and still backs files up', async () => {
     const failure = new Error('cleanup unavailable');
     runObjectCleanup.mockRejectedValueOnce(failure);
     await worker.scheduled(controller, env, ctx);
     expect(captureHandledException).toHaveBeenCalledWith('scheduled', failure, env);
+    expect(runFileBackup).toHaveBeenCalledTimes(1);
+  });
+
+  test('reports a backup failure', async () => {
+    const failure = new Error('backup unavailable');
+    runFileBackup.mockRejectedValueOnce(failure);
+    await worker.scheduled(controller, env, ctx);
+    expect(captureHandledException).toHaveBeenCalledWith('file_backup', failure, env);
   });
 });
 
