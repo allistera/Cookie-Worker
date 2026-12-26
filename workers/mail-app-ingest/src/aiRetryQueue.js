@@ -16,7 +16,7 @@ const RETRY_DELAY_SECONDS = 240;
  * message, because a first run that is cut off never gets to ask for one. Only
  * the id travels. Never rejects: the recovery cron covers a lost check.
  *
- * @param {Env & {OPENAI_API_KEY?: string}} env
+ * @param {import('./sentry.js').IngestEnv} env
  * @param {string} messageUuid
  * @returns {Promise<void>}
  */
@@ -82,8 +82,8 @@ export async function claimForRetry(sql, messageUuid) {
  * Each message settles on its own, so one failure never redelivers the others.
  *
  * @param {MessageBatch<any>} batch
- * @param {Env} env
- * @param {(env: Env, record: EnrichmentRecord, messageUuid: string) => Promise<EnrichmentOutcome>} enrich
+ * @param {import('./sentry.js').IngestEnv} env
+ * @param {(env: import('./sentry.js').IngestEnv, record: EnrichmentRecord, messageUuid: string) => Promise<EnrichmentOutcome>} enrich
  * @returns {Promise<void>}
  */
 export async function handleAiRetryBatch(batch, env, enrich) {
@@ -103,9 +103,9 @@ export async function handleAiRetryBatch(batch, env, enrich) {
 }
 
 /**
- * @param {Env} env
+ * @param {import('./sentry.js').IngestEnv} env
  * @param {unknown} messageUuid
- * @param {(env: Env, record: EnrichmentRecord, messageUuid: string) => Promise<EnrichmentOutcome>} enrich
+ * @param {(env: import('./sentry.js').IngestEnv, record: EnrichmentRecord, messageUuid: string) => Promise<EnrichmentOutcome>} enrich
  * @returns {Promise<EnrichmentOutcome | 'finished' | 'busy' | 'invalid'>}
  */
 async function retrySorting(env, messageUuid, enrich) {

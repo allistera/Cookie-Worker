@@ -36,6 +36,7 @@ import {
 import { emailAlreadyStored, storeEmail } from './store.js';
 
 import { configureOpenAi } from '../../../shared/openai.js';
+import { withResolvedSecrets } from '../../../shared/secrets.js';
 
 const STORE_BUDGET_MS = 5000;
 export const MAX_PARSE_BYTES = 10 * 1024 * 1024;
@@ -67,7 +68,7 @@ function monitorConfig(schedule) {
 const worker = {
   /**
    * @param {ForwardableEmailMessage} message
-   * @param {Env & {SENTRY_DSN?: string, OPENAI_API_KEY?: string, AI_MODEL?: string, MEILISEARCH_URL?: string, MEILISEARCH_API_KEY?: string}} env
+   * @param {import('./sentry.js').IngestEnv} env
    * @param {ExecutionContext} ctx
    */
   async email(message, env, ctx) {
@@ -358,7 +359,7 @@ const worker = {
    * Looks again at messages stored a minute or more ago and sorts any whose
    * first run did not finish.
    * @param {MessageBatch<any>} batch
-   * @param {Env & {OPENAI_API_KEY?: string, AI_MODEL?: string}} env
+   * @param {import('./sentry.js').IngestEnv} env
    */
   async queue(batch, env) {
     configureOpenAi(env);
@@ -370,7 +371,7 @@ const worker = {
   /**
    * Repairs interrupted best-effort enrichment without touching delivery.
    * @param {ScheduledController} controller
-   * @param {Env & {OPENAI_API_KEY?: string, AI_MODEL?: string}} env
+   * @param {import('./sentry.js').IngestEnv} env
    * @param {ExecutionContext} ctx
    */
   async scheduled(controller, env, ctx) {
@@ -429,7 +430,7 @@ const worker = {
  * retry queue, so on an email that refusal is a deferral to log, not an
  * error to report. The queue and the cron have no sender, so the same refusal
  * there is unexpected and is reported like any other failure.
- * @param {Env & {OPENAI_API_KEY?: string, AI_MODEL?: string, MEILISEARCH_URL?: string, MEILISEARCH_API_KEY?: string}} env
+ * @param {import('./sentry.js').IngestEnv} env
  * @param {any} record
  * @param {string} messageUuid
  * @param {'email' | 'email_late' | 'queue' | 'recovery'} trigger
@@ -483,7 +484,7 @@ async function runAiEnrichment(env, record, messageUuid, trigger) {
 
 /**
  * @param {{blob_url?: string | null}[]} attachments
- * @param {Env} env
+ * @param {import('./sentry.js').IngestEnv} env
  * @param {string | undefined} messageId
  */
 async function discardUploadedAttachments(attachments, env, messageId) {
@@ -513,7 +514,7 @@ async function discardUploadedAttachments(attachments, env, messageId) {
 }
 
 /**
- * @param {Env & {OPENAI_API_KEY?: string, AI_MODEL?: string}} env
+ * @param {import('./sentry.js').IngestEnv} env
  */
 export async function recoverPendingEnrichment(env) {
   if (!env.OPENAI_API_KEY) return;
@@ -580,7 +581,10 @@ export async function recoverPendingEnrichment(env) {
 
 export default Sentry.withSentry(
   createSentryOptions,
-  withApplicationMetrics(withSqlMetrics(worker, 'mail-app-ingest'), 'mail-app-ingest'),
+  withApplicationMetrics(
+    withSqlMetrics(withResolvedSecrets(worker), 'mail-app-ingest'),
+    'mail-app-ingest',
+  ),
 );
 
 /**

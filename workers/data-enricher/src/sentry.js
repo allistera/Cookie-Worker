@@ -6,7 +6,7 @@ export { tagTrigger } from '../../../shared/sentry.js';
  * Every secret-bearing binding this Worker's handlers accept, in one place so
  * `withSentry` and the handlers agree on the environment they are given.
  *
- * @typedef {Env & {
+ * @typedef {Omit<Env, 'OPENAI_API_KEY' | 'HTTP_TRIGGER_TOKEN'> & {
  *   SENTRY_DSN?: string,
  *   OPENAI_API_KEY?: string,
  *   GITHUB_API_TOKEN?: string,

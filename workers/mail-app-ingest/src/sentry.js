@@ -6,6 +6,16 @@ import {
 
 export { redact } from '../../../shared/sentry.js';
 
+/**
+ * @typedef {Omit<Env, 'OPENAI_API_KEY' | 'MEILISEARCH_API_KEY'> & {
+ *   SENTRY_DSN?: string,
+ *   OPENAI_API_KEY?: string,
+ *   AI_MODEL?: string,
+ *   MEILISEARCH_URL?: string,
+ *   MEILISEARCH_API_KEY?: string,
+ * }} IngestEnv
+ */
+
 const SERVICE = 'mail-app-ingest';
 
 // Cloudflare's message.forward() surfaces upstream SMTP temp-fails as

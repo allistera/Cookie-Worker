@@ -10,6 +10,7 @@ import { WorkflowEntrypoint } from 'cloudflare:workers';
 import { NonRetryableError } from 'cloudflare:workflows';
 import { createSql, endSql } from '../../../shared/db.js';
 import { configureOpenAi } from '../../../shared/openai.js';
+import { resolveSecrets } from '../../../shared/secrets.js';
 import { isInterrupted, runAgent } from './agent.js';
 import { RunError } from './jobTools.js';
 import { loadMcpTools } from './mcpTools.js';
@@ -217,6 +218,6 @@ export class AutomationRunWorkflow extends WorkflowEntrypoint {
    * @param {import('cloudflare:workers').WorkflowStep} step
    */
   async run(event, step) {
-    return executeWorkflowRun(event.payload, this.env, step);
+    return executeWorkflowRun(event.payload, await resolveSecrets(this.env), step);
   }
 }
