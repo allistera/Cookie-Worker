@@ -1,4 +1,5 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
+import { pushInboxPing } from '../../../shared/inboxPush.js';
 import { createRouter } from '../../../shared/router.js';
 import { createCategory, deleteCategory, listCategories, updateCategory } from './categories.js';
 import { createLabel, deleteLabel, listLabels, updateLabel } from './labels.js';
@@ -7,7 +8,7 @@ import { previewRule } from './rulePreview.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
 
 /**
- * @typedef {{url: URL, request: Request, sql: import('postgres').Sql, userId: string}} LabelsContext
+ * @typedef {{url: URL, request: Request, sql: import('postgres').Sql, userId: string, env: any, ctx: ExecutionContext}} LabelsContext
  * @typedef {import('../../../shared/router.js').RouteContext<LabelsContext>} Context
  */
 
@@ -24,6 +25,18 @@ const withBody =
     write(sql, userId, await body());
 
 /**
+ * @param {(sql: import('postgres').Sql, userId: string, body: any) => Promise<Response>} write
+ * @returns {(context: Context) => Promise<Response>}
+ */
+const withBodyAndPing =
+  (write) =>
+  async ({ sql, userId, body, env, ctx }) => {
+    const response = await write(sql, userId, await body());
+    if (response.ok) ctx.waitUntil(pushInboxPing(env, userId, { op: 'UPDATE' }));
+    return response;
+  };
+
+/**
  * GET/POST/PATCH/DELETE /labels, /labels/rules and /categories. Labels and
  * Categories share this metadata Worker but remain separate resources. The
  * first two are the same resources Cookie-Web's legacy api/labels.js and
@@ -36,8 +49,8 @@ const router = createRouter(
   /** @type {import('../../../shared/router.js').RouteTable<LabelsContext>} */ ({
     'GET /labels': ({ sql, userId, url }) => listLabels(sql, userId, includeCounts(url)),
     'POST /labels': withBody(createLabel),
-    'PATCH /labels': withBody(updateLabel),
-    'DELETE /labels': withBody(deleteLabel),
+    'PATCH /labels': withBodyAndPing(updateLabel),
+    'DELETE /labels': withBodyAndPing(deleteLabel),
     'GET /labels/rules': ({ sql, userId }) => listRules(sql, userId),
     'POST /labels/rules/preview': withBody(previewRule),
     'POST /labels/rules': withBody(createRule),
@@ -58,9 +71,9 @@ const { worker, Internal } = createApiWorker({
   // on a fresh client. Writes are not retried.
   retryable: (request) => request.method === 'GET',
   route:
-    ({ url, request }) =>
+    ({ url, request, env, ctx }) =>
     (sql, userId) =>
-      router.handle({ url, request, sql, userId }),
+      router.handle({ url, request, sql, userId, env, ctx }),
 });
 
 export { Internal };

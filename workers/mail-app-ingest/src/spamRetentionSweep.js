@@ -1,3 +1,4 @@
+import { pushInboxPing } from '../../../shared/inboxPush.js';
 import { retryWithFreshClient } from '../../../shared/transient-db.js';
 import { captureHandledException } from './sentry.js';
 
@@ -98,12 +99,16 @@ export async function purgeExpiredSpam(env, deps = {}) {
       -- message row lock, and each restarts or ends the clock. Recheck the
       -- target against the disposition the candidate was chosen under.
       WHERE m.id = expired.id AND m.screening_status = expired.screening_status
-      RETURNING m.id, m.screening_status
+      RETURNING m.id, m.user_id, m.screening_status
     `,
     );
     if (rows.length) {
       const blocked = rows.filter((row) => row.screening_status === 'blocked').length;
       console.log(JSON.stringify({ event: 'spam_purged', deleted: rows.length, blocked }));
+      const userIds = [...new Set(rows.map((row) => row.user_id).filter(Boolean))];
+      await Promise.allSettled(
+        userIds.map((userId) => pushInboxPing(env, userId, { op: 'UPDATE' })),
+      );
     }
   } catch (err) {
     console.log(

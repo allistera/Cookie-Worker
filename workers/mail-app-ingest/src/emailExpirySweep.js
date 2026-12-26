@@ -1,3 +1,4 @@
+import { pushInboxPing } from '../../../shared/inboxPush.js';
 import { retryWithFreshClient } from '../../../shared/transient-db.js';
 import { captureHandledException } from './sentry.js';
 
@@ -47,7 +48,7 @@ export async function purgeExpiredMail(env, deps = {}) {
   }
 
   try {
-    const deleted = await retryWithFreshClient(
+    const result = await retryWithFreshClient(
       () => makeSql(env.HYPERDRIVE.connectionString),
       (sql) =>
         sql.begin(async (tx) => {
@@ -88,18 +89,26 @@ export async function purgeExpiredMail(env, deps = {}) {
             LIMIT ${PURGE_LIMIT}
             FOR UPDATE OF m, t SKIP LOCKED
           `;
-          if (!candidates.length) return 0;
+          if (!candidates.length) return { deleted: 0, userIds: [] };
           const rows = await tx`
             UPDATE messages m
             SET is_deleted = true, expired_at = now(), search_indexed_at = NULL, expiry_armed_at = NULL
             WHERE m.id = ANY(${candidates.map((row) => String(row.id))}::uuid[])
               AND message_expires_at(m.id) <= now()
-            RETURNING m.id
+            RETURNING m.id, m.user_id
           `;
-          return rows.length;
+          return {
+            deleted: rows.length,
+            userIds: [...new Set(rows.map((row) => row.user_id).filter(Boolean))],
+          };
         }),
     );
-    if (deleted) console.log(JSON.stringify({ event: 'expired_mail_purged', deleted }));
+    if (result.deleted) {
+      console.log(JSON.stringify({ event: 'expired_mail_purged', deleted: result.deleted }));
+      await Promise.allSettled(
+        result.userIds.map((userId) => pushInboxPing(env, userId, { op: 'UPDATE' })),
+      );
+    }
   } catch (err) {
     console.log(
       JSON.stringify({

@@ -21,6 +21,7 @@ import {
 } from './messages.js';
 import { attemptAiUnsubscribe } from './aiUnsubscribe.js';
 import { syncMessageToMeili, syncMessagesToMeili } from '../../../shared/meiliSync.js';
+import { pushInboxPing } from '../../../shared/inboxPush.js';
 import { requestPublicHttps } from '../../../shared/safe-https.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
 
@@ -104,6 +105,21 @@ const reindexHooks = ({ env, ctx }) => ({
 });
 
 /**
+ * Best-effort inbox ping after a 2xx message mutation so other open tabs
+ * refetch immediately.
+ *
+ * @param {MessagesContext} context
+ * @param {Promise<Response>} responsePromise
+ */
+async function pingAfterUpdate(context, responsePromise) {
+  const response = await responsePromise;
+  if (response.ok) {
+    context.ctx.waitUntil(pushInboxPing(context.env, context.userId, { op: 'UPDATE' }));
+  }
+  return response;
+}
+
+/**
  * GET/POST/PATCH /messages, /messages/attachment-content and /messages/contacts — the
  * same resources Cookie-Web's api/messages.js and api/_lib/contacts.js
  * served, previously reached only via
@@ -155,25 +171,31 @@ const router = createRouter(
       }),
     'POST /messages': async (context) => {
       const { sql, userId, env } = context;
-      return postMessage(sql, userId, await context.body(), {
-        requestPublicHttps,
-        emailFrom: env.EMAIL_FROM,
-        // Unbound today, so a mailto unsubscribe is handed to the client.
-        email: env.EMAIL,
-        // Without an OpenAI key the AI tier is absent and link-only senders
-        // keep getting the manual fallback.
-        aiUnsubscribe: env.OPENAI_API_KEY
-          ? (/** @type {{url: string, recipientEmail: string | null}} */ target) =>
-              attemptAiUnsubscribe(target, {
-                apiKey: env.OPENAI_API_KEY,
-                model: env.OPENAI_UNSUBSCRIBE_MODEL,
-              })
-          : undefined,
-        ...reindexHooks(context),
-      });
+      return pingAfterUpdate(
+        context,
+        postMessage(sql, userId, await context.body(), {
+          requestPublicHttps,
+          emailFrom: env.EMAIL_FROM,
+          // Unbound today, so a mailto unsubscribe is handed to the client.
+          email: env.EMAIL,
+          // Without an OpenAI key the AI tier is absent and link-only senders
+          // keep getting the manual fallback.
+          aiUnsubscribe: env.OPENAI_API_KEY
+            ? (/** @type {{url: string, recipientEmail: string | null}} */ target) =>
+                attemptAiUnsubscribe(target, {
+                  apiKey: env.OPENAI_API_KEY,
+                  model: env.OPENAI_UNSUBSCRIBE_MODEL,
+                })
+            : undefined,
+          ...reindexHooks(context),
+        }),
+      );
     },
     'PATCH /messages': async (context) =>
-      patchMessage(context.sql, context.userId, await context.body(), reindexHooks(context)),
+      pingAfterUpdate(
+        context,
+        patchMessage(context.sql, context.userId, await context.body(), reindexHooks(context)),
+      ),
   }),
 );
 

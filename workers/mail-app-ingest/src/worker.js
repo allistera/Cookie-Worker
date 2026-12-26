@@ -10,6 +10,7 @@ import {
   MAX_ENRICHMENT_ATTEMPTS,
 } from './enrich.js';
 import { syncMessageToMeili } from '../../../shared/meiliSync.js';
+import { pushInboxPing } from '../../../shared/inboxPush.js';
 import { MimePartLimitError, parseEmail } from './parse.js';
 import {
   sweepSearchDrift,
@@ -91,6 +92,8 @@ const worker = {
     let storeResult = null;
     /** @type {Awaited<ReturnType<typeof uploadAttachments>> | null} */
     let uploaded = null;
+    /** @type {string | null} */
+    let ownerUserId = null;
     /** When true, a waitUntil task owns sql.end — main path must not end it. */
     let sqlOwnedByWaitUntil = false;
 
@@ -150,6 +153,7 @@ const worker = {
       if (owner.alreadyStored) {
         storeResult = { outcome: 'duplicate', messageUuid: null };
       } else {
+        ownerUserId = owner.userId;
         uploaded = await uploadAttachments(record.attachments, record.messageId, env.FILES);
         record.attachments = uploaded.attachments;
         for (const failure of uploaded.failures) {
@@ -219,6 +223,7 @@ const worker = {
         const lateRecord = record;
         const apiKey = env.OPENAI_API_KEY;
         const lateAttachments = uploaded?.attachments ?? [];
+        const lateUserId = ownerUserId;
         const connectionString = env.HYPERDRIVE.connectionString;
         ctx.waitUntil(
           storePromise
@@ -236,9 +241,12 @@ const worker = {
               if (lateResult.outcome === 'inserted' && lateResult.messageUuid) {
                 await queueAiRetry(env, lateResult.messageUuid);
                 // No task wait, as on the on-time path below.
-                await syncMessageToMeili(lateSql, env, lateResult.messageUuid, {
-                  waitForTask: false,
-                });
+                await Promise.allSettled([
+                  syncMessageToMeili(lateSql, env, lateResult.messageUuid, {
+                    waitForTask: false,
+                  }),
+                  pushStoredEmailPing(lateSql, env, lateUserId, lateResult.messageUuid),
+                ]);
                 if (apiKey) {
                   await runAiEnrichment(env, lateRecord, lateResult.messageUuid, 'email_late');
                 }
@@ -295,10 +303,14 @@ const worker = {
       const ingestSql = sql;
       const enrichRecord = record;
       const messageUuid = storeResult.messageUuid;
+      const storedUserId = ownerUserId;
       ctx.waitUntil(
         Promise.all([
           queueAiRetry(env, messageUuid),
-          syncMessageToMeili(ingestSql, env, messageUuid, { waitForTask: false })
+          Promise.allSettled([
+            syncMessageToMeili(ingestSql, env, messageUuid, { waitForTask: false }),
+            pushStoredEmailPing(ingestSql, env, storedUserId, messageUuid),
+          ])
             .then(() => endSql(ingestSql))
             .then(() => runAiEnrichment(env, enrichRecord, messageUuid, 'email')),
         ]),
@@ -450,7 +462,12 @@ async function runAiEnrichment(env, record, messageUuid, trigger) {
     );
     // Nothing indexed moved (already classified, user verdict, budget
     // deferral), so the document the ingest sync pushed is still current.
-    if (changed) await syncMessageToMeili(sql, env, messageUuid);
+    if (changed) {
+      await Promise.allSettled([
+        syncMessageToMeili(sql, env, messageUuid),
+        pushEnrichedEmailPing(sql, env, messageUuid),
+      ]);
+    }
     return deferred ? 'deferred' : 'done';
   } catch (err) {
     if ((trigger === 'email' || trigger === 'email_late') && isBlockedRegionError(err)) {
@@ -479,6 +496,73 @@ async function runAiEnrichment(env, record, messageUuid, trigger) {
     return 'failed';
   } finally {
     await endSql(sql);
+  }
+}
+
+/**
+ * Best-effort inbox ping for a newly stored message, carrying the
+ * browser_notification_events id when the insert trigger (or a conditions
+ * rule) created one.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {import('./sentry.js').IngestEnv} env
+ * @param {string | null} userId
+ * @param {string} messageUuid
+ */
+async function pushStoredEmailPing(sql, env, userId, messageUuid) {
+  if (!env.INBOX_PUSH || !userId) return;
+  try {
+    const [event] = await sql`
+      SELECT event_id FROM browser_notification_events WHERE message_id = ${messageUuid} LIMIT 1
+    `;
+    await pushInboxPing(
+      env,
+      userId,
+      event?.event_id ? { op: 'INSERT', event_id: event.event_id } : { op: 'INSERT' },
+    );
+  } catch (err) {
+    console.log(
+      JSON.stringify({
+        event: 'inbox_push_lookup_failed',
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
+}
+
+/**
+ * Best-effort inbox ping after AI enrichment finishes. If an AI rule forced a
+ * push notification event for a muted thread, sends `INSERT` with its
+ * `event_id`; otherwise sends a plain `UPDATE`.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {import('./sentry.js').IngestEnv} env
+ * @param {string} messageUuid
+ */
+async function pushEnrichedEmailPing(sql, env, messageUuid) {
+  if (!env.INBOX_PUSH) return;
+  try {
+    const [row] = await sql`
+      SELECT m.user_id, b.event_id
+      FROM messages m
+      LEFT JOIN browser_notification_events b
+        ON b.message_id = m.id AND b.force_notify
+      WHERE m.id = ${messageUuid}
+      LIMIT 1
+    `;
+    if (!row?.user_id) return;
+    await pushInboxPing(
+      env,
+      row.user_id,
+      row.event_id ? { op: 'INSERT', event_id: row.event_id } : { op: 'UPDATE' },
+    );
+  } catch (err) {
+    console.log(
+      JSON.stringify({
+        event: 'inbox_push_lookup_failed',
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
   }
 }
 

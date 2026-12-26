@@ -1,6 +1,8 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
+import { isAllowedOrigin } from '../../../shared/cors.js';
 import { createSql } from '../../../shared/db.js';
 import { createRouter } from '../../../shared/router.js';
+import { generateWsTicket, isValidWsTicket, isValidWsUserId } from './inboxHub.js';
 import { browserReminder, deliverReminders, reminderSettings } from './reminders.js';
 import { handleNotificationEvent } from './notificationEvents.js';
 import {
@@ -21,6 +23,7 @@ import { captureHandledException, createSentryOptions } from './sentry.js';
  *   request: Request,
  *   sql: import('postgres').Sql,
  *   userId: string,
+ *   env: import('./sentry.js').NotificationsEnv,
  *   ntfy: {baseUrl: string, tokenKey?: string},
  * }} NotificationsContext
  */
@@ -88,6 +91,17 @@ const router = createRouter(
       await disableNtfySubscription(sql, userId);
       return new Response(null, { status: 204 });
     },
+    'POST /ws-ticket': async ({ userId, env }) => {
+      if (!env.INBOX_HUB) {
+        return Response.json({ error: 'Realtime is not configured' }, { status: 503 });
+      }
+      const ticket = generateWsTicket();
+      const stored = await env.INBOX_HUB.getByName(userId).issueTicket(ticket);
+      if (!stored) {
+        return Response.json({ error: 'Failed to issue ticket' }, { status: 500 });
+      }
+      return Response.json({ ticket, userId }, { headers: { 'Cache-Control': 'no-store' } });
+    },
     'POST /notification-event': async ({ sql, userId, body }) =>
       handleNotificationEvent(sql, userId, await body()),
   }),
@@ -98,6 +112,30 @@ const { worker } = createApiWorker({
   service: 'cookie-web-notifications',
   createSentryOptions,
   captureHandledException,
+  beforeAuth: async ({ url, request, env }) => {
+    if (url.pathname !== '/ws') return null;
+    if (request.method !== 'GET') {
+      return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'GET' } });
+    }
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return new Response('Expected Upgrade: websocket', { status: 426 });
+    }
+    const origin = request.headers.get('Origin');
+    if (origin && !isAllowedOrigin(origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT)) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    const userId = url.searchParams.get('user');
+    const ticket = url.searchParams.get('ticket');
+    if (!isValidWsUserId(userId) || !isValidWsTicket(ticket)) {
+      return new Response('Unauthorized', { status: 401 });
+    }
+    if (!env.INBOX_HUB) {
+      return new Response('Realtime is not configured', { status: 503 });
+    }
+    const target = new URL('https://inbox-hub/ws');
+    target.searchParams.set('ticket', ticket);
+    return env.INBOX_HUB.getByName(userId).fetch(new Request(target, { headers: request.headers }));
+  },
   // Reads (the default) are idempotent, so a dropped Hyperdrive connection
   // gets one more go on a fresh client. Writes are not retried.
   route:
@@ -108,6 +146,7 @@ const { worker } = createApiWorker({
         request,
         sql,
         userId,
+        env,
         ntfy: {
           baseUrl: env.NTFY_BASE_URL || DEFAULT_BASE_URL,
           tokenKey: env.NTFY_TOKEN_ENCRYPTION_KEY,
@@ -119,7 +158,7 @@ const { worker } = createApiWorker({
       const sql = createSql(env.HYPERDRIVE.connectionString);
       ctx.waitUntil(
         Promise.allSettled([
-          deliverReminders(sql, { tokenKey: env.NTFY_TOKEN_ENCRYPTION_KEY }),
+          deliverReminders(sql, { tokenKey: env.NTFY_TOKEN_ENCRYPTION_KEY, env }),
           deliverPendingNtfy(sql, {
             baseUrl: env.NTFY_BASE_URL || DEFAULT_BASE_URL,
             tokenKey: env.NTFY_TOKEN_ENCRYPTION_KEY,

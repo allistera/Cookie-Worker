@@ -383,6 +383,105 @@ describe('routing', () => {
     expect(response.status).toBe(204);
   });
 
+  test('POST /ws-ticket issues a single-use hex ticket for the authenticated user', async () => {
+    const issueTicket = vi.fn(async () => true);
+    const getByName = vi.fn(() => ({ issueTicket }));
+    const response = await worker.fetch(
+      request('/ws-ticket', { method: 'POST' }),
+      { ...env, INBOX_HUB: { getByName } },
+      ctx,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    const body = await response.json();
+    expect(body.userId).toBe('user-1');
+    expect(body.ticket).toMatch(/^[0-9a-f]{64}$/);
+    expect(getByName).toHaveBeenCalledWith('user-1');
+    expect(issueTicket).toHaveBeenCalledWith(body.ticket);
+  });
+
+  test('POST /ws-ticket reports 503 when INBOX_HUB is not bound', async () => {
+    const response = await worker.fetch(request('/ws-ticket', { method: 'POST' }), env, ctx);
+    expect(response.status).toBe(503);
+  });
+
+  test('GET /ws validates upgrade, origin, user UUID and ticket before calling INBOX_HUB', async () => {
+    const doFetch = vi.fn(
+      async (/** @type {Request} */ _req) => new Response('upgraded', { status: 200 }),
+    );
+    const getByName = vi.fn(() => ({ fetch: doFetch }));
+    const wsEnv = { ...env, INBOX_HUB: { getByName } };
+    const user = '11111111-1111-1111-1111-111111111111';
+    const ticket = 'a'.repeat(64);
+
+    expect(
+      (
+        await worker.fetch(
+          new Request('https://cookie-web-notifications.example/ws', { method: 'POST' }),
+          wsEnv,
+          ctx,
+        )
+      ).status,
+    ).toBe(405);
+    expect(
+      (
+        await worker.fetch(
+          new Request(`https://cookie-web-notifications.example/ws?user=${user}&ticket=${ticket}`),
+          wsEnv,
+          ctx,
+        )
+      ).status,
+    ).toBe(426);
+    expect(
+      (
+        await worker.fetch(
+          new Request(`https://cookie-web-notifications.example/ws?user=${user}&ticket=${ticket}`, {
+            headers: { Upgrade: 'websocket', Origin: 'https://evil.example.com' },
+          }),
+          wsEnv,
+          ctx,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await worker.fetch(
+          new Request(`https://cookie-web-notifications.example/ws?user=bad&ticket=${ticket}`, {
+            headers: { Upgrade: 'websocket', Origin: PRODUCTION },
+          }),
+          wsEnv,
+          ctx,
+        )
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await worker.fetch(
+          new Request(`https://cookie-web-notifications.example/ws?user=${user}&ticket=short`, {
+            headers: { Upgrade: 'websocket', Origin: PRODUCTION },
+          }),
+          wsEnv,
+          ctx,
+        )
+      ).status,
+    ).toBe(401);
+    expect(getByName).not.toHaveBeenCalled();
+    expect(verifyAccessToken).not.toHaveBeenCalled();
+
+    const ok = await worker.fetch(
+      new Request(`https://cookie-web-notifications.example/ws?user=${user}&ticket=${ticket}`, {
+        headers: { Upgrade: 'websocket', Origin: PRODUCTION },
+      }),
+      wsEnv,
+      ctx,
+    );
+    expect(ok.status).toBe(200);
+    expect(getByName).toHaveBeenCalledWith(user);
+    expect(doFetch).toHaveBeenCalledOnce();
+    expect(doFetch.mock.calls[0][0].url).toBe(`https://inbox-hub/ws?ticket=${ticket}`);
+    expect(verifyAccessToken).not.toHaveBeenCalled();
+  });
+
   test('an unknown path returns 404', async () => {
     const response = await worker.fetch(request('/unknown', { method: 'POST' }), env, ctx);
     expect(response.status).toBe(404);
