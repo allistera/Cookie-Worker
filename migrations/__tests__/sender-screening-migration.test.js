@@ -57,7 +57,7 @@ describe.skipIf(!hasTestDatabase())(
       (SELECT count(*)::int FROM ntfy_notification_events) AS ntfy`;
     }
 
-    it('installs private-channel authorization without altering the managed table', async () => {
+    it('drops private-channel broadcast authorization after migration 0156', async () => {
       await expect(
         sql`ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY`,
       ).rejects.toMatchObject({ code: '42501' });
@@ -72,10 +72,8 @@ describe.skipIf(!hasTestDatabase())(
           await tx`SELECT set_config('realtime.topic', ${topic}, true)`;
           return tx`SELECT extension FROM realtime.messages`;
         });
-      expect(await receive('auth0|owner', `inbox:${OWNER}`)).toEqual([{ extension: 'broadcast' }]);
-      expect(await receive('auth0|owner', `inbox:${OTHER}`)).toEqual([]);
+      expect(await receive('auth0|owner', `inbox:${OWNER}`)).toEqual([]);
       expect(await receive('auth0|other', `inbox:${OWNER}`)).toEqual([]);
-      expect(await receive('auth0|unknown', `inbox:${OWNER}`)).toEqual([]);
       await expect(
         sql.begin(async (tx) => {
           await tx`SET LOCAL ROLE authenticated`;
