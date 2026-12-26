@@ -16,6 +16,6 @@ export const fileRoutes = {
     updateFile(sql, userId, params.id, await body()),
   'DELETE /files/:id': ({ sql, userId, env, params }) =>
     deleteFile(sql, userId, params.id, env, { report: reportWith(env) }),
-  'GET /files/:id/content': ({ sql, userId, env, params }) =>
-    getFileContent(sql, userId, params.id, env),
+  'GET /files/:id/content': ({ sql, userId, env, params, url }) =>
+    getFileContent(sql, userId, params.id, env, url),
 };
