@@ -90,6 +90,22 @@ describe('request performance metrics', () => {
     expect(header).toMatch(/^meili;dur=[\d.]+, hydrate;dur=[\d.]+$/);
   });
 
+  it('passes WebSocket upgrade responses through untouched without reconstructing them', async () => {
+    const upgrade = /** @type {any} */ ({ status: 101, webSocket: {}, headers: new Headers() });
+    const worker = withRequestMetrics(
+      {
+        async fetch() {
+          return upgrade;
+        },
+      },
+      'notifications',
+    );
+    const response = await worker.fetch(new Request('https://x.invalid/ws'), {
+      PERFORMANCE_SAMPLE_RATE: 0,
+    });
+    expect(response).toBe(upgrade);
+  });
+
   it('keeps headers the handler already exposed', async () => {
     const expose = async (value) => {
       const worker = withRequestMetrics(
