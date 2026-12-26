@@ -5,7 +5,13 @@
  * @param {unknown} err
  */
 export function isTransientMeiliError(err) {
-  const error = /** @type {any} */ (err);
+  const raw = /** @type {any} */ (err);
+  // meilisearch wraps errors thrown by a custom httpClient in MeilisearchRequestError.
+  const error =
+    raw?.name === 'MeilisearchRequestError' &&
+    (raw?.cause?.name === 'MeilisearchApiError' || raw?.cause?.name === 'SyntaxError')
+      ? raw.cause
+      : raw;
   if (error?.name === 'MeilisearchRequestError') return true;
   const status = error?.response?.status;
   // Cloudflare's plain-text gateway responses arrive this way too: since
