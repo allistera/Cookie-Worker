@@ -1,0 +1,155 @@
+import { describe, expect, test, vi } from 'vitest';
+import {
+  createMockSql,
+  createResponsesApi,
+  createTasksService,
+  modelAnswer,
+  modelToolCall,
+} from './helpers.js';
+
+vi.mock('cloudflare:workers', () => ({
+  WorkflowEntrypoint: class WorkflowEntrypoint {},
+}));
+
+vi.mock('cloudflare:workflows', () => ({
+  NonRetryableError: class NonRetryableError extends Error {
+    constructor(message) {
+      super(message);
+      this.name = 'NonRetryableError';
+    }
+  },
+}));
+
+vi.mock('../src/sentry.js', () => ({
+  captureHandledException: vi.fn(),
+}));
+
+const { executeWorkflowRun } = await import('../src/workflow.js');
+const { captureHandledException } = await import('../src/sentry.js');
+
+const AUTOMATION = {
+  id: 'automation-1',
+  userId: 'user-1',
+  email: 'owner@example.com',
+  handler: 'agent',
+  instruction: 'Move every overdue task to today.',
+  trigger: { type: 'cron', expression: '0 0 * * *', timeZone: 'Europe/London' },
+};
+
+function stubStep() {
+  /** @type {{name: string, config: any}[]} */
+  const steps = [];
+  const step = {
+    async do(name, configOrCallback, callback) {
+      const fn = typeof configOrCallback === 'function' ? configOrCallback : callback;
+      const config = typeof configOrCallback === 'function' ? undefined : configOrCallback;
+      steps.push({ name, config });
+      return fn();
+    },
+  };
+  return { step, steps };
+}
+
+describe('executeWorkflowRun', () => {
+  test('checkpoints prepare, model turns, tool calls, and outcome with short-lived DB clients', async () => {
+    const sqlClients = [];
+    const openSql = vi.fn(() => {
+      const client = createMockSql([
+        [{ mirrored: 0, own: 1 }],
+        [{ id: 'task-1', dueDate: '2026-11-20' }],
+        [],
+      ]);
+      sqlClients.push(client);
+      return client;
+    });
+    const closeSql = vi.fn(async () => undefined);
+    const tasks = createTasksService();
+    const model = createResponsesApi([
+      { status: 'completed', output: [modelToolCall('call_1', 'cookie_reschedule_overdue_tasks')] },
+      modelAnswer({ succeeded: true, summary: 'Moved 1 overdue task to today.' }),
+    ]);
+    const { step, steps } = stubStep();
+
+    const outcome = await executeWorkflowRun(
+      { automation: AUTOMATION, runId: 'run-1', scheduledAt: '2026-11-28T00:00:00Z' },
+      {
+        HYPERDRIVE: { connectionString: 'postgres://stub' },
+        TASKS: tasks,
+        OPENAI_API_KEY: 'test-key',
+        fetchImpl: model.fetchImpl,
+      },
+      step,
+      { createSql: /** @type {any} */ (openSql), endSql: closeSql },
+    );
+
+    expect(outcome).toEqual({
+      status: 'succeeded',
+      summary: 'Moved 1 overdue task to today.',
+    });
+    expect(steps.map((s) => s.name)).toEqual([
+      'prepare',
+      'model-step-0',
+      'tool-0-0-cookie_reschedule_overdue_tasks',
+      'model-step-1',
+      'record-outcome',
+    ]);
+    // Tool step runs at-most-once so side-effecting actions aren't duplicated on crash.
+    expect(steps[2].config.retries.limit).toBe(0);
+    // Every DB client opened inside a step is closed inside that same step.
+    expect(closeSql).toHaveBeenCalledTimes(openSql.mock.calls.length);
+    expect(tasks.calls).toHaveLength(1);
+  });
+
+  test('fails cleanly without leaking internal errors on non-retryable model rejection', async () => {
+    vi.mocked(captureHandledException).mockReset();
+    const openSql = vi.fn(() => createMockSql([[]]));
+    const closeSql = vi.fn(async () => undefined);
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { error: { code: 'invalid_api_key', message: 'secret detail' } },
+        { status: 401 },
+      ),
+    );
+    const { step, steps } = stubStep();
+
+    const outcome = await executeWorkflowRun(
+      { automation: AUTOMATION, runId: 'run-2', scheduledAt: '2026-11-28T00:00:00Z' },
+      {
+        HYPERDRIVE: { connectionString: 'postgres://stub' },
+        OPENAI_API_KEY: 'test-key',
+        fetchImpl,
+      },
+      step,
+      { createSql: /** @type {any} */ (openSql), endSql: closeSql },
+    );
+
+    expect(outcome).toEqual({ status: 'failed', summary: 'The run failed.' });
+    expect(outcome.summary).not.toContain('secret detail');
+    expect(steps.map((s) => s.name)).toEqual(['prepare', 'model-step-0', 'record-outcome']);
+    expect(captureHandledException).toHaveBeenCalledOnce();
+  });
+
+  test('records a clear user-facing failure when instruction is missing', async () => {
+    const sql = createMockSql([[]]);
+    const openSql = vi.fn(() => sql);
+    const closeSql = vi.fn(async () => undefined);
+    const { step, steps } = stubStep();
+
+    const outcome = await executeWorkflowRun(
+      {
+        automation: { ...AUTOMATION, instruction: '   ' },
+        runId: 'run-3',
+        scheduledAt: '2026-11-28T00:00:00Z',
+      },
+      { HYPERDRIVE: { connectionString: 'postgres://stub' }, OPENAI_API_KEY: 'test-key' },
+      step,
+      { createSql: /** @type {any} */ (openSql), endSql: closeSql },
+    );
+
+    expect(outcome).toEqual({
+      status: 'failed',
+      summary: 'This automation has no AI Task. Add one in its settings.',
+    });
+    expect(steps.map((s) => s.name)).toEqual(['prepare', 'record-outcome']);
+  });
+});
