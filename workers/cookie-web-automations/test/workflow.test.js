@@ -36,6 +36,16 @@ const AUTOMATION = {
   trigger: { type: 'cron', expression: '0 0 * * *', timeZone: 'Europe/London' },
 };
 
+// Workflows rejects a step whose `retries` lacks `limit` or `delay`
+// ("Step config ... is in a invalid format"), even when the limit is 0.
+function assertValidStepConfig(name, config) {
+  if (config?.retries === undefined) return;
+  const { limit, delay } = config.retries;
+  if (typeof limit !== 'number' || delay === undefined) {
+    throw new Error(`WorkflowFatalError: Step config for "${name}" is in a invalid format.`);
+  }
+}
+
 function stubStep() {
   /** @type {{name: string, config: any}[]} */
   const steps = [];
@@ -43,6 +53,7 @@ function stubStep() {
     async do(name, configOrCallback, callback) {
       const fn = typeof configOrCallback === 'function' ? configOrCallback : callback;
       const config = typeof configOrCallback === 'function' ? undefined : configOrCallback;
+      assertValidStepConfig(name, config);
       steps.push({ name, config });
       return fn();
     },
