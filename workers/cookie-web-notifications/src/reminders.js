@@ -115,14 +115,13 @@ export async function browserReminder(sql, userId, body) {
 
 /** @param {import('postgres').Sql} sql @param {any} [env] */
 async function broadcastReminders(sql, env) {
+  if (!env?.INBOX_HUB) return;
   // Repeat unacknowledged pings during the short catch-up window. No
   // calendar or task content leaves the authenticated API.
-  const rows =
-    await sql`SELECT realtime.send(jsonb_build_object('op','REMINDER','event_id',event_id),
-    'inbox-changed', 'inbox:' || user_id::text, true), user_id, event_id
+  const rows = await sql`SELECT user_id, event_id
     FROM active_reminders WHERE shown_at IS NULL
       AND (claimed_until IS NULL OR claimed_until < now())`;
-  if (env?.INBOX_HUB && rows.length > 0) {
+  if (rows.length > 0) {
     await Promise.allSettled(
       rows.map((row) =>
         pushInboxLocal(env, row.user_id, { op: 'REMINDER', event_id: row.event_id }),

@@ -168,28 +168,17 @@ describe.skipIf(!hasTestDatabase())('conditions rules run every action at storag
     const ntfy =
       await sql`SELECT force_notify FROM ntfy_notification_events WHERE message_id = ${id}`;
     expect(ntfy).toEqual([{ force_notify: true }]);
-    const pings = await sql`SELECT payload, event, topic, private FROM realtime.pings`;
-    expect(pings).toEqual([
-      {
-        payload: { op: 'INSERT', event_id: event.event_id },
-        event: 'inbox-changed',
-        topic: `inbox:${owner}`,
-        private: true,
-      },
-    ]);
   });
 
-  it('send_push forces the event the insert trigger already made, without a second ping', async () => {
+  it('send_push forces the event the insert trigger already made', async () => {
     await rule([{ type: 'send_push' }]);
     const id = await message();
     const [before] = await sql`SELECT event_id FROM browser_notification_events`;
-    await sql`TRUNCATE realtime.pings`;
 
     await apply(id);
 
     const events = await sql`SELECT event_id, force_notify FROM browser_notification_events`;
     expect(events).toEqual([{ event_id: before.event_id, force_notify: true }]);
-    expect(await sql`SELECT 1 FROM realtime.pings WHERE payload ? 'event_id'`).toHaveLength(0);
   });
 
   it("mark_done in one rule cancels another rule's snooze", async () => {
@@ -682,34 +671,29 @@ describe.skipIf(!hasTestDatabase())('AI rules and held tasks after classificatio
     const ruleId = await aiRule([{ type: 'send_push' }]);
     const id = await message();
     await sql`DELETE FROM browser_notification_events`;
-    await sql`TRUNCATE realtime.pings`;
 
     await enrich(id, { ...matches(ruleId), spam_verdict: 'spam', spam_score: 0.99 });
 
     expect(await sql`SELECT 1 FROM browser_notification_events`).toHaveLength(0);
-    expect(await sql`SELECT 1 FROM realtime.pings WHERE payload ? 'event_id'`).toHaveLength(0);
   });
 
-  it('AI rule push after the notification was acked adds no second event or ping', async () => {
+  it('AI rule push after the notification was acked adds no second event', async () => {
     const ruleId = await aiRule([{ type: 'send_push' }]);
     const id = await message();
     // The browser acks the trigger's event, which deletes it, while
     // classification is still outstanding.
     await sql`DELETE FROM browser_notification_events WHERE message_id = ${id}`;
-    await sql`TRUNCATE realtime.pings`;
 
     await enrich(id, matches(ruleId));
 
     expect(await sql`SELECT 1 FROM browser_notification_events`).toHaveLength(0);
-    expect(await sql`SELECT 1 FROM realtime.pings WHERE payload ? 'event_id'`).toHaveLength(0);
   });
 
-  it('AI rule push forces the pending event without a second ping', async () => {
+  it('AI rule push forces the pending event', async () => {
     await sql`INSERT INTO ntfy_subscriptions (user_id, topic) VALUES (${owner}, 'topic-1')`;
     const ruleId = await aiRule([{ type: 'send_push' }]);
     const id = await message();
     const [before] = await sql`SELECT event_id FROM browser_notification_events`;
-    await sql`TRUNCATE realtime.pings`;
 
     await enrich(id, matches(ruleId));
 
@@ -719,23 +703,19 @@ describe.skipIf(!hasTestDatabase())('AI rules and held tasks after classificatio
     expect(
       await sql`SELECT force_notify FROM ntfy_notification_events WHERE message_id = ${id}`,
     ).toEqual([{ force_notify: true }]);
-    expect(await sql`SELECT 1 FROM realtime.pings WHERE payload ? 'event_id'`).toHaveLength(0);
   });
 
-  it('AI rule push on a muted thread inserts a forced event and pings', async () => {
+  it('AI rule push on a muted thread inserts a forced event', async () => {
     const ruleId = await aiRule([{ type: 'send_push' }]);
     const thread = await insertThread(sql, { user_id: owner, is_muted: true });
     const id = await message({ thread_id: thread });
     expect(await sql`SELECT 1 FROM browser_notification_events`).toHaveLength(0);
-    await sql`TRUNCATE realtime.pings`;
 
     await enrich(id, matches(ruleId));
 
     const [event] = await sql`
       SELECT event_id, force_notify FROM browser_notification_events WHERE message_id = ${id}`;
     expect(event.force_notify).toBe(true);
-    const pings = await sql`SELECT payload FROM realtime.pings WHERE payload ? 'event_id'`;
-    expect(pings).toEqual([{ payload: { op: 'INSERT', event_id: event.event_id } }]);
   });
 
   it('AI rule category replaces the classifier pick', async () => {

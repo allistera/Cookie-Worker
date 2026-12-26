@@ -34,10 +34,10 @@ describe.skipIf(!hasTestDatabase())('the full migration chain', () => {
   });
 
   it('took the Supabase-only branches, against the Supabase stand-ins', async () => {
-    // 0105 adds the Realtime policy only where auth.jwt() and realtime.messages exist.
+    // 0156 drops the Realtime broadcast policy and helper added by 0105.
     const policies = await sql`
       SELECT policyname FROM pg_policies WHERE schemaname = 'realtime' AND tablename = 'messages'`;
-    expect(policies.map((row) => row.policyname)).toContain('cookie_inbox_broadcast_receive');
+    expect(policies.map((row) => row.policyname)).not.toContain('cookie_inbox_broadcast_receive');
     const [vector] = await sql`
       SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
       WHERE e.extname = 'vector'`;

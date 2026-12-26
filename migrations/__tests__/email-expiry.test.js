@@ -339,23 +339,6 @@ describe.skipIf(!hasTestDatabase())('email expiry on PostgreSQL', () => {
     expect(await expiresAt(message)).toBe(daysAgo(6));
   });
 
-  it('tells the owner’s other tabs about a Keep and a deletion, not about its own bookkeeping', async () => {
-    const pings = async () => {
-      const rows = await sql`DELETE FROM realtime.pings RETURNING topic`;
-      return rows.map((row) => row.topic);
-    };
-    const message = await arrive({ armed: null });
-    await pings();
-    await sweep();
-    expect(await pings()).toEqual([]);
-    await patchMessage(sql, owner, { id: message.id, is_kept: true });
-    expect(await pings()).toEqual([`inbox:${owner}`]);
-    await arrive();
-    await pings();
-    await sweep();
-    expect(await pings()).toEqual([`inbox:${owner}`]);
-  });
-
   it('skips mail being changed as it runs, then respects the change', async () => {
     const message = await arrive();
     await sql.begin(async (tx) => {

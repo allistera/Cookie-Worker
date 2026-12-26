@@ -57,7 +57,7 @@ describe.skipIf(!hasTestDatabase())(
       (SELECT count(*)::int FROM ntfy_notification_events) AS ntfy`;
     }
 
-    it('installs private-channel authorization without altering the managed table', async () => {
+    it('drops private-channel broadcast authorization after migration 0156', async () => {
       await expect(
         sql`ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY`,
       ).rejects.toMatchObject({ code: '42501' });
@@ -72,10 +72,8 @@ describe.skipIf(!hasTestDatabase())(
           await tx`SELECT set_config('realtime.topic', ${topic}, true)`;
           return tx`SELECT extension FROM realtime.messages`;
         });
-      expect(await receive('auth0|owner', `inbox:${OWNER}`)).toEqual([{ extension: 'broadcast' }]);
-      expect(await receive('auth0|owner', `inbox:${OTHER}`)).toEqual([]);
+      expect(await receive('auth0|owner', `inbox:${OWNER}`)).toEqual([]);
       expect(await receive('auth0|other', `inbox:${OWNER}`)).toEqual([]);
-      expect(await receive('auth0|unknown', `inbox:${OWNER}`)).toEqual([]);
       await expect(
         sql.begin(async (tx) => {
           await tx`SET LOCAL ROLE authenticated`;
@@ -108,7 +106,7 @@ describe.skipIf(!hasTestDatabase())(
       expect(await alerts()).toEqual([{ browser: 1, ntfy: 1 }]);
       expect(await sql`SELECT count(*)::int AS count FROM messages`).toEqual([{ count: 1 }]);
     });
-    it('withholds unknown and blocked arrivals before notification exposure without hiding refresh pings', async () => {
+    it('withholds unknown and blocked arrivals before notification exposure', async () => {
       await enable();
       await decide('blocked@example.com', 'blocked');
       const unknown = await arrive({ archived: true });
@@ -121,9 +119,6 @@ describe.skipIf(!hasTestDatabase())(
       });
       expect(blocked).toMatchObject({ screening_status: 'blocked', auto_reply_suppressed: true });
       expect(await alerts()).toEqual([{ browser: 0, ntfy: 0 }]);
-      const pings = await sql`SELECT payload FROM realtime.pings`;
-      expect(pings).toHaveLength(2);
-      expect(pings.every((row) => !row.payload.event_id)).toBe(true);
     });
     it('recognizes only exact accepted addresses and keeps independent spam/archive state', async () => {
       await enable();
@@ -170,7 +165,6 @@ describe.skipIf(!hasTestDatabase())(
       });
       expect(await alerts()).toEqual([{ browser: 0, ntfy: 0 }]);
       expect((await arrive()).screening_status).toBe('held');
-      expect(await sql`SELECT count(*)::int AS count FROM realtime.pings`).toEqual([{ count: 3 }]);
     });
     it('applies a domain decision to the domain and its subdomains, not lookalikes', async () => {
       await enable();
@@ -223,28 +217,6 @@ describe.skipIf(!hasTestDatabase())(
         );
       }
     });
-    it('pings once per affected user for a multi-row UPDATE or DELETE', async () => {
-      await arrive();
-      await arrive();
-      await arrive({ user: OTHER });
-      await sql`TRUNCATE realtime.pings`;
-      await sql`UPDATE messages SET is_unread = false`;
-      await sql`DELETE FROM messages WHERE user_id = ${OWNER}`;
-      await sql`UPDATE messages SET is_unread = true WHERE false`;
-      const pings = await sql`SELECT payload->>'op' AS op FROM realtime.pings ORDER BY 1`;
-      expect(pings.map((row) => row.op)).toEqual(['DELETE', 'UPDATE', 'UPDATE']);
-      expect(
-        await sql`SELECT count(*)::int AS count FROM realtime.pings WHERE payload <> jsonb_build_object('op', payload->>'op')`,
-      ).toEqual([{ count: 0 }]);
-    });
-    it('sends no ping for an UPDATE that only restamps search_indexed_at', async () => {
-      const message = await arrive();
-      await sql`TRUNCATE realtime.pings`;
-      await sql`UPDATE messages SET search_indexed_at = now() WHERE id = ${message.id}`;
-      expect(await sql`SELECT count(*)::int AS count FROM realtime.pings`).toEqual([{ count: 0 }]);
-      await sql`UPDATE messages SET search_indexed_at = now(), is_unread = false WHERE id = ${message.id}`;
-      expect(await sql`SELECT count(*)::int AS count FROM realtime.pings`).toEqual([{ count: 1 }]);
-    });
     // 0090 dropped the resolver's SET search_path so the planner could inline
     // it; 0109 pinned it again as hardening, undoing that; 0140 drops it again
     // with every name in the body qualified instead (tests below).
@@ -265,19 +237,6 @@ describe.skipIf(!hasTestDatabase())(
         folder_index: true,
         config: null,
       });
-    });
-    it('pings for a body change alongside an indexing stamp, but skips stamp-only writes', async () => {
-      const message = await arrive();
-      await sql`TRUNCATE realtime.pings`;
-      await sql`UPDATE messages SET search_indexed_at = now() WHERE id = ${message.id}`;
-      expect(await sql`SELECT * FROM realtime.pings`).toHaveLength(0);
-      await sql`UPDATE messages SET body_text = repeat('large body', 10000), search_indexed_at = now() + interval '1 second' WHERE id = ${message.id}`;
-      expect(await sql`SELECT * FROM realtime.pings`).toHaveLength(1);
-      expect((await sql`SELECT private FROM realtime.pings`)[0].private).toBe(true);
-      await sql`TRUNCATE realtime.pings`;
-      await sql`UPDATE messages SET body_html = '<b>changed</b>', search_indexed_at = now() + interval '2 seconds' WHERE id = ${message.id}`;
-      expect(await sql`SELECT * FROM realtime.pings`).toHaveLength(1);
-      expect((await sql`SELECT private FROM realtime.pings`)[0].private).toBe(true);
     });
     // The plan of the first statement run(tag) sends: tag explains it instead
     // of running it, then stops run there.

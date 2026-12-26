@@ -414,9 +414,7 @@ function ruleTimeZone(value) {
  * Marks the message's notification events to get through thread mutes and
  * category notification settings, creating them if the insert trigger skipped
  * them (a muted thread). Never for sent, archived, deleted or snoozed mail;
- * the notification queries still drop spam and blocked senders. A newly
- * created browser event gets the realtime ping the trigger would have sent,
- * and a failing ping never fails the transaction.
+ * the notification queries still drop spam and blocked senders.
  *
  * After classification (enriching) a missing browser event on an unmuted
  * thread is not recreated: the trigger made one, and the browser acking it
@@ -466,24 +464,5 @@ async function forcePush(tx, userId, messageUuid, enriching) {
     SELECT ${userId}, ${messageUuid}, true
     WHERE EXISTS (SELECT 1 FROM ntfy_subscriptions WHERE user_id = ${userId} AND enabled)
     ON CONFLICT (message_id) DO UPDATE SET force_notify = true
-  `;
-  if (!event.inserted) return;
-  // A DO block takes no parameters, so the ids travel as transaction-local
-  // settings.
-  await tx`
-    SELECT set_config('cookie.rule_push_event', ${event.event_id}::text, true),
-           set_config('cookie.rule_push_user', ${userId}::text, true)
-  `;
-  await tx`
-    DO $$
-    BEGIN
-      PERFORM realtime.send(
-        jsonb_build_object('op', 'INSERT', 'event_id',
-          current_setting('cookie.rule_push_event')::uuid),
-        'inbox-changed', 'inbox:' || current_setting('cookie.rule_push_user'), true
-      );
-    EXCEPTION WHEN OTHERS THEN NULL;
-    END
-    $$
   `;
 }
