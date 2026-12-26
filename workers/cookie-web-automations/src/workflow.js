@@ -26,8 +26,9 @@ const MODEL_STEP_RETRY = /** @type {const} */ ({
 
 // Tool calls are not guaranteed idempotent (creating tasks, events, or acting
 // on connected MCP servers), so avoid automatic duplicate execution on crash.
+// Workflows refuses `retries` without a `delay`, even with no retries to space.
 const TOOL_STEP_RETRY = /** @type {const} */ ({
-  retries: { limit: 0 },
+  retries: { limit: 0, delay: '1 second' },
   timeout: '3 minutes',
 });
 
