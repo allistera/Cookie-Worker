@@ -36,7 +36,11 @@ export function withRequestMetrics(worker, service) {
       labelRequestSpan(request);
       const start = performance.now();
       const response = await worker.fetch(request, env, ctx);
-      if (request.method === 'OPTIONS') return response;
+      // WebSocket upgrades return status 101 with an attached webSocket;
+      // reconstructing a Response with status < 200 throws RangeError.
+      if (request.method === 'OPTIONS' || response.status === 101 || response.webSocket) {
+        return response;
+      }
       const duration = performance.now() - start;
       const headers = new Headers(response.headers);
       const stages = headers.get('Server-Timing');
