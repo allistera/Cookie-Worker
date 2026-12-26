@@ -50,6 +50,13 @@
       "secret_name": "MEILISEARCH_API_KEY",
     },
   ],
+  // Private Workers VPC route through the `cookie-meilisearch` Tunnel.
+  "vpc_services": [
+    {
+      "binding": "MEILISEARCH_VPC",
+      "service_id": "01a2b272-ee7e-7f71-a4ce-580e45518672",
+    },
+  ],
   "vars": {
     // Auth0 domain/audience are public identifiers, already shipped in
     // Cookie-Web's own client bundle (VITE_AUTH0_DOMAIN/VITE_AUTH0_AUDIENCE)

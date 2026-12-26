@@ -1,5 +1,4 @@
-import { Meilisearch } from 'meilisearch';
-import { escapeFilter, meiliAvailable } from '../../../../shared/meili.js';
+import { createMeiliClient, escapeFilter, meiliAvailable } from '../../../../shared/meili.js';
 import { DOCUMENTS_INDEX } from '../../../../shared/meili/documents.js';
 import { validId } from '../../../../shared/pagination.js';
 
@@ -8,13 +7,7 @@ import { validId } from '../../../../shared/pagination.js';
 async function similarIds(env, userId, documentId, client) {
   if (!meiliAvailable(env)) return [];
   try {
-    const search =
-      client ??
-      new Meilisearch({
-        host: env.MEILISEARCH_URL,
-        apiKey: env.MEILISEARCH_API_KEY,
-        timeout: 1500,
-      });
+    const search = client ?? createMeiliClient(env, { timeout: 1500 });
     const result = await search.index(DOCUMENTS_INDEX.name).searchSimilarDocuments({
       id: documentId,
       embedder: 'default',

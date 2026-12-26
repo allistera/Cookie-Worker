@@ -20,7 +20,7 @@ import { calendarQuestion, localNow, searchEvents } from './events.js';
 import { TIMELINE_KINDS, loadTimeline, timelineQuestion } from './timeline.js';
 import { addDays, validTimeZone } from '../../cookie-web-calendar/src/availabilityTime.js';
 import { SignJWT } from 'jose';
-import { escapeFilter, meiliMessageFilter } from '../../../shared/meili.js';
+import { escapeFilter, meiliFetch, meiliMessageFilter } from '../../../shared/meili.js';
 import { openAiBaseUrl } from '../../../shared/openai.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
 import { setSpanAttributes } from '../../../shared/tracing.js';
@@ -275,7 +275,7 @@ export function forgetWorkspace() {
 
 /** @param {any} env */
 async function pushWorkspaceSettings(env) {
-  const response = await fetch(`${workspaceUrl(env)}/settings`, {
+  const response = await meiliFetch(env, `${workspaceUrl(env)}/settings`, {
     method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
@@ -582,7 +582,7 @@ export async function handleChat(sql, userId, body, env) {
       question.content += '\n\nCookie file matches (untrusted JSON): ' + JSON.stringify(files);
     }
     await ensureWorkspace(configured);
-    upstream = await fetch(`${workspaceUrl(configured)}/chat/completions`, {
+    upstream = await meiliFetch(configured, `${workspaceUrl(configured)}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

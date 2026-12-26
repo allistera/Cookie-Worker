@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockMeili } from './meiliClient.js';
+import { isTransientMeiliError } from '../meiliErrors.js';
 import {
   MESSAGES_INDEX,
   addDocuments,
   configureIndex,
+  createMeiliClient,
   deleteDocuments,
   failedTasksSince,
   federatedSearch,
   hybridSearch,
+  meiliFetch,
   meiliMessageFilter,
 } from '../meili.js';
 import { DOCUMENTS_INDEX } from '../meili/documents.js';
@@ -757,5 +760,57 @@ describe('failedTasksSince', () => {
   it('returns only the total when nothing failed', async () => {
     const { client } = createMockTasks({ total: 0, results: [] });
     expect(await failedTasksSince(ENV, since, client)).toEqual({ total: 0 });
+  });
+});
+
+describe('Workers VPC Meilisearch transport', () => {
+  it('rewrites https to http and routes through MEILISEARCH_VPC', async () => {
+    const vpcFetch = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+    const env = { ...ENV, MEILISEARCH_VPC: { fetch: vpcFetch } };
+
+    const response = await meiliFetch(env, 'https://meili.test/health', { method: 'GET' });
+
+    expect(response.status).toBe(200);
+    expect(vpcFetch).toHaveBeenCalledOnce();
+    const [calledUrl, calledInit] = /** @type {any} */ (vpcFetch.mock.calls[0]);
+    expect(calledUrl.href).toBe('http://meili.test/health');
+    expect(calledInit).toEqual({ method: 'GET' });
+  });
+
+  it('parses JSON, handles 204, and throws typed Meilisearch errors via VPC', async () => {
+    const vpcFetch = vi.fn();
+    const client = createMeiliClient({ ...ENV, MEILISEARCH_VPC: { fetch: vpcFetch } });
+
+    vpcFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ status: 'available' }), { status: 200 }),
+    );
+    expect(await client.health()).toEqual({ status: 'available' });
+
+    vpcFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    expect(await client.httpRequest.delete({ path: 'indexes/messages' })).toBeUndefined();
+
+    vpcFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'missing', code: 'index_not_found' }), {
+        status: 404,
+      }),
+    );
+    const notFoundErr = await client.getIndex('missing').catch((error) => error);
+    expect(notFoundErr.name).toBe('MeilisearchRequestError');
+    expect(notFoundErr.cause?.name).toBe('MeilisearchApiError');
+    expect(notFoundErr.cause?.cause?.code).toBe('index_not_found');
+    expect(isTransientMeiliError(notFoundErr)).toBe(false);
+
+    vpcFetch.mockResolvedValueOnce(new Response('Bad Gateway', { status: 502 }));
+    const gatewayErr = await client.getIndex('messages').catch((error) => error);
+    expect(isTransientMeiliError(gatewayErr)).toBe(true);
+
+    vpcFetch.mockResolvedValueOnce(new Response('not json', { status: 200 }));
+    const badJsonErr = await client.getIndex('messages').catch((error) => error);
+    expect(isTransientMeiliError(badJsonErr)).toBe(false);
+
+    vpcFetch.mockRejectedValueOnce(new TypeError('tunnel down'));
+    const networkErr = await client.getIndex('messages').catch((error) => error);
+    expect(networkErr.name).toBe('MeilisearchRequestError');
+    expect(isTransientMeiliError(networkErr)).toBe(true);
   });
 });

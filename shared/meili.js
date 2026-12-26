@@ -1,7 +1,9 @@
-import { Meilisearch } from 'meilisearch';
+import { Meilisearch, MeilisearchApiError } from 'meilisearch';
 import { isTransientMeiliError } from './meiliErrors.js';
 
 export { MESSAGES_INDEX } from './meili/messages.js';
+
+const MEILI_VPC_BASE_URL = 'http://meilisearch:7700';
 
 /**
  * Checks whether Meilisearch is configured for this environment. Used
@@ -12,7 +14,7 @@ export { MESSAGES_INDEX } from './meili/messages.js';
  * @returns {boolean}
  */
 export function meiliAvailable(env) {
-  return Boolean(env.MEILISEARCH_URL && env.MEILISEARCH_API_KEY);
+  return Boolean((env.MEILISEARCH_VPC || env.MEILISEARCH_URL) && env.MEILISEARCH_API_KEY);
 }
 
 // Folder predicates. This is the ground truth for folder-filter semantics —
@@ -117,15 +119,68 @@ export function meiliMessageFilter(filters = {}) {
 const MEILI_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
+ * Calls Meilisearch through the private Workers VPC binding when present,
+ * rewriting the scheme to `http:` so plaintext `http_port: 7700` is used.
+ *
+ * @param {any} env
+ * @param {RequestInfo | URL} input
+ * @param {RequestInit} [init]
+ * @returns {Promise<Response>}
+ */
+export function meiliFetch(env, input, init) {
+  if (!env.MEILISEARCH_VPC) return fetch(input, init);
+  const url = input instanceof URL ? new URL(input.href) : new URL(String(input));
+  url.protocol = 'http:';
+  return env.MEILISEARCH_VPC.fetch(url, init);
+}
+
+/** @param {any} env */
+function meiliHttpClient(env) {
+  return async (
+    /** @type {Parameters<typeof fetch>[0]} */ input,
+    /** @type {Parameters<typeof fetch>[1]} */ init,
+  ) => {
+    const response = await meiliFetch(env, input, init);
+    const text = await response.text();
+    let parsed;
+    try {
+      parsed = text === '' ? undefined : JSON.parse(text);
+    } catch (error) {
+      throw response.ok ? error : new MeilisearchApiError(response);
+    }
+    if (!response.ok) throw new MeilisearchApiError(response, parsed);
+    return parsed;
+  };
+}
+
+/**
+ * @param {any} env
+ * @param {{timeout?: number}} [options]
+ * @returns {Meilisearch}
+ */
+export function createMeiliClient(env, options = {}) {
+  const timeout = options.timeout ?? MEILI_REQUEST_TIMEOUT_MS;
+  if (!env.MEILISEARCH_VPC) {
+    return new Meilisearch({
+      host: env.MEILISEARCH_URL,
+      apiKey: env.MEILISEARCH_API_KEY,
+      timeout,
+    });
+  }
+  return new Meilisearch({
+    host: env.MEILISEARCH_URL || MEILI_VPC_BASE_URL,
+    apiKey: env.MEILISEARCH_API_KEY,
+    timeout,
+    httpClient: meiliHttpClient(env),
+  });
+}
+
+/**
  * @param {any} env
  * @returns {Meilisearch}
  */
 function getClient(env) {
-  return new Meilisearch({
-    host: env.MEILISEARCH_URL,
-    apiKey: env.MEILISEARCH_API_KEY,
-    timeout: MEILI_REQUEST_TIMEOUT_MS,
-  });
+  return createMeiliClient(env);
 }
 
 /**
