@@ -251,6 +251,124 @@ describe('read-only feed HTTP behaviour', () => {
   });
 });
 
+describe('edge-cached feed responses', () => {
+  function fakeCache() {
+    const store = new Map();
+    const cache = /** @type {any} */ ({
+      match: vi.fn(async (req) => store.get(req.url)?.clone()),
+      put: vi.fn(async (req, res) => {
+        store.set(req.url, res.clone());
+      }),
+    });
+    return { store, cache };
+  }
+
+  it('caches serialized feeds under a non-token key while keeping client headers private', async () => {
+    const { store, cache } = fakeCache();
+    const pending = [];
+    const meta = { calendarId, calendarName: 'Work', eventCount: 1, version: 'v1' };
+    const sql = vi
+      .fn()
+      .mockResolvedValueOnce([meta])
+      .mockResolvedValueOnce([event])
+      .mockResolvedValueOnce([meta]);
+
+    const first = await readCalendarFeed(sql, request(), {
+      cache,
+      waitUntil: (promise) => pending.push(promise),
+    });
+    await Promise.all(pending);
+
+    expect(first.status).toBe(200);
+    expect(first.headers.get('Cache-Control')).toBe('private, no-cache, must-revalidate');
+    expect(first.headers.get('CDN-Cache-Control')).toBe('no-store');
+    const etag = first.headers.get('ETag');
+    const body = await first.text();
+    expect(body).toContain('SUMMARY:Planning');
+    expect(sql).toHaveBeenCalledTimes(2);
+
+    const [storedKey] = [...store.keys()];
+    expect(storedKey).toBe(`https://calendar-feed-cache.internal/v1/${calendarId}/v1`);
+    expect(storedKey).not.toContain(token);
+    expect(store.get(storedKey).headers.get('Cache-Control')).toBe('public, max-age=300');
+
+    // Second request only runs the fingerprint query and reuses the cached .ics.
+    const second = await readCalendarFeed(sql, request(), { cache });
+    expect(second.status).toBe(200);
+    expect(second.headers.get('ETag')).toBe(etag);
+    expect(second.headers.get('Cache-Control')).toBe('private, no-cache, must-revalidate');
+    expect(second.headers.get('CDN-Cache-Control')).toBe('no-store');
+    expect(await second.text()).toBe(body);
+    expect(sql).toHaveBeenCalledTimes(3);
+
+    // Conditional 304 and HEAD also reuse the cache without loading events.
+    sql.mockResolvedValueOnce([meta]);
+    const notModified = await readCalendarFeed(
+      sql,
+      request('GET', undefined, { 'If-None-Match': `W/${etag}` }),
+      { cache },
+    );
+    expect(notModified.status).toBe(304);
+    expect(await notModified.text()).toBe('');
+
+    sql.mockResolvedValueOnce([meta]);
+    const head = await readCalendarFeed(sql, request('HEAD'), { cache });
+    expect(head.status).toBe(200);
+    expect(head.headers.get('ETag')).toBe(etag);
+    expect(await head.text()).toBe('');
+    expect(sql).toHaveBeenCalledTimes(5);
+  });
+
+  it('rejects revoked tokens and oversized feeds before reading cache', async () => {
+    const { store, cache } = fakeCache();
+    store.set(
+      `https://calendar-feed-cache.internal/v1/${calendarId}/v1`,
+      new Response('BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n', {
+        headers: { ETag: '"etag"', 'Content-Type': 'text/calendar; charset=utf-8' },
+      }),
+    );
+
+    const revoked = await readCalendarFeed(
+      database(),
+      request('GET', undefined, { 'If-None-Match': '"etag"' }),
+      {
+        cache,
+      },
+    );
+    expect(revoked.status).toBe(404);
+    expect(cache.match).not.toHaveBeenCalled();
+
+    const oversized = await readCalendarFeed(
+      database([{ calendarId, calendarName: 'Work', eventCount: 10_001, version: null }]),
+      request(),
+      { cache },
+    );
+    expect(oversized.status).toBe(503);
+    expect(cache.match).not.toHaveBeenCalled();
+  });
+
+  it('skips the events query for empty calendars and misses when version changes', async () => {
+    const { store, cache } = fakeCache();
+    const emptySql = database([{ calendarId, calendarName: 'Work', eventCount: 0, version: 'e1' }]);
+    const empty = await readCalendarFeed(emptySql, request(), { cache });
+    expect(empty.status).toBe(200);
+    expect(await empty.text()).not.toContain('BEGIN:VEVENT');
+    expect(emptySql).toHaveBeenCalledTimes(1);
+
+    const updatedSql = vi
+      .fn()
+      .mockResolvedValueOnce([
+        { calendarId, calendarName: 'Renamed', eventCount: 1, version: 'v2' },
+      ])
+      .mockResolvedValueOnce([{ ...event, calendarName: 'Renamed', title: 'Updated' }]);
+    const updated = await readCalendarFeed(updatedSql, request(), { cache });
+    expect(updated.status).toBe(200);
+    expect(await updated.text()).toContain('SUMMARY:Updated');
+    expect(updatedSql).toHaveBeenCalledTimes(2);
+    expect(store.has(`https://calendar-feed-cache.internal/v1/${calendarId}/v2`)).toBe(true);
+  });
+});
+
 it('exports the first matching weekday, cadence and original skipped wall time', () => {
   const text = serializeCalendar('Work', [
     { ...event, recurrenceRule: 'MONTHLY;BYDAY=-1FR', excludedDates: ['2026-03-27'] },

@@ -9,7 +9,8 @@
 // Shared because every Worker that Cookie-Web's SPA calls directly (rather
 // than server-to-server over a bearer token) needs the exact same check.
 
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
+import { cacheKey, edgeCache, safeCacheMatch, safeCachePut } from './edge-cache.js';
 import { internalCaller } from './internal-identity.js';
 
 // Bounded in-memory cache for issuer JWKS endpoints. Auth0 is the only
@@ -19,6 +20,45 @@ const MAX_CACHED_JWKS = 4;
 const jwksByIssuer = new Map();
 // jose refetches after 10 minutes by default; an unknown `kid` still forces a reload.
 const JWKS_CACHE_MAX_AGE_MS = 60 * 60 * 1000;
+const JWKS_EDGE_CACHE_SECONDS = JWKS_CACHE_MAX_AGE_MS / 1000;
+
+/**
+ * Wraps JWKS fetches with Cloudflare's edge cache (`caches.default`) so cold
+ * isolates in the same colo reuse signing keys instead of fetching Auth0.
+ *
+ * A key set served from the edge cache flips `servedFromCache` so any later
+ * reload triggered by `jose` (expiry or an unknown `kid` during key rotation)
+ * bypasses the edge cache and refreshes directly from the issuer.
+ */
+function createJwksFetch() {
+  let servedFromCache = false;
+  /** @param {string} url @param {RequestInit} [init] */
+  return async (url, init) => {
+    const cache = edgeCache();
+    const key = cache ? cacheKey(url) : null;
+    if (cache && key && !servedFromCache) {
+      const cached = await safeCacheMatch(cache, key);
+      if (cached && cached.status === 200) {
+        servedFromCache = true;
+        return cached;
+      }
+    }
+    const response = await fetch(url, init);
+    if (response.status !== 200) return response;
+    servedFromCache = false;
+    if (!cache || !key) return response;
+    const body = await response.text();
+    const clean = new Response(body, {
+      status: 200,
+      headers: {
+        'Content-Type': response.headers.get('Content-Type') || 'application/json',
+        'Cache-Control': `public, max-age=${JWKS_EDGE_CACHE_SECONDS}`,
+      },
+    });
+    await safeCachePut(cache, key, clean.clone());
+    return clean;
+  };
+}
 
 // Verified subject -> provisioned mailbox, per isolate. The users row is one
 // row that changes only when a mailbox is provisioned or removed, yet every
@@ -119,6 +159,7 @@ export async function verifyAccessToken(request, env, sql, overrides = {}) {
     if (!keySet) {
       keySet = createRemoteJWKSet(new URL(`${issuer}.well-known/jwks.json`), {
         cacheMaxAge: JWKS_CACHE_MAX_AGE_MS,
+        [customFetch]: createJwksFetch(),
       });
       if (jwksByIssuer.size >= MAX_CACHED_JWKS) {
         const oldest = jwksByIssuer.keys().next().value;

@@ -1,3 +1,4 @@
+import { cacheKey, edgeCache, safeCacheMatch, safeCachePut } from '../../../shared/edge-cache.js';
 import { validId } from '../../../shared/pagination.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
@@ -7,6 +8,8 @@ import { expandEventsPage, parseRecurrenceRule } from './recurrence.js';
 export const FEED_PATH = '/calendar-feed.ics';
 const TOKEN_RE = /^[0-9a-f]{64}$/;
 const MAX_EVENTS = 10_000;
+const FEED_CACHE_MAX_AGE_SECONDS = 300;
+const FEED_CACHE_ORIGIN = 'https://calendar-feed-cache.internal/v1';
 const encoder = new TextEncoder();
 const privateHeaders = {
   'Cache-Control': 'no-store',
@@ -188,44 +191,7 @@ export function serializeCalendar(name, events) {
   );
 }
 
-// No browser session is required: possession of this single-calendar token
-// grants read access only. Never pass the URL/token to logs or error reports.
-export async function readCalendarFeed(sql, request) {
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return json({ error: 'Method not allowed' }, 405, { Allow: 'GET, HEAD' });
-  }
-  const token = new URL(request.url).searchParams.get('token') ?? '';
-  if (!TOKEN_RE.test(token)) return new Response(null, { status: 404, headers: privateHeaders });
-  const tokenHash = await digest(token);
-  // Authentication, calendar metadata and events share one database snapshot.
-  // An empty calendar still has one row through the LEFT JOIN. No UI range,
-  // recurrence expansion, imported feed, or Google overlay enters the export.
-  const rows = await sql`
-    SELECT c.name AS "calendarName", ce.id, ce.title, ce.description, ce.location,
-           ce.event_date AS date, ce.start_time AS start, ce.duration_minutes AS duration,
-           ce.all_day AS "allDay", ce.recurrence_rule AS "recurrenceRule", ce.excluded_dates AS "excludedDates",
-           ce.updated_at AS "updatedAt"
-    FROM calendar_feeds f
-    JOIN calendars c ON c.id = f.calendar_id AND c.user_id = f.user_id
-    LEFT JOIN calendar_events ce ON ce.calendar = c.id AND ce.user_id = c.user_id
-    WHERE f.token_hash = ${tokenHash} AND c.subscription_url IS NULL
-    ORDER BY ce.id
-    LIMIT ${MAX_EVENTS + 1}
-  `;
-  if (!rows.length) return new Response(null, { status: 404, headers: privateHeaders });
-  // Never publish a truncated calendar: clients may interpret omissions as
-  // deletions. Keep work bounded and ask the client to retry instead.
-  if (rows.length > MAX_EVENTS) {
-    return new Response(null, {
-      status: 503,
-      headers: { ...privateHeaders, 'Retry-After': '3600' },
-    });
-  }
-  const content = serializeCalendar(
-    rows[0].calendarName,
-    rows.filter((row) => row.id),
-  );
-  const etag = `"${await digest(content)}"`;
+function feedResponse(request, content, etag) {
   const headers = {
     ...privateHeaders,
     'Cache-Control': 'private, no-cache, must-revalidate',
@@ -240,4 +206,134 @@ export async function readCalendarFeed(sql, request) {
     return new Response(null, { status: 304, headers });
   }
   return new Response(request.method === 'HEAD' ? null : content, { headers });
+}
+
+function fetchFeedRows(sql, tokenHash) {
+  // Authentication, calendar metadata and events share one database snapshot.
+  // An empty calendar still has one row through the LEFT JOIN. No UI range,
+  // recurrence expansion, imported feed, or Google overlay enters the export.
+  return sql`
+    SELECT c.name AS "calendarName", ce.id, ce.title, ce.description, ce.location,
+           ce.event_date AS date, ce.start_time AS start, ce.duration_minutes AS duration,
+           ce.all_day AS "allDay", ce.recurrence_rule AS "recurrenceRule", ce.excluded_dates AS "excludedDates",
+           ce.updated_at AS "updatedAt"
+    FROM calendar_feeds f
+    JOIN calendars c ON c.id = f.calendar_id AND c.user_id = f.user_id
+    LEFT JOIN calendar_events ce ON ce.calendar = c.id AND ce.user_id = c.user_id
+    WHERE f.token_hash = ${tokenHash} AND c.subscription_url IS NULL
+    ORDER BY ce.id
+    LIMIT ${MAX_EVENTS + 1}
+  `;
+}
+
+// Validates the bearer token and fingerprints the bounded event set in one
+// small row so unchanged polls can reuse the serialized .ics from caches.default
+// without transferring or re-folding up to MAX_EVENTS rows.
+function fetchFeedFingerprint(sql, tokenHash) {
+  return sql`
+    WITH feed AS (
+      SELECT c.id, c.name, c.user_id
+      FROM calendar_feeds f
+      JOIN calendars c ON c.id = f.calendar_id AND c.user_id = f.user_id
+      WHERE f.token_hash = ${tokenHash} AND c.subscription_url IS NULL
+    ),
+    events AS (
+      SELECT ce.id, ce.updated_at, ce.title, ce.description, ce.location,
+             ce.event_date, ce.start_time, ce.duration_minutes, ce.all_day,
+             ce.recurrence_rule, ce.excluded_dates
+      FROM feed
+      JOIN calendar_events ce ON ce.calendar = feed.id AND ce.user_id = feed.user_id
+      ORDER BY ce.id
+      LIMIT ${MAX_EVENTS + 1}
+    )
+    SELECT feed.id AS "calendarId",
+           feed.name AS "calendarName",
+           (SELECT count(*)::int FROM events) AS "eventCount",
+           CASE WHEN (SELECT count(*) FROM events) <= ${MAX_EVENTS}
+             THEN encode(sha256(convert_to(jsonb_build_array(
+               feed.id, feed.name,
+               COALESCE((SELECT jsonb_agg(jsonb_build_array(
+                 e.id, e.updated_at, e.title, e.description, e.location,
+                 e.event_date, e.start_time, e.duration_minutes, e.all_day,
+                 e.recurrence_rule, e.excluded_dates
+               ) ORDER BY e.id) FROM events e), '[]'::jsonb)
+             )::text, 'UTF8')), 'hex')
+           END AS version
+    FROM feed
+  `;
+}
+
+// No browser session is required: possession of this single-calendar token
+// grants read access only. Never pass the URL/token to logs, errors, or cache keys.
+export async function readCalendarFeed(sql, request, options = {}) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return json({ error: 'Method not allowed' }, 405, { Allow: 'GET, HEAD' });
+  }
+  const token = new URL(request.url).searchParams.get('token') ?? '';
+  if (!TOKEN_RE.test(token)) return new Response(null, { status: 404, headers: privateHeaders });
+  const tokenHash = await digest(token);
+  const cache = options.cache === undefined ? edgeCache() : options.cache;
+
+  if (cache) {
+    const [meta] = await fetchFeedFingerprint(sql, tokenHash);
+    if (!meta) return new Response(null, { status: 404, headers: privateHeaders });
+    if (meta.eventCount > MAX_EVENTS) {
+      return new Response(null, {
+        status: 503,
+        headers: { ...privateHeaders, 'Retry-After': '3600' },
+      });
+    }
+    const key = cacheKey(`${FEED_CACHE_ORIGIN}/${meta.calendarId}/${meta.version}`);
+    const cached = await safeCacheMatch(cache, key);
+    if (cached) {
+      const cachedEtag = cached.headers.get('ETag');
+      if (cachedEtag) return feedResponse(request, await cached.text(), cachedEtag);
+    }
+
+    let content;
+    if (meta.eventCount === 0) {
+      content = serializeCalendar(meta.calendarName, []);
+    } else {
+      const rows = await fetchFeedRows(sql, tokenHash);
+      if (!rows.length) return new Response(null, { status: 404, headers: privateHeaders });
+      if (rows.length > MAX_EVENTS) {
+        return new Response(null, {
+          status: 503,
+          headers: { ...privateHeaders, 'Retry-After': '3600' },
+        });
+      }
+      content = serializeCalendar(
+        rows[0].calendarName,
+        rows.filter((row) => row.id),
+      );
+    }
+    const etag = `"${await digest(content)}"`;
+    const cacheable = new Response(content, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/calendar; charset=utf-8',
+        ETag: etag,
+        'Cache-Control': `public, max-age=${FEED_CACHE_MAX_AGE_SECONDS}`,
+      },
+    });
+    await safeCachePut(cache, key, cacheable, options.waitUntil);
+    return feedResponse(request, content, etag);
+  }
+
+  const rows = await fetchFeedRows(sql, tokenHash);
+  if (!rows.length) return new Response(null, { status: 404, headers: privateHeaders });
+  // Never publish a truncated calendar: clients may interpret omissions as
+  // deletions. Keep work bounded and ask the client to retry instead.
+  if (rows.length > MAX_EVENTS) {
+    return new Response(null, {
+      status: 503,
+      headers: { ...privateHeaders, 'Retry-After': '3600' },
+    });
+  }
+  const content = serializeCalendar(
+    rows[0].calendarName,
+    rows.filter((row) => row.id),
+  );
+  const etag = `"${await digest(content)}"`;
+  return feedResponse(request, content, etag);
 }

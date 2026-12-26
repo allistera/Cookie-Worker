@@ -173,7 +173,9 @@ const { worker, Internal } = createApiWorker({
               ctx.waitUntil(endSql(sql));
               sql = createSql(env.HYPERDRIVE.connectionString);
             }
-            return readCalendarFeed(sql, request);
+            return readCalendarFeed(sql, request, {
+              waitUntil: (promise) => ctx.waitUntil(promise),
+            });
           },
           {
             attempts: request.method === 'GET' || request.method === 'HEAD' ? 2 : 1,

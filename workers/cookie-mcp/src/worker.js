@@ -1,3 +1,4 @@
+import { cacheKey, edgeCache, safeCacheMatch, safeCachePut } from '../../../shared/edge-cache.js';
 import { wrapApiWorker } from '../../../shared/instrument.js';
 import { notFound } from '../../../shared/router.js';
 import { createMcpHandler } from '@modelcontextprotocol/server';
@@ -57,9 +58,27 @@ const worker = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (METADATA_PATHS.includes(url.pathname)) {
-      return Response.json(protectedResourceMetadata(env), {
+      const isRead = request.method === 'GET' || request.method === 'HEAD';
+      const cache = isRead ? edgeCache() : null;
+      const key = cache ? cacheKey(`${url.origin}${url.pathname}`) : null;
+      if (cache && key) {
+        const cached = await safeCacheMatch(cache, key);
+        if (cached) {
+          return new Response(request.method === 'HEAD' ? null : cached.body, {
+            status: cached.status,
+            headers: cached.headers,
+          });
+        }
+      }
+      const response = Response.json(protectedResourceMetadata(env), {
         headers: { 'Cache-Control': 'public, max-age=3600', 'Access-Control-Allow-Origin': '*' },
       });
+      if (cache && key) {
+        await safeCachePut(cache, key, response.clone(), (promise) => ctx.waitUntil(promise));
+      }
+      return request.method === 'HEAD'
+        ? new Response(null, { status: response.status, headers: response.headers })
+        : response;
     }
     if (url.pathname !== '/mcp') return notFound();
 
