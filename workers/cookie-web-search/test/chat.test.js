@@ -351,7 +351,7 @@ describe('handleChat', () => {
     const { payload } = await jwtVerify(token, new TextEncoder().encode('chat-key-secret'));
     expect(payload.searchRules).toEqual(searchRules(USER));
     const body = JSON.parse(String(chatInit.body));
-    expect(body.model).toBe('gpt-4o-mini');
+    expect(body.model).toBe('gpt-5.4-mini');
     expect(body.temperature).toBe(0.2);
     expect(body.stream).toBe(true);
     expect(body.messages[0].role).toBe('system');
@@ -594,10 +594,10 @@ describe('handleChat', () => {
       createMockSql([[{ allowed: true }]]),
       USER,
       { messages: QUESTION },
-      { ...env, OPENAI_CHAT_MODEL: 'gpt-5.4-mini' },
+      { ...env, OPENAI_CHAT_MODEL: 'gpt-6-luna' },
     );
     const chatInit = /** @type {any} */ (fetchMock.mock.calls[1][1]);
-    expect(JSON.parse(String(chatInit.body)).model).toBe('gpt-5.4-mini');
+    expect(JSON.parse(String(chatInit.body)).model).toBe('gpt-6-luna');
   });
 
   test('answers 503 and retries the settings push later when it fails', async () => {
