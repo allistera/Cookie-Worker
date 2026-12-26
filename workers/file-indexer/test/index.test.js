@@ -16,9 +16,11 @@ vi.mock('../src/jobs.js', () => ({
 
 const { default: worker, isIndexableObjectEvent } = await import('../src/index.js');
 
+const send = vi.fn(/** @param {any[]} _args */ async (..._args) => undefined);
 const env = /** @type {any} */ ({
   HYPERDRIVE: { connectionString: 'postgres://stub' },
   FILES: {},
+  FILE_INDEX_QUEUE: { send },
 });
 
 function message(body, attempts = 1) {
@@ -32,7 +34,7 @@ function message(body, attempts = 1) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  processBatch.mockResolvedValue({ processed: 0, failed: 0 });
+  processBatch.mockResolvedValue({ processed: 0, failed: 0, needsContinuation: false });
 });
 
 describe('file-indexer queue consumer', () => {
@@ -46,7 +48,7 @@ describe('file-indexer queue consumer', () => {
   });
 
   test('acknowledges upload events once a batch processes work', async () => {
-    processBatch.mockResolvedValueOnce({ processed: 1, failed: 0 });
+    processBatch.mockResolvedValueOnce({ processed: 1, failed: 0, needsContinuation: false });
     const upload = message({ object: { key: 'user-1/file-uuid' } });
     const image = message({ object: { key: 'documents/user-1/photo.png' } });
 
@@ -58,6 +60,38 @@ describe('file-indexer queue consumer', () => {
     expect(upload.ack).toHaveBeenCalledOnce();
     expect(upload.retry).not.toHaveBeenCalled();
     expect(image.ack).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  test('enqueues a continuation when a batch yields early', async () => {
+    processBatch.mockResolvedValueOnce({ processed: 1, failed: 0, needsContinuation: true });
+    const upload = message({ object: { key: 'user-1/scan.pdf' } });
+
+    await worker.queue(/** @type {any} */ ({ messages: [upload] }), env);
+
+    expect(upload.ack).toHaveBeenCalledOnce();
+    expect(endSql).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith({ continuation: true }, { delaySeconds: 1 });
+  });
+
+  test('acks empty continuation events without commit-race retry', async () => {
+    const cont = message({ continuation: true }, 1);
+    await worker.queue(/** @type {any} */ ({ messages: [cont] }), env);
+    expect(cont.ack).toHaveBeenCalledOnce();
+    expect(cont.retry).not.toHaveBeenCalled();
+  });
+
+  test('keeps processing when continuation enqueue fails', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    processBatch.mockResolvedValueOnce({ processed: 1, failed: 0, needsContinuation: true });
+    send.mockRejectedValueOnce(new Error('queue down'));
+    const upload = message({ object: { key: 'user-1/scan.pdf' } });
+
+    await worker.queue(/** @type {any} */ ({ messages: [upload] }), env);
+
+    expect(upload.ack).toHaveBeenCalledOnce();
+    expect(consoleError).toHaveBeenCalledOnce();
+    consoleError.mockRestore();
   });
 
   test('retries once when no pending row is visible yet, then acks on second attempt', async () => {
@@ -88,6 +122,7 @@ describe('file-indexer queue consumer', () => {
     expect(isIndexableObjectEvent({ object: { key: 'documents/u/a.png' } })).toBe(false);
     expect(isIndexableObjectEvent({ object: { key: 'user-1/abc' } })).toBe(true);
     expect(isIndexableObjectEvent({ object: { key: 'mail-attachments/h/0' } })).toBe(true);
+    expect(isIndexableObjectEvent({ continuation: true })).toBe(true);
     expect(isIndexableObjectEvent(null)).toBe(true);
   });
 });

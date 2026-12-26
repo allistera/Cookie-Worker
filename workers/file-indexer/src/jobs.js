@@ -83,7 +83,7 @@ async function save(sql, job, result) {
  * @param {(bytes:Uint8Array,start:number,retry:boolean)=>Promise<{pages:{page:number|null,text:string}[],next:number|null,scanned:number}>} extract
  */
 export async function processBatch(sql, env, extract) {
-  const counts = { processed: 0, failed: 0 };
+  const counts = { processed: 0, failed: 0, needsContinuation: false };
   for (let i = 0; i < MAX_BATCH; i++) {
     const job = await claim(sql);
     if (!job) break;
@@ -92,7 +92,10 @@ export async function processBatch(sql, env, extract) {
       const result = await extract(bytes, job.next_page, job.attempts > 1);
       await save(sql, job, result);
       counts.processed++;
-      if (result.scanned || result.next !== null || bytes.length > 5 * 1024 * 1024) break;
+      if (result.scanned || result.next !== null || bytes.length > 5 * 1024 * 1024) {
+        counts.needsContinuation = true;
+        break;
+      }
     } catch {
       // Never log a private key, file text or an exception from a parser.
       await sql`UPDATE file_search_items SET lease_token=NULL
