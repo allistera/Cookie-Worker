@@ -74,7 +74,7 @@ function systemPrompt(timeZone, now, servers = []) {
  *
  * @param {unknown} error
  */
-function isInterrupted(error) {
+export function isInterrupted(error) {
   if (error instanceof ResponsesApiError) return error.status === 408 || error.status >= 500;
   return error instanceof TypeError || (error instanceof Error && error.name === 'AbortError');
 }
@@ -89,6 +89,14 @@ function isInterrupted(error) {
  *   report: (operation: string, error: unknown, extra?: Record<string, unknown>) => void,
  *   fetchImpl?: typeof fetch,
  *   logTool?: (entry: ToolLog) => void,
+ *   toolDefinitionsOverride?: ReturnType<typeof toolDefinitions>,
+ *   callModel?: (stepIndex: number, request: () => Promise<any>) => Promise<any>,
+ *   executeTool?: (
+ *     stepIndex: number,
+ *     callIndex: number,
+ *     call: any,
+ *     run: () => Promise<{output: string, failed: boolean}>,
+ *   ) => Promise<{output: string, failed: boolean}>,
  * }} AgentRun
  */
 
@@ -107,8 +115,11 @@ export async function runAgent({
   report,
   fetchImpl,
   logTool,
+  toolDefinitionsOverride,
+  callModel,
+  executeTool,
 }) {
-  const tools = toolDefinitions(context.mcpTools, context.useCookieMcp);
+  const tools = toolDefinitionsOverride ?? toolDefinitions(context.mcpTools, context.useCookieMcp);
   /** @type {unknown[]} */
   const input = [
     {
@@ -119,24 +130,24 @@ export async function runAgent({
   ];
   let toolCalls = 0;
   for (let step = 0; step < MAX_STEPS; step += 1) {
+    const requestModel = () =>
+      requestResponses({
+        apiKey,
+        fetchImpl,
+        timeoutMs: STEP_TIMEOUT_MS,
+        model: model || DEFAULT_MODEL,
+        // Nothing is kept at OpenAI, so each step sends the whole run so far.
+        store: false,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        reasoningEffort: 'low',
+        input,
+        tools,
+        format: OUTCOME,
+      });
     // Asking again is safe: the tools a step calls only run once it answers.
-    const response = await retryWithBackoff(
-      () =>
-        requestResponses({
-          apiKey,
-          fetchImpl,
-          timeoutMs: STEP_TIMEOUT_MS,
-          model: model || DEFAULT_MODEL,
-          // Nothing is kept at OpenAI, so each step sends the whole run so far.
-          store: false,
-          maxOutputTokens: MAX_OUTPUT_TOKENS,
-          reasoningEffort: 'low',
-          input,
-          tools,
-          format: OUTCOME,
-        }),
-      { attempts: 2, isRetryable: isInterrupted },
-    );
+    const response = callModel
+      ? await callModel(step, requestModel)
+      : await retryWithBackoff(requestModel, { attempts: 2, isRetryable: isInterrupted });
     const output = Array.isArray(response?.output) ? response.output : [];
     const calls = output.filter((/** @type {any} */ item) => item?.type === 'function_call');
     if (!calls.length) {
@@ -161,8 +172,12 @@ export async function runAgent({
     // Everything the model returned goes back as it came, its reasoning
     // items included: a call without the reasoning that led to it is refused.
     input.push(...output);
-    for (const call of calls) {
-      const result = await callTool(call, context, report);
+    for (let callIndex = 0; callIndex < calls.length; callIndex += 1) {
+      const call = calls[callIndex];
+      const runTool = () => callTool(call, context, report);
+      const result = executeTool
+        ? await executeTool(step, callIndex, call, runTool)
+        : await runTool();
       const tool = tools.find(({ name }) => name === call.name);
       logTool?.({ tool: tool?.name ?? 'Unknown tool', failed: result.failed });
       input.push({

@@ -32,6 +32,15 @@
   // near the browser (README, "Worker placement").
   "placement": { "region": "aws:us-east-1" },
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "a276ebeb4ec84d33b050614b6b5020e5" }],
+  // Scheduled automation runs execute inside a Cloudflare Workflow so each
+  // model turn and tool call is checkpointed and retried independently.
+  "workflows": [
+    {
+      "name": "cookie-automation-run",
+      "binding": "AUTOMATION_WORKFLOW",
+      "class_name": "AutomationRunWorkflow",
+    },
+  ],
   // A run waits on OpenAI, and can wait on another Worker for minutes (AI
   // Today is rebuilt by data-enricher, through cookie-web-tasks). That is
   // wall-clock time, not CPU time.

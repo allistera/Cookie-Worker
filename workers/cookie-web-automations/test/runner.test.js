@@ -44,6 +44,64 @@ function runnerEnv(tasks, model) {
 const taskOf = (request) => request.body.input[1].content;
 
 describe('runDueAutomations', () => {
+  test('dispatches scheduled runs to AUTOMATION_WORKFLOW when bound', async () => {
+    const sql = createMockSql([...START, ...claim({ ...AUTOMATION, dueAt: NOW }, 'run-wf-1'), []]);
+    const create = vi.fn(async () => ({ id: 'run-wf-1' }));
+    const report = vi.fn();
+
+    await expect(
+      runDueAutomations(
+        sql,
+        {
+          TASKS: createTasksService(),
+          OPENAI_API_KEY: 'test-key',
+          AUTOMATION_WORKFLOW: { create },
+        },
+        NOW,
+        report,
+      ),
+    ).resolves.toBe(1);
+
+    expect(create).toHaveBeenCalledWith({
+      id: 'run-wf-1',
+      params: {
+        runId: 'run-wf-1',
+        scheduledAt: NOW.toISOString(),
+        automation: expect.objectContaining({
+          id: 'automation-1',
+          userId: 'user-1',
+          dueAt: NOW.toISOString(),
+        }),
+      },
+    });
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  test('marks a run failed immediately when starting the workflow fails', async () => {
+    const sql = createMockSql([...START, ...claim(AUTOMATION, 'run-wf-2'), [], []]);
+    const create = vi.fn(async () => {
+      throw new Error('workflow quota exceeded');
+    });
+    const report = vi.fn();
+
+    await expect(
+      runDueAutomations(
+        sql,
+        {
+          TASKS: createTasksService(),
+          OPENAI_API_KEY: 'test-key',
+          AUTOMATION_WORKFLOW: { create },
+        },
+        NOW,
+        report,
+      ),
+    ).resolves.toBe(1);
+
+    expect(report).toHaveBeenCalledWith('workflow_start', expect.any(Error), { handler: 'agent' });
+    const update = sql.calls.findLast((call) => call.text.includes('UPDATE automation_runs'));
+    expect(update?.values.slice(0, 2)).toEqual(['failed', 'The run could not be started.']);
+  });
+
   test('claims a due automation, moves its schedule on, runs it and records the outcome', async () => {
     const sql = createMockSql([
       ...START,

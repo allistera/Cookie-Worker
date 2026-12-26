@@ -31,15 +31,86 @@ const MAX_OUTPUT_LENGTH = 8000;
  *   CLOUDFLARE_ACCOUNT_ID?: string,
  *   AI_GATEWAY_ID?: string,
  *   MCP_TOKEN_ENCRYPTION_KEY?: string,
+ *   AUTOMATION_WORKFLOW?: {create(options: {id?: string, params?: unknown}): Promise<unknown>},
  *   fetchImpl?: typeof fetch,
  *   publicRequest?: import('./mcpClient.js').PublicRequest,
  * }} RunnerEnv
  * @typedef {{
- *   id: string, userId: string, email: string, dueAt?: Date, handler: string, instruction: string,
+ *   id: string, userId: string, email: string, dueAt?: Date | string, handler: string, instruction: string,
  *   trigger: unknown, mcpServers?: unknown, useCookieMcp?: boolean,
  * }} RunnableAutomation
  * @typedef {(operation: string, error: unknown, extra?: Record<string, unknown>) => void} Report
  */
+
+/**
+ * Truncates and persists one automation run's outcome.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} runId
+ * @param {{status: 'succeeded' | 'failed', summary: string}} outcome
+ * @param {string} output
+ * @param {import('./agent.js').ToolLog[]} logs
+ * @param {number} startedAt
+ * @param {string} handler
+ * @returns {Promise<{status: 'succeeded' | 'failed', summary: string}>}
+ */
+export async function settleRun(sql, runId, outcome, output, logs, startedAt, handler) {
+  const cleanSummary = outcome.summary
+    .replaceAll('\0', '')
+    .slice(0, MAX_SUMMARY_LENGTH)
+    .toWellFormed();
+  let cleanOutput = output.replaceAll('\0', '').toWellFormed();
+  if (cleanOutput.length > MAX_OUTPUT_LENGTH) {
+    cleanOutput = `${cleanOutput.slice(0, MAX_OUTPUT_LENGTH).toWellFormed()}\n\n[Output truncated.]`;
+  }
+  await sql`
+    UPDATE automation_runs
+    SET status = ${outcome.status}, summary = ${cleanSummary}, finished_at = now(),
+        details = ${sql.json({ output: cleanOutput, logs })}
+    WHERE id = ${runId}
+  `;
+  console.log(
+    JSON.stringify({
+      event: 'automation_run',
+      durationMs: Date.now() - startedAt,
+      handler,
+      status: outcome.status,
+    }),
+  );
+  return { status: outcome.status, summary: cleanSummary };
+}
+
+/**
+ * Builds a JSON-serializable payload for Cloudflare Workflows.
+ *
+ * @param {RunnableAutomation} automation
+ * @param {string} runId
+ * @param {Date} now
+ */
+function workflowParams(automation, runId, now) {
+  return {
+    runId,
+    scheduledAt: now.toISOString(),
+    automation: {
+      id: automation.id,
+      userId: automation.userId,
+      email: automation.email,
+      handler: automation.handler,
+      instruction: automation.instruction,
+      trigger: automation.trigger,
+      mcpServers: automation.mcpServers,
+      useCookieMcp: automation.useCookieMcp,
+      ...(automation.dueAt
+        ? {
+            dueAt:
+              automation.dueAt instanceof Date
+                ? automation.dueAt.toISOString()
+                : String(automation.dueAt),
+          }
+        : {}),
+    },
+  };
+}
 
 /**
  * Runs one claimed automation and settles its run row. A failure of the run,
@@ -104,10 +175,7 @@ export async function executeRun(sql, env, automation, runId, now, report) {
       logTool: (entry) => logs.push(entry),
     });
     outcome = { status: answer.succeeded ? 'succeeded' : 'failed', summary: answer.summary };
-    output = answer.output.replaceAll('\0', '').toWellFormed();
-    if (output.length > MAX_OUTPUT_LENGTH) {
-      output = `${output.slice(0, MAX_OUTPUT_LENGTH).toWellFormed()}\n\n[Output truncated.]`;
-    }
+    output = answer.output;
   } catch (error) {
     if (!(error instanceof RunError)) report('run', error, { handler: automation.handler });
     outcome = {
@@ -115,25 +183,7 @@ export async function executeRun(sql, env, automation, runId, now, report) {
       summary: error instanceof RunError ? error.message : 'The run failed.',
     };
   }
-  outcome.summary = outcome.summary
-    .replaceAll('\0', '')
-    .slice(0, MAX_SUMMARY_LENGTH)
-    .toWellFormed();
-  await sql`
-    UPDATE automation_runs
-    SET status = ${outcome.status}, summary = ${outcome.summary}, finished_at = now(),
-        details = ${sql.json({ output, logs })}
-    WHERE id = ${runId}
-  `;
-  console.log(
-    JSON.stringify({
-      event: 'automation_run',
-      durationMs: Date.now() - started,
-      handler: automation.handler,
-      status: outcome.status,
-    }),
-  );
-  return outcome;
+  return settleRun(sql, runId, outcome, output, logs, started, automation.handler);
 }
 
 /**
@@ -239,6 +289,35 @@ export async function runDueAutomations(sql, env, now, report, concurrency = 1) 
             concurrentRuns: active.size + 1,
           }),
         );
+      }
+      if (env.AUTOMATION_WORKFLOW) {
+        try {
+          await env.AUTOMATION_WORKFLOW.create({
+            id: runId,
+            params: workflowParams(automation, runId, now),
+          });
+          console.log(
+            JSON.stringify({
+              event: 'automation_workflow_started',
+              handler: automation.handler,
+              runId,
+            }),
+          );
+        } catch (error) {
+          report('workflow_start', error, { handler: automation.handler });
+          await settleRun(
+            sql,
+            runId,
+            { status: 'failed', summary: 'The run could not be started.' },
+            '',
+            [],
+            Date.now(),
+            automation.handler,
+          ).catch((settleError) =>
+            report('run_outcome', settleError, { handler: automation.handler }),
+          );
+        }
+        continue;
       }
       const work = executeRun(sql, env, automation, runId, now, report)
         .then(() => undefined)
