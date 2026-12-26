@@ -29,6 +29,15 @@
   // in the caller's data centre (README, "Worker placement").
   "placement": { "region": "aws:us-east-1" },
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "a276ebeb4ec84d33b050614b6b5020e5" }],
+  // Edge flood guard for the unauthenticated tracking pixel path, replacing
+  // per-isolate Map counting with Cloudflare's per-colo rate limiter.
+  "ratelimits": [
+    {
+      "name": "PIXEL_RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 120, "period": 60 },
+    },
+  ],
   // Analytics Engine: one row per HTTP request (service, method, route,
   // duration, status; shared/responseMetrics.js) and one per database query
   // (shared/sqlMetrics.js).
