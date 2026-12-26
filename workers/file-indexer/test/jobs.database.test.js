@@ -61,7 +61,7 @@ describe.skipIf(!hasTestDatabase())('search inside files on PostgreSQL', () => {
       next: null,
       scanned: 0,
     }));
-    expect(result).toEqual({ processed: 2, failed: 0 });
+    expect(result).toEqual({ processed: 2, failed: 0, needsContinuation: false });
     expect(env.FILES.get).toHaveBeenCalledWith(object_key);
     expect(env.FILES.get).toHaveBeenCalledWith('mail/one');
     const url = new URL('https://cookie.test/search?q=orchard+delivery&scope=files');
@@ -118,11 +118,12 @@ describe.skipIf(!hasTestDatabase())('search inside files on PostgreSQL', () => {
   it('resumes scans, rejects a stale write after replacement and bounds retries', async () => {
     const [file] = await sql`INSERT INTO document_files (user_id,name,size_bytes,object_key)
       VALUES (${owner},'scan.pdf',1,${owner + '/scan'}) RETURNING id`;
-    await processBatch(sql, env, async () => ({
+    const firstRun = await processBatch(sql, env, async () => ({
       pages: [{ page: 1, text: 'First' }],
       next: 2,
       scanned: 2,
     }));
+    expect(firstRun).toEqual({ processed: 1, failed: 0, needsContinuation: true });
     expect(await searchFiles(sql, owner, 'first')).toHaveLength(1);
     const extractor = vi.fn(async (_bytes, _start) => {
       await sql`UPDATE document_files SET object_key=${owner + '/replacement'} WHERE id=${file.id}`;
