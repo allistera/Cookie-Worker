@@ -813,4 +813,22 @@ describe('Workers VPC Meilisearch transport', () => {
     expect(networkErr.name).toBe('MeilisearchRequestError');
     expect(isTransientMeiliError(networkErr)).toBe(true);
   });
+
+  it('sends Cloudflare Access headers when configured without VPC', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ status: 'available' }), { status: 200 }),
+      );
+    const client = createMeiliClient({
+      ...ENV,
+      CF_ACCESS_CLIENT_ID: 'id-123',
+      CF_ACCESS_CLIENT_SECRET: 'secret-456',
+    });
+    expect(await client.health()).toEqual({ status: 'available' });
+    const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('CF-Access-Client-Id')).toBe('id-123');
+    expect(headers.get('CF-Access-Client-Secret')).toBe('secret-456');
+    fetchSpy.mockRestore();
+  });
 });

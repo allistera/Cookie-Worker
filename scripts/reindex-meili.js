@@ -60,7 +60,14 @@ async function reindexTarget(sql, env, target) {
 }
 
 async function main() {
-  const { DATABASE_URL, MEILISEARCH_URL, MEILISEARCH_API_KEY, OPENAI_API_KEY } = process.env;
+  const {
+    DATABASE_URL,
+    MEILISEARCH_URL,
+    MEILISEARCH_API_KEY,
+    OPENAI_API_KEY,
+    CF_ACCESS_CLIENT_ID,
+    CF_ACCESS_CLIENT_SECRET,
+  } = process.env;
   if (!DATABASE_URL || !MEILISEARCH_URL || !MEILISEARCH_API_KEY || !OPENAI_API_KEY) {
     throw new Error(
       'DATABASE_URL, MEILISEARCH_URL, MEILISEARCH_API_KEY, and OPENAI_API_KEY must be set',
@@ -68,7 +75,13 @@ async function main() {
   }
 
   const targets = parseTargets(process.argv.slice(2));
-  const env = { MEILISEARCH_URL, MEILISEARCH_API_KEY, OPENAI_API_KEY };
+  const env = {
+    MEILISEARCH_URL,
+    MEILISEARCH_API_KEY,
+    OPENAI_API_KEY,
+    CF_ACCESS_CLIENT_ID,
+    CF_ACCESS_CLIENT_SECRET,
+  };
 
   // ssl: 'require' and prepare: false mirror Cookie-Web's
   // scripts/backfill-embeddings.js, which connects to the same database the
