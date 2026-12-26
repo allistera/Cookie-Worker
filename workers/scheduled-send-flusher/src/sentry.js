@@ -6,7 +6,7 @@ export { tagTrigger } from '../../../shared/sentry.js';
  * Every secret-bearing binding this Worker's handlers accept, in one place so
  * `withSentry` and the handlers agree on the environment they are given.
  *
- * @typedef {Env & {
+ * @typedef {Omit<Env, 'COOKIE_WEB_FLUSH_TOKEN' | 'HTTP_TRIGGER_TOKEN'> & {
  *   SENTRY_DSN?: string,
  *   COOKIE_WEB_FLUSH_URL?: string,
  *   COOKIE_WEB_FLUSH_TOKEN?: string,

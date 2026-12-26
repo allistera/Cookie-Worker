@@ -65,6 +65,13 @@
     { "binding": "RESPONSE_METRICS", "dataset": "cookie_response_times" },
     { "binding": "SQL_METRICS", "dataset": "cookie_sql_queries" },
   ],
+  "secrets_store_secrets": [
+    {
+      "binding": "OPENAI_API_KEY",
+      "store_id": "c72aaa3656b2466fabd741ffc20d5d95",
+      "secret_name": "OPENAI_API_KEY",
+    },
+  ],
   "vars": {
     // Auth0 domain/audience are public identifiers, already shipped in
     // Cookie-Web's own client bundle (VITE_AUTH0_DOMAIN/VITE_AUTH0_AUDIENCE)

@@ -18,6 +18,7 @@ import * as Sentry from '@sentry/cloudflare';
 import { timingSafeEqualStrings } from '../../../shared/auth.js';
 import { fetchWithTimeout } from '../../../shared/fetch.js';
 import { retryWithBackoff } from '../../../shared/retry.js';
+import { withResolvedSecrets } from '../../../shared/secrets.js';
 import { captureHandledException, createSentryOptions, redact, tagTrigger } from './sentry.js';
 
 const FLUSH_TIMEOUT_MS = 20_000;
@@ -54,7 +55,7 @@ function isRetryableFlushError(error) {
 const FLUSH_URL = 'https://cookie-web-send/send/flush';
 
 /**
- * @param {Env & {COOKIE_WEB_FLUSH_TOKEN?: string}} env
+ * @param {import('./sentry.js').FlusherEnv} env
  */
 async function fetchFlush(env) {
   return fetchWithTimeout(
@@ -87,7 +88,7 @@ async function fetchFlush(env) {
 }
 
 /**
- * @param {Env & {COOKIE_WEB_FLUSH_TOKEN?: string}} env
+ * @param {import('./sentry.js').FlusherEnv} env
  */
 export async function flushScheduledSends(env) {
   if (!env.SEND) throw new Error('The SEND service binding is not configured');
@@ -105,7 +106,7 @@ export async function flushScheduledSends(env) {
 const worker = {
   /**
    * @param {ScheduledController} _controller
-   * @param {Env & {COOKIE_WEB_FLUSH_TOKEN?: string}} env
+   * @param {import('./sentry.js').FlusherEnv} env
    * @param {ExecutionContext} _ctx
    */
   async scheduled(_controller, env, _ctx) {
@@ -116,7 +117,7 @@ const worker = {
   /**
    * Manual trigger: POST /run with `Authorization: Bearer <HTTP_TRIGGER_TOKEN>`.
    * @param {Request} request
-   * @param {Env & {COOKIE_WEB_FLUSH_TOKEN?: string, HTTP_TRIGGER_TOKEN?: string}} env
+   * @param {import('./sentry.js').FlusherEnv} env
    * @param {ExecutionContext} _ctx
    */
   async fetch(request, env, _ctx) {
@@ -155,7 +156,7 @@ const worker = {
 export default Sentry.withSentry(
   createSentryOptions,
   withApplicationMetrics(
-    withResponseMetrics(worker, 'scheduled-send-flusher'),
+    withResponseMetrics(withResolvedSecrets(worker), 'scheduled-send-flusher'),
     'scheduled-send-flusher',
   ),
 );

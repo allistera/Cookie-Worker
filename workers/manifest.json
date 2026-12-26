@@ -6,7 +6,6 @@
       "tier": 1,
       "healthUrl": "https://ai-api.infinitywave.online/health",
       "secrets": {
-        "OPENAI_API_KEY": "OPENAI_API_KEY",
         "SENTRY_DSN": "SENTRY_DSN"
       }
     },
@@ -14,7 +13,7 @@
       "name": "cookie-web-calendar",
       "tier": 1,
       "healthUrl": "https://calendar-api.infinitywave.online/health",
-      "secrets": { "OPENAI_API_KEY": "OPENAI_API_KEY", "SENTRY_DSN": "SENTRY_DSN" },
+      "secrets": { "SENTRY_DSN": "SENTRY_DSN" },
       "unsyncedSecrets": {
         "GOOGLE_CLIENT_ID": "Without the Google secrets the Worker reports Google Calendar as not configured and everything else works (README, \"Google Calendar\").",
         "GOOGLE_CLIENT_SECRET": "See GOOGLE_CLIENT_ID.",
@@ -44,9 +43,7 @@
       "tier": 1,
       "healthUrl": "https://messages-api.infinitywave.online/health",
       "secrets": {
-        "SENTRY_DSN": "SENTRY_DSN",
-        "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY",
-        "OPENAI_API_KEY": "OPENAI_API_KEY"
+        "SENTRY_DSN": "SENTRY_DSN"
       },
       "unsyncedSecrets": {
         "EMAIL_FROM": "The visible From address. Unset, invitations cannot be matched to it. Mailto unsubscribe sends also need an EMAIL send_email binding; without both, unsubscribe falls back to a manual link or mailto: URI."
@@ -72,9 +69,7 @@
       "tier": 1,
       "healthUrl": "https://search-api.infinitywave.online/health",
       "secrets": {
-        "OPENAI_API_KEY": "OPENAI_API_KEY",
         "SENTRY_DSN": "SENTRY_DSN",
-        "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY",
         "MEILISEARCH_CHAT_API_KEY": "MEILISEARCH_CHAT_API_KEY"
       }
     },
@@ -83,9 +78,7 @@
       "tier": 1,
       "healthUrl": "https://send-api.infinitywave.online/health",
       "secrets": {
-        "SCHEDULED_SEND_FLUSH_TOKEN": "COOKIE_WEB_FLUSH_TOKEN",
-        "SENTRY_DSN": "SENTRY_DSN",
-        "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY"
+        "SENTRY_DSN": "SENTRY_DSN"
       },
       "unsyncedSecrets": {
         "EMAIL_FROM": "The visible From address, on a domain onboarded to Cloudflare Email Sending. Set once with `wrangler secret put`."
@@ -96,10 +89,7 @@
       "tier": 1,
       "healthUrl": "https://tasks-api.infinitywave.online/health",
       "secrets": {
-        "OPENAI_API_KEY": "OPENAI_API_KEY",
-        "ENRICHER_TRIGGER_TOKEN": "HTTP_TRIGGER_TOKEN",
-        "SENTRY_DSN": "SENTRY_DSN",
-        "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY"
+        "SENTRY_DSN": "SENTRY_DSN"
       },
       "unsyncedSecrets": {
         "TODOIST_TOKEN_ENCRYPTION_KEY": "Without it the Todoist routes report the feature as not configured and everything else works (README, \"Todoist sync\")."
@@ -115,7 +105,7 @@
       "name": "cookie-web-automations",
       "tier": 2,
       "healthUrl": "https://automations-api.infinitywave.online/health",
-      "secrets": { "OPENAI_API_KEY": "OPENAI_API_KEY", "SENTRY_DSN": "SENTRY_DSN" },
+      "secrets": { "SENTRY_DSN": "SENTRY_DSN" },
       "unsyncedSecrets": {
         "MCP_TOKEN_ENCRYPTION_KEY": "Without it the MCP connection sign-in routes report the feature as not configured and everything else works (README, \"MCP connections\")."
       }
@@ -140,9 +130,7 @@
       "tier": 3,
       "healthUrl": null,
       "secrets": {
-        "OPENAI_API_KEY": "OPENAI_API_KEY",
-        "SENTRY_DSN": "SENTRY_DSN",
-        "MEILISEARCH_API_KEY": "MEILISEARCH_API_KEY"
+        "SENTRY_DSN": "SENTRY_DSN"
       }
     },
     {
@@ -150,8 +138,6 @@
       "tier": 3,
       "healthUrl": null,
       "secrets": {
-        "OPENAI_API_KEY": "OPENAI_API_KEY",
-        "HTTP_TRIGGER_TOKEN": "HTTP_TRIGGER_TOKEN",
         "SENTRY_DSN": "SENTRY_DSN"
       },
       "unsyncedSecrets": {
@@ -164,8 +150,6 @@
       "tier": 3,
       "healthUrl": null,
       "secrets": {
-        "COOKIE_WEB_FLUSH_TOKEN": "COOKIE_WEB_FLUSH_TOKEN",
-        "HTTP_TRIGGER_TOKEN": "HTTP_TRIGGER_TOKEN",
         "SENTRY_DSN": "SENTRY_DSN"
       }
     }

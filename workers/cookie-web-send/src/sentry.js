@@ -4,7 +4,7 @@ import { createWorkerSentry } from '../../../shared/sentry.js';
  * Every secret-bearing binding this Worker's handlers accept, in one place so
  * `withSentry` and the handlers agree on the environment they are given.
  *
- * @typedef {Env & {
+ * @typedef {Omit<Env, 'MEILISEARCH_API_KEY' | 'SCHEDULED_SEND_FLUSH_TOKEN'> & {
  *   SENTRY_DSN?: string,
  *   AUTH0_DOMAIN?: string,
  *   AUTH0_AUDIENCE?: string,

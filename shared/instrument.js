@@ -8,6 +8,7 @@ import { withApplicationMetrics } from './applicationMetrics.js';
 import { withHealthCheck } from './health.js';
 import { withRequestMetrics } from './performance.js';
 import { withResponseMetrics } from './responseMetrics.js';
+import { withResolvedSecrets } from './secrets.js';
 import { withSqlMetrics } from './sqlMetrics.js';
 
 /**
@@ -27,7 +28,10 @@ export function wrapApiWorker(service, createSentryOptions, worker) {
       createSentryOptions,
       withApplicationMetrics(
         withSqlMetrics(
-          withResponseMetrics(withRequestMetrics(withHealthCheck(worker), service), service),
+          withResponseMetrics(
+            withRequestMetrics(withResolvedSecrets(withHealthCheck(worker)), service),
+            service,
+          ),
           service,
         ),
         service,

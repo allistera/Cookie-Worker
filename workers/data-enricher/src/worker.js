@@ -21,6 +21,7 @@ import {
 
 import { scanCommitments } from '../../../shared/commitments.js';
 import { configureOpenAi } from '../../../shared/openai.js';
+import { withResolvedSecrets } from '../../../shared/secrets.js';
 
 /**
  * Runs idempotent database work on a fresh client, with another go on a new
@@ -46,7 +47,7 @@ function withFreshClient(env, work) {
  * empty day replaces stale triage output.
  *
  * @param {import('postgres').Sql} sql
- * @param {Env & {OPENAI_API_KEY?: string}} env
+ * @param {import('./sentry.js').EnricherEnv} env
  * @param {string} userId
  */
 async function buildDailyTriage(sql, env, userId) {
@@ -83,7 +84,7 @@ async function buildDailyTriage(sql, env, userId) {
  * An empty round-up is never stored, so a bad hour keeps the previous card.
  *
  * @param {import('postgres').Sql} _sql the run's client, unused: triage reads through it meanwhile
- * @param {Env & {OPENAI_API_KEY?: string, GITHUB_API_TOKEN?: string, PRODUCT_HUNT_TOKEN?: string}} env
+ * @param {import('./sentry.js').EnricherEnv} env
  * @param {string} userId
  * @param {RunOptions} [options]
  */
@@ -138,7 +139,7 @@ async function buildNewsPhase(_sql, env, userId, options = {}) {
  */
 
 /**
- * @param {Env} env
+ * @param {import('./sentry.js').EnricherEnv} env
  * @param {Array<(sql: import('postgres').Sql, env: any, userId: string, options: RunOptions) => Promise<void>>} phases
  * @param {RunOptions} [options]
  */
@@ -205,7 +206,7 @@ async function updateCommitments(_sql, env, userId) {
 /**
  * Full refresh runs inbox triage, news generation and commitment tracking.
  *
- * @param {Env & {OPENAI_API_KEY?: string}} env
+ * @param {import('./sentry.js').EnricherEnv} env
  */
 async function runEnrichment(env) {
   return runPhases(env, [buildDailyTriage, buildNewsPhase, updateCommitments]);
@@ -214,7 +215,7 @@ async function runEnrichment(env) {
 /**
  * Legacy digest entry point; retained for deployed callers.
  *
- * @param {Env & {OPENAI_API_KEY?: string}} env
+ * @param {import('./sentry.js').EnricherEnv} env
  */
 export async function runDigestOnly(env) {
   return runPhases(env, [buildDailyTriage]);
@@ -225,7 +226,7 @@ export async function runDigestOnly(env) {
  * `keepTodaysNews` (a scheduled run) the news card is left alone when it has
  * already been built today.
  *
- * @param {Env & {OPENAI_API_KEY?: string}} env
+ * @param {import('./sentry.js').EnricherEnv} env
  * @param {RunOptions} [options]
  */
 async function runTodayRefresh(env, options = {}) {
@@ -244,7 +245,7 @@ const worker = {
    * deployed callers.
    *
    * @param {Request} request
-   * @param {Env & {OPENAI_API_KEY?: string, HTTP_TRIGGER_TOKEN?: string}} env
+   * @param {import('./sentry.js').EnricherEnv} env
    * @param {ExecutionContext} _ctx
    */
   async fetch(request, env, _ctx) {
@@ -302,7 +303,10 @@ const worker = {
 export default Sentry.withSentry(
   createSentryOptions,
   withApplicationMetrics(
-    withSqlMetrics(withResponseMetrics(worker, 'data-enricher'), 'data-enricher'),
+    withSqlMetrics(
+      withResponseMetrics(withResolvedSecrets(worker), 'data-enricher'),
+      'data-enricher',
+    ),
     'data-enricher',
   ),
 );

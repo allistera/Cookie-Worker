@@ -194,7 +194,7 @@ export async function checkActivity(sql, { longSeconds }) {
  * awaits it after the ingest sweeps and the inbound checks, and a failing
  * check must not change the cron's outcome.
  *
- * @param {Env & {DB_REGRESSION_MIN_MS?: string, DB_LONG_QUERY_SECONDS?: string}} env
+ * @param {import('./sentry.js').IngestEnv & {DB_REGRESSION_MIN_MS?: string, DB_LONG_QUERY_SECONDS?: string}} env
  * @param {{
  *   createSql: (url: string) => any,
  *   report?: typeof captureDbHealthIssue,

@@ -8,6 +8,7 @@
 // at most one cron interval.
 
 import { runWithSqlMetrics } from '../../../shared/sqlMetrics.js';
+import { resolveSecrets } from '../../../shared/secrets.js';
 import { createSendServices, createSql } from './worker.js';
 import { flushDueScheduledSends } from './scheduled.js';
 
@@ -69,13 +70,11 @@ export class ScheduledSendClock {
   }
 
   async runAlarm() {
-    const sql = this.deps.createSql(this.env.HYPERDRIVE.connectionString);
+    const env = await resolveSecrets(this.env);
+    const sql = this.deps.createSql(env.HYPERDRIVE.connectionString);
     try {
       try {
-        await this.deps.flush(
-          sql,
-          this.deps.createServices(this.env, /** @type {any} */ (this.state)),
-        );
+        await this.deps.flush(sql, this.deps.createServices(env, /** @type {any} */ (this.state)));
       } catch (err) {
         console.log(
           JSON.stringify({

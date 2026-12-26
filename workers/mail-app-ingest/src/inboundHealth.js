@@ -179,7 +179,7 @@ export async function withSql(createSql, connection, run) {
  * It never throws. The scheduled handler awaits it after the ingest sweeps, and a
  * failing check must neither stop those sweeps nor change the cron's outcome.
  *
- * @param {Env & {INBOUND_STALE_HOURS?: string, PENDING_ENRICHMENT_MAX_MINUTES?: string, EMAIL_ROUTING_ZONE_ID?: string, CLOUDFLARE_EMAIL_ROUTING_TOKEN?: string}} env
+ * @param {import('./sentry.js').IngestEnv & {INBOUND_STALE_HOURS?: string, PENDING_ENRICHMENT_MAX_MINUTES?: string, EMAIL_ROUTING_ZONE_ID?: string, CLOUDFLARE_EMAIL_ROUTING_TOKEN?: string}} env
  * @param {{
  *   createSql: (url: string) => any,
  *   fetchImpl?: typeof fetch,
@@ -236,7 +236,7 @@ export async function runInboundHealthChecks(env, deps) {
  * The routing check on its own, so a failure here cannot skip the database checks
  * or throw out of the cron.
  *
- * @param {Env & {EMAIL_ROUTING_ZONE_ID?: string, CLOUDFLARE_EMAIL_ROUTING_TOKEN?: string}} env
+ * @param {import('./sentry.js').IngestEnv & {EMAIL_ROUTING_ZONE_ID?: string, CLOUDFLARE_EMAIL_ROUTING_TOKEN?: string}} env
  * @param {{fetchImpl: typeof fetch, report: typeof captureInboundHealthIssue, reportFailure: typeof captureHandledException}} deps
  */
 async function checkRouting(env, { fetchImpl, report, reportFailure }) {
