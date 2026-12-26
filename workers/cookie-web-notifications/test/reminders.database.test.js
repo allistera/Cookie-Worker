@@ -65,7 +65,9 @@ test.skipIf(!hasTestDatabase())(
       VALUES (${user},'alerts','https://ntfy.example')`;
       stubPublicDns();
       const fetchImpl = vi.fn(async (_url, _init) => new Response(null, { status: 200 }));
-      const run = () => deliverReminders(sql, { fetchImpl });
+      const broadcast = vi.fn(async () => 1);
+      const getByName = vi.fn(() => ({ broadcast }));
+      const run = () => deliverReminders(sql, { fetchImpl, env: { INBOX_HUB: { getByName } } });
       await run();
       expect(fetchImpl).not.toHaveBeenCalled();
       const settings = { eventMinutes: 10, taskDue: true, timeZone: 'UTC' };
@@ -95,10 +97,8 @@ test.skipIf(!hasTestDatabase())(
           }),
         }),
       );
-      const [ping] =
-        await sql`SELECT * FROM realtime.pings WHERE payload->>'event_id' = ${task.event_id}`;
-      expect(ping).toMatchObject({ topic: 'inbox:' + user, private: true, event: 'inbox-changed' });
-      expect(ping.payload).toEqual({ op: 'REMINDER', event_id: task.event_id });
+      expect(getByName).toHaveBeenCalledWith(user);
+      expect(broadcast).toHaveBeenCalledWith({ op: 'REMINDER', event_id: task.event_id });
       const claim = (row, owner = user) =>
         browserReminder(sql, owner, { action: 'claim', eventId: row.event_id });
       expect((await claim(task, other)).status).toBe(204);
