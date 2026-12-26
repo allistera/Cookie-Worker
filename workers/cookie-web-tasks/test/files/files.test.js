@@ -529,6 +529,92 @@ describe('getFileContent', () => {
     const response = await getFileContent(createMockSql([[ROW]]), USER, FILE_ID, env);
     expect(response.status).toBe(404);
   });
+
+  function mockImages(outputImpl) {
+    const response = vi.fn(({ headers }) => {
+      const h = new Headers(headers);
+      h.set('Content-Type', 'image/webp');
+      return new Response('webp-bytes', { status: 200, headers: h });
+    });
+    const output = vi.fn(outputImpl ?? (async () => ({ response })));
+    const transform = vi.fn(() => ({ output }));
+    const input = vi.fn(() => ({ transform }));
+    return { input, transform, output, response };
+  }
+
+  it('returns a 320x320 WebP thumbnail when ?thumbnail=1 is set on a JPEG', async () => {
+    const images = mockImages();
+    const env = { FILES: r2(), IMAGES: /** @type {any} */ (images) };
+    const body = new Blob(['jpeg-bytes']).stream();
+    env.FILES.get.mockResolvedValue({ body, size: 10 });
+    const sql = createMockSql([[{ ...ROW, name: 'photo.jpg', mime_type: 'image/jpeg' }]]);
+    const url = new URL(`https://cookie.test/files/${FILE_ID}/content?thumbnail=1`);
+
+    const response = await getFileContent(sql, USER, FILE_ID, env, url);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('image/webp');
+    expect(response.headers.get('Content-Disposition')).toContain('inline; filename="photo.jpg"');
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(await response.text()).toBe('webp-bytes');
+    expect(images.input).toHaveBeenCalledWith(body);
+    expect(images.transform).toHaveBeenCalledWith({ width: 320, height: 320, fit: 'cover' });
+    expect(images.output).toHaveBeenCalledWith({ format: 'image/webp', quality: 82 });
+  });
+
+  it('leaves GIFs, PDFs, and non-thumbnail requests untouched', async () => {
+    const images = mockImages();
+    const env = { FILES: r2(), IMAGES: /** @type {any} */ (images) };
+    const thumbUrl = new URL(`https://cookie.test/files/${FILE_ID}/content?thumbnail=1`);
+
+    env.FILES.get.mockResolvedValueOnce({ body: new Blob(['gif']).stream(), size: 3 });
+    const gif = await getFileContent(
+      createMockSql([[{ ...ROW, name: 'anim.gif', mime_type: 'image/gif' }]]),
+      USER,
+      FILE_ID,
+      env,
+      thumbUrl,
+    );
+    expect(gif.headers.get('Content-Type')).toBe('image/gif');
+
+    env.FILES.get.mockResolvedValueOnce({ body: new Blob(['pdf']).stream(), size: 3 });
+    const pdf = await getFileContent(createMockSql([[ROW]]), USER, FILE_ID, env, thumbUrl);
+    expect(pdf.headers.get('Content-Type')).toBe('application/pdf');
+
+    env.FILES.get.mockResolvedValueOnce({ body: new Blob(['jpg']).stream(), size: 3 });
+    const full = await getFileContent(
+      createMockSql([[{ ...ROW, name: 'photo.jpg', mime_type: 'image/jpeg' }]]),
+      USER,
+      FILE_ID,
+      env,
+      new URL(`https://cookie.test/files/${FILE_ID}/content`),
+    );
+    expect(full.headers.get('Content-Type')).toBe('image/jpeg');
+    expect(images.input).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the original object if image transformation fails', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const images = mockImages(async () => {
+      throw new Error('quota exceeded');
+    });
+    const env = { FILES: r2(), IMAGES: /** @type {any} */ (images) };
+    env.FILES.get
+      .mockResolvedValueOnce({ body: new Blob(['orig']).stream(), size: 4 })
+      .mockResolvedValueOnce({ body: new Blob(['orig']).stream(), size: 4 });
+    const sql = createMockSql([[{ ...ROW, name: 'photo.png', mime_type: 'image/png' }]]);
+    const url = new URL(`https://cookie.test/files/${FILE_ID}/content?thumbnail=1`);
+
+    const response = await getFileContent(sql, USER, FILE_ID, env, url);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('image/png');
+    expect(await response.text()).toBe('orig');
+    expect(env.FILES.get).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledOnce();
+    log.mockRestore();
+  });
 });
 
 describe('updateFile', () => {

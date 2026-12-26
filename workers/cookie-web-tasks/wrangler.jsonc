@@ -46,6 +46,9 @@
     { "binding": "FILES", "bucket_name": "cookie-files" },
     { "binding": "BACKUP_FILES", "bucket_name": "cookie-files-backup" },
   ],
+  // Resizes document browser thumbnails (GET /files/:id/content?thumbnail=1)
+  // straight from R2 bytes without shipping full originals to the browser.
+  "images": { "binding": "IMAGES" },
   // Analytics Engine: one row per HTTP request (service, method, route,
   // duration, status; shared/responseMetrics.js) and one per database query
   // (shared/sqlMetrics.js).

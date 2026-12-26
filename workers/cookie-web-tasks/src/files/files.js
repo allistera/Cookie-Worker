@@ -26,6 +26,10 @@ export const INLINE_TYPES = new Set([
   'image/webp',
   'application/pdf',
 ]);
+// GIFs stay untouched so animation frames are preserved.
+const THUMBNAIL_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const THUMBNAIL_EDGE = 320;
+const THUMBNAIL_QUALITY = 82;
 
 export { sniffFileType };
 
@@ -346,11 +350,16 @@ export async function uploadFile(request, sql, userId, env, deps) {
 }
 
 /**
- * GET /files/:id/content — a user-initiated download or preview.
+ * GET /files/:id/content[?thumbnail=1] — a user-initiated download or preview.
+ * When `?thumbnail=1` is requested for a JPEG/PNG/WebP and the Images binding
+ * is configured, returns a 320×320 WebP thumbnail; falls back to the original
+ * object if transformation fails.
+ *
  * @param {import('postgres').Sql} sql @param {string} userId @param {string} id
- * @param {{FILES?: R2Bucket}} env
+ * @param {{FILES?: R2Bucket, IMAGES?: ImagesBinding}} env
+ * @param {URL} [url]
  */
-export async function getFileContent(sql, userId, id, env) {
+export async function getFileContent(sql, userId, id, env, url) {
   if (!env.FILES) {
     return Response.json({ error: 'File storage is not configured' }, { status: 503 });
   }
@@ -359,19 +368,40 @@ export async function getFileContent(sql, userId, id, env) {
     WHERE id = ${id} AND user_id = ${userId}
   `;
   if (!file) return Response.json({ error: 'File not found' }, { status: 404 });
-  const object = await env.FILES.get(file.object_key);
+  let object = await env.FILES.get(file.object_key);
   if (!object) {
     console.log(JSON.stringify({ event: 'file_object_missing', file_id: id }));
     return Response.json({ error: 'File not found' }, { status: 404 });
   }
   const mimeType = file.mime_type || FALLBACK_TYPE;
+  const baseHeaders = {
+    'Content-Disposition': contentDisposition(file.name, INLINE_TYPES.has(mimeType)),
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (url?.searchParams.get('thumbnail') === '1' && env.IMAGES && THUMBNAIL_TYPES.has(mimeType)) {
+    try {
+      const transformed = await env.IMAGES.input(object.body)
+        .transform({ width: THUMBNAIL_EDGE, height: THUMBNAIL_EDGE, fit: 'cover' })
+        .output({ format: 'image/webp', quality: THUMBNAIL_QUALITY });
+      return transformed.response({ headers: baseHeaders });
+    } catch (error) {
+      console.log(
+        JSON.stringify({
+          event: 'file_thumbnail_fallback',
+          file_id: id,
+          message: /** @type {Error} */ (error).message,
+        }),
+      );
+      object = await env.FILES.get(file.object_key);
+      if (!object) return Response.json({ error: 'File not found' }, { status: 404 });
+    }
+  }
   return new Response(object.body, {
     headers: {
       'Content-Type': mimeType,
       'Content-Length': String(object.size),
-      'Content-Disposition': contentDisposition(file.name, INLINE_TYPES.has(mimeType)),
-      'Cache-Control': 'private, no-store',
-      'X-Content-Type-Options': 'nosniff',
+      ...baseHeaders,
     },
   });
 }
