@@ -27,6 +27,13 @@
   // in the caller's data centre (README, "Worker placement").
   "placement": { "region": "aws:us-east-1" },
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "a276ebeb4ec84d33b050614b6b5020e5" }],
+  "services": [
+    {
+      "binding": "INBOX_PUSH",
+      "service": "cookie-web-notifications",
+      "entrypoint": "InboxInternal",
+    },
+  ],
   // Analytics Engine: one row per HTTP request (service, method, route,
   // duration, status; shared/responseMetrics.js) and one per database query
   // (shared/sqlMetrics.js).

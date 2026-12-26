@@ -3,6 +3,7 @@ import { wallClockParts } from '../../../shared/wallClock.js';
 import { validTimeZone } from '../../cookie-web-calendar/src/availabilityTime.js';
 import { expandEventsPage } from '../../cookie-web-calendar/src/recurrence.js';
 import { accessTokenFor, DELIVERY_CONCURRENCY, publishNtfy } from './ntfy.js';
+import { pushInboxLocal } from './inboxHub.js';
 
 const headers = { 'Cache-Control': 'no-store' };
 const MINUTE = 60_000;
@@ -112,17 +113,25 @@ export async function browserReminder(sql, userId, body) {
   return new Response(null, { status: 204, headers });
 }
 
-/** @param {import('postgres').Sql} sql */
-async function broadcastReminders(sql) {
+/** @param {import('postgres').Sql} sql @param {any} [env] */
+async function broadcastReminders(sql, env) {
   // Repeat unacknowledged pings during the short catch-up window. No
   // calendar or task content leaves the authenticated API.
-  await sql`SELECT realtime.send(jsonb_build_object('op','REMINDER','event_id',event_id),
-    'inbox-changed', 'inbox:' || user_id::text, true)
+  const rows =
+    await sql`SELECT realtime.send(jsonb_build_object('op','REMINDER','event_id',event_id),
+    'inbox-changed', 'inbox:' || user_id::text, true), user_id, event_id
     FROM active_reminders WHERE shown_at IS NULL
       AND (claimed_until IS NULL OR claimed_until < now())`;
+  if (env?.INBOX_HUB && rows.length > 0) {
+    await Promise.allSettled(
+      rows.map((row) =>
+        pushInboxLocal(env, row.user_id, { op: 'REMINDER', event_id: row.event_id }),
+      ),
+    );
+  }
 }
 
-/** @typedef {{tokenKey?: string, fetchImpl?: typeof fetch}} PublishOptions */
+/** @typedef {{tokenKey?: string, fetchImpl?: typeof fetch, env?: any}} PublishOptions */
 
 /** @param {import('postgres').Sql} sql @param {PublishOptions} options */
 async function publishReminders(sql, options) {
@@ -188,7 +197,7 @@ export async function deliverReminders(sql, options = {}) {
         IS DISTINCT FROM (EXCLUDED.lead_minutes, EXCLUDED.source_date, EXCLUDED.recurrence_rule)`;
   }
   const results = await Promise.allSettled([
-    broadcastReminders(sql),
+    broadcastReminders(sql, options.env),
     publishReminders(sql, options),
   ]);
   for (const result of results) if (result.status === 'rejected') throw result.reason;

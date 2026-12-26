@@ -31,6 +31,13 @@
   "placement": { "region": "aws:us-east-1" },
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "a276ebeb4ec84d33b050614b6b5020e5" }],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "cookie-files" }],
+  "services": [
+    {
+      "binding": "INBOX_PUSH",
+      "service": "cookie-web-notifications",
+      "entrypoint": "InboxInternal",
+    },
+  ],
   // Analytics Engine: one row per HTTP request (service, method, route,
   // duration, status; shared/responseMetrics.js) and one per database query
   // (shared/sqlMetrics.js).

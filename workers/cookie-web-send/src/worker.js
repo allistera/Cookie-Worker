@@ -7,6 +7,7 @@ import { methodNotAllowed, notFound } from '../../../shared/router.js';
 import { readStoredFile } from '../../../shared/storedFiles.js';
 import { timingSafeEqualStrings } from '../../../shared/auth.js';
 import { syncMessageToMeili, syncMessagesToMeili } from '../../../shared/meiliSync.js';
+import { pushInboxPing } from '../../../shared/inboxPush.js';
 import { validId } from '../../../shared/pagination.js';
 import {
   deliverMail,
@@ -81,25 +82,44 @@ const DAILY_LIMIT_ERROR = 'Daily email limit reached; try again later';
 export { createSql };
 
 /**
- * Runs a best-effort search sync after the response has been handed back.
+ * @param {import('postgres').Sql} sql
+ * @param {import('./sentry.js').SendEnv} env
+ * @param {string[]} messageUuids
+ */
+async function pushInboxForMessages(sql, env, messageUuids) {
+  if (!env.INBOX_PUSH || !messageUuids.length) return;
+  const rows = await sql`
+    SELECT DISTINCT user_id FROM messages WHERE id = ANY(${messageUuids}::uuid[])
+  `;
+  await Promise.allSettled(rows.map((row) => pushInboxPing(env, row.user_id, { op: 'INSERT' })));
+}
+
+/**
+ * Runs a best-effort search sync and inbox ping after the response has been
+ * handed back.
  *
  * fetch closes the request-scoped client in its `finally` as soon as the route
  * returns, so anything that outlives the response has to own the connection it
  * runs on — hence a fresh client here, ended in a `finally` of its own. The
- * meiliSync helpers swallow their own failures; the outer catch only covers a
- * connection that could not be opened at all, which must still stay silent as
- * far as the send is concerned.
+ * meiliSync and inboxPush helpers swallow their own failures; the outer catch
+ * only covers a connection that could not be opened at all, which must still
+ * stay silent as far as the send is concerned.
  *
  * @param {import('./sentry.js').SendEnv} env
  * @param {ExecutionContext} ctx
  * @param {(sql: import('postgres').Sql) => Promise<unknown>} sync
+ * @param {string[]} messageUuids
  */
-function indexAfterResponse(env, ctx, sync) {
+function indexAfterResponse(env, ctx, sync, messageUuids) {
   ctx.waitUntil(
     (async () => {
       const sql = createSql(env.HYPERDRIVE.connectionString);
       try {
-        await sync(sql);
+        const [syncResult] = await Promise.allSettled([
+          sync(sql),
+          pushInboxForMessages(sql, env, messageUuids),
+        ]);
+        if (syncResult.status === 'rejected') throw syncResult.reason;
       } finally {
         await sql.end({ timeout: 2 }).catch(() => undefined);
       }
@@ -122,12 +142,19 @@ export function createSendServices(env, ctx) {
     readBlob: (reference) => readStoredFile(env, reference),
     sendProvider: (payload) => sendEmail(env.EMAIL, payload, USER_SEND_PROVIDER_TIMEOUT_MS),
     indexSentMessage: (messageUuid) =>
-      indexAfterResponse(env, ctx, (sql) => syncMessageToMeili(sql, env, messageUuid)),
+      indexAfterResponse(env, ctx, (sql) => syncMessageToMeili(sql, env, messageUuid), [
+        messageUuid,
+      ]),
     // One flush stores up to FLUSH_BATCH_SIZE sent copies; index them in a
     // single round trip rather than one sync per delivered row.
     indexSentMessages: (messageUuids) => {
       if (!messageUuids.length) return;
-      indexAfterResponse(env, ctx, (sql) => syncMessagesToMeili(sql, env, messageUuids));
+      indexAfterResponse(
+        env,
+        ctx,
+        (sql) => syncMessagesToMeili(sql, env, messageUuids),
+        messageUuids,
+      );
     },
     // Exact-time delivery for a newly queued send; runs after the response.
     armScheduledSendClock: (/** @type {string} */ scheduledFor) => {
@@ -574,6 +601,7 @@ const worker = {
               : methodNotAllowed('POST');
         } else if (resource === 'follow-up') {
           response = await handleFollowUp(sql, userId, request);
+          if (response.ok) ctx.waitUntil(pushInboxPing(env, userId, { op: 'UPDATE' }));
         } else if (resource === 'invitation-reply') {
           response = sendingConfigured(env)
             ? await handleInvitationReply(sql, userId, request, services)

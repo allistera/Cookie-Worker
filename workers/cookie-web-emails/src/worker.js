@@ -1,4 +1,5 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
+import { pushInboxPing } from '../../../shared/inboxPush.js';
 import { createRouter } from '../../../shared/router.js';
 import { getJournalEmails } from './journal.js';
 import { handleList, handleState } from './emails.js';
@@ -10,7 +11,7 @@ import { getSenders, putSenders } from './senders.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
 
 /**
- * @typedef {{url: URL, request: Request, sql: import('postgres').Sql, userId: string}} EmailsContext
+ * @typedef {{url: URL, request: Request, sql: import('postgres').Sql, userId: string, env: any, ctx: ExecutionContext}} EmailsContext
  * @typedef {import('../../../shared/router.js').RouteContext<EmailsContext>} Context
  */
 
@@ -44,7 +45,19 @@ const router = createRouter(
     'GET /emails/out-of-office': ({ sql, userId }) => getOutOfOffice(sql, userId),
     'PUT /emails/out-of-office': withBody(putOutOfOffice),
     'GET /emails/senders': ({ sql, userId, url }) => getSenders(sql, userId, url),
-    'PUT /emails/senders': withBody(putSenders),
+    'PUT /emails/senders': async ({ sql, userId, body, env, ctx }) => {
+      const response = await putSenders(sql, userId, await body());
+      if (response.ok && env?.INBOX_PUSH) {
+        const result = await response
+          .clone()
+          .json()
+          .catch(() => null);
+        if ((result?.updated ?? 0) > 0 || result?.restored) {
+          ctx.waitUntil(pushInboxPing(env, userId, { op: 'UPDATE' }));
+        }
+      }
+      return response;
+    },
   }),
 );
 
@@ -57,9 +70,9 @@ const { worker, Internal } = createApiWorker({
   // retried.
   retryable: (request) => request.method === 'GET',
   route:
-    ({ url, request }) =>
+    ({ url, request, env, ctx }) =>
     (sql, userId) =>
-      router.handle({ url, request, sql, userId }),
+      router.handle({ url, request, sql, userId, env, ctx }),
 });
 
 export { Internal };

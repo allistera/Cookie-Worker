@@ -13,6 +13,8 @@ export default [
       globals: {
         ...globals.worker,
         ...globals.node,
+        WebSocketPair: 'readonly',
+        WebSocketRequestResponsePair: 'readonly',
       },
     },
     rules: {

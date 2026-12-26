@@ -27,29 +27,6 @@
       "secrets": { "SENTRY_DSN": "SENTRY_DSN" }
     },
     {
-      "name": "cookie-web-emails",
-      "tier": 1,
-      "healthUrl": "https://emails-api.infinitywave.online/health",
-      "secrets": { "SENTRY_DSN": "SENTRY_DSN" }
-    },
-    {
-      "name": "cookie-web-labels",
-      "tier": 1,
-      "healthUrl": "https://labels-api.infinitywave.online/health",
-      "secrets": { "SENTRY_DSN": "SENTRY_DSN" }
-    },
-    {
-      "name": "cookie-web-messages",
-      "tier": 1,
-      "healthUrl": "https://messages-api.infinitywave.online/health",
-      "secrets": {
-        "SENTRY_DSN": "SENTRY_DSN"
-      },
-      "unsyncedSecrets": {
-        "EMAIL_FROM": "The visible From address. Unset, invitations cannot be matched to it. Mailto unsubscribe sends also need an EMAIL send_email binding; without both, unsubscribe falls back to a manual link or mailto: URI."
-      }
-    },
-    {
       "name": "cookie-web-notifications",
       "tier": 1,
       "healthUrl": "https://notifications-api.infinitywave.online/health",
@@ -74,17 +51,6 @@
       }
     },
     {
-      "name": "cookie-web-send",
-      "tier": 1,
-      "healthUrl": "https://send-api.infinitywave.online/health",
-      "secrets": {
-        "SENTRY_DSN": "SENTRY_DSN"
-      },
-      "unsyncedSecrets": {
-        "EMAIL_FROM": "The visible From address, on a domain onboarded to Cloudflare Email Sending. Set once with `wrangler secret put`."
-      }
-    },
-    {
       "name": "cookie-web-tasks",
       "tier": 1,
       "healthUrl": "https://tasks-api.infinitywave.online/health",
@@ -102,8 +68,42 @@
       "secrets": {}
     },
     {
-      "name": "cookie-web-automations",
+      "name": "cookie-web-emails",
       "tier": 2,
+      "healthUrl": "https://emails-api.infinitywave.online/health",
+      "secrets": { "SENTRY_DSN": "SENTRY_DSN" }
+    },
+    {
+      "name": "cookie-web-labels",
+      "tier": 2,
+      "healthUrl": "https://labels-api.infinitywave.online/health",
+      "secrets": { "SENTRY_DSN": "SENTRY_DSN" }
+    },
+    {
+      "name": "cookie-web-messages",
+      "tier": 2,
+      "healthUrl": "https://messages-api.infinitywave.online/health",
+      "secrets": {
+        "SENTRY_DSN": "SENTRY_DSN"
+      },
+      "unsyncedSecrets": {
+        "EMAIL_FROM": "The visible From address. Unset, invitations cannot be matched to it. Mailto unsubscribe sends also need an EMAIL send_email binding; without both, unsubscribe falls back to a manual link or mailto: URI."
+      }
+    },
+    {
+      "name": "cookie-web-send",
+      "tier": 2,
+      "healthUrl": "https://send-api.infinitywave.online/health",
+      "secrets": {
+        "SENTRY_DSN": "SENTRY_DSN"
+      },
+      "unsyncedSecrets": {
+        "EMAIL_FROM": "The visible From address, on a domain onboarded to Cloudflare Email Sending. Set once with `wrangler secret put`."
+      }
+    },
+    {
+      "name": "cookie-web-automations",
+      "tier": 3,
       "healthUrl": "https://automations-api.infinitywave.online/health",
       "secrets": { "SENTRY_DSN": "SENTRY_DSN" },
       "unsyncedSecrets": {
@@ -112,13 +112,13 @@
     },
     {
       "name": "cookie-mcp",
-      "tier": 2,
+      "tier": 3,
       "healthUrl": "https://mcp.infinitywave.online/health",
       "secrets": { "SENTRY_DSN": "SENTRY_DSN" }
     },
     {
       "name": "blog-email-publish",
-      "tier": 3,
+      "tier": 4,
       "healthUrl": null,
       "secrets": { "SENTRY_DSN": "SENTRY_DSN" },
       "unsyncedSecrets": {
@@ -127,7 +127,7 @@
     },
     {
       "name": "mail-app-ingest",
-      "tier": 3,
+      "tier": 4,
       "healthUrl": null,
       "secrets": {
         "SENTRY_DSN": "SENTRY_DSN"
@@ -135,7 +135,7 @@
     },
     {
       "name": "data-enricher",
-      "tier": 3,
+      "tier": 4,
       "healthUrl": null,
       "secrets": {
         "SENTRY_DSN": "SENTRY_DSN"
@@ -147,7 +147,7 @@
     },
     {
       "name": "scheduled-send-flusher",
-      "tier": 3,
+      "tier": 4,
       "healthUrl": null,
       "secrets": {
         "SENTRY_DSN": "SENTRY_DSN"
