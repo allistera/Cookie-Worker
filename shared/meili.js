@@ -161,10 +161,17 @@ function meiliHttpClient(env) {
 export function createMeiliClient(env, options = {}) {
   const timeout = options.timeout ?? MEILI_REQUEST_TIMEOUT_MS;
   if (!env.MEILISEARCH_VPC) {
+    /** @type {Record<string, string>} */
+    const headers = {};
+    if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
+      headers['CF-Access-Client-Id'] = env.CF_ACCESS_CLIENT_ID;
+      headers['CF-Access-Client-Secret'] = env.CF_ACCESS_CLIENT_SECRET;
+    }
     return new Meilisearch({
       host: env.MEILISEARCH_URL,
       apiKey: env.MEILISEARCH_API_KEY,
       timeout,
+      ...(Object.keys(headers).length ? { requestInit: { headers } } : {}),
     });
   }
   return new Meilisearch({

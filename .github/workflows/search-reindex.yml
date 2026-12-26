@@ -59,6 +59,8 @@ jobs:
           MEILISEARCH_URL: https://meilisearch.infinitywave.online
           MEILISEARCH_API_KEY: ${{ secrets.MEILISEARCH_REINDEX_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |
           if [ "${{ inputs.target }}" = "all" ]; then
             node scripts/reindex-meili.js documents
