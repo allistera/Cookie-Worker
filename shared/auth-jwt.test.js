@@ -8,7 +8,10 @@ const request = new Request('https://cookie-web-api.example/labels', {
   headers: { Authorization: 'Bearer signed-token' },
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('authentication responses and cache boundaries', () => {
   test.each([
@@ -133,6 +136,98 @@ describe('authentication responses and cache boundaries', () => {
     expect(keySet.fresh).toBe(true);
     clock.mockReturnValue(1_000_000 + 60 * 60 * 1000);
     expect(keySet.fresh).toBe(false);
+  });
+
+  test('caches fetched signing keys in caches.default and bypasses it on reload', async () => {
+    const store = new Map();
+    const cache = {
+      match: vi.fn(async (req) => store.get(req.url)?.clone()),
+      put: vi.fn(async (req, res) => {
+        store.set(req.url, res.clone());
+      }),
+    };
+    vi.stubGlobal('caches', { default: cache });
+
+    const firstBody = JSON.stringify({ keys: [{ kty: 'RSA', kid: 'k1' }] });
+    const rotatedBody = JSON.stringify({ keys: [{ kty: 'RSA', kid: 'k2' }] });
+    const fetchKeys = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(firstBody, { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      )
+      .mockResolvedValueOnce(
+        new Response(rotatedBody, { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      );
+    const verifyJwt = vi.fn(
+      /** @param {string} _token @param {any} _keySet */
+      async (_token, _keySet) => ({ payload: { sub: 'auth0|edge-cache' } }),
+    );
+    const overrides = fakeJoseOverrides(verifyJwt);
+    delete overrides.jwks;
+    const issuer = 'edge-cache-miss.example.com';
+    const jwksUrl = `https://${issuer}/.well-known/jwks.json`;
+
+    await verifyAccessToken(
+      request,
+      { ...env, AUTH0_DOMAIN: issuer },
+      fakeSql(async () => [{ id: 'mailbox', email: 'owner@example.com' }]),
+      overrides,
+    );
+    const keySet = verifyJwt.mock.calls[0][1];
+    await keySet.reload();
+    expect(fetchKeys).toHaveBeenCalledTimes(1);
+    expect(cache.put).toHaveBeenCalledTimes(1);
+    expect(store.get(jwksUrl).headers.get('Cache-Control')).toBe('public, max-age=3600');
+
+    // A second issuer key set seeing a warm edge cache reads from caches.default
+    // without calling fetch, and a subsequent reload bypasses the edge cache to
+    // pick up rotated keys.
+    store.set(
+      'https://edge-cache-hit.example.com/.well-known/jwks.json',
+      new Response(firstBody, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' },
+      }),
+    );
+    await verifyAccessToken(
+      request,
+      { ...env, AUTH0_DOMAIN: 'edge-cache-hit.example.com' },
+      fakeSql(async () => [{ id: 'mailbox', email: 'owner@example.com' }]),
+      overrides,
+    );
+    const hitKeySet = verifyJwt.mock.calls[1][1];
+    await hitKeySet.reload();
+    expect(fetchKeys).toHaveBeenCalledTimes(1);
+    expect(hitKeySet.jwks()).toEqual({ keys: [{ kty: 'RSA', kid: 'k1' }] });
+
+    await hitKeySet.reload();
+    expect(fetchKeys).toHaveBeenCalledTimes(2);
+    expect(hitKeySet.jwks()).toEqual({ keys: [{ kty: 'RSA', kid: 'k2' }] });
+  });
+
+  test('does not write non-200 JWKS responses to caches.default', async () => {
+    const cache = {
+      match: vi.fn(async () => undefined),
+      put: vi.fn(async () => undefined),
+    };
+    vi.stubGlobal('caches', { default: cache });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('down', { status: 503 }));
+    const verifyJwt = vi.fn(
+      /** @param {string} _token @param {any} _keySet */
+      async (_token, _keySet) => ({ payload: { sub: 'auth0|edge-cache-503' } }),
+    );
+    const overrides = fakeJoseOverrides(verifyJwt);
+    delete overrides.jwks;
+
+    await verifyAccessToken(
+      request,
+      { ...env, AUTH0_DOMAIN: 'edge-cache-503.example.com' },
+      fakeSql(async () => [{ id: 'mailbox', email: 'owner@example.com' }]),
+      overrides,
+    );
+    const keySet = verifyJwt.mock.calls[0][1];
+    await expect(keySet.reload()).rejects.toThrow(/200 OK/);
+    expect(cache.put).not.toHaveBeenCalled();
   });
 });
 

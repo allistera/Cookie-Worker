@@ -12,7 +12,24 @@
     "issues": { "enabled": true },
   },
   "limits": { "cpu_ms": 60000 },
+  // Once the `file-index-events` queue and R2 object-create notification rule
+  // are created, this cron can be slowed from every minute to a safety sweep
+  // (e.g. `*/15 * * * *`) for multi-page continuations and missed events.
   "triggers": { "crons": ["* * * * *"] },
+  // Prerequisite before first deploy:
+  //   npx wrangler queues create file-index-events
+  //   npx wrangler r2 bucket notification create cookie-files --event-type object-create --queue file-index-events
+  "queues": {
+    "consumers": [
+      {
+        "queue": "file-index-events",
+        "max_batch_size": 10,
+        "max_batch_timeout": 2,
+        "max_retries": 1,
+        "max_concurrency": 1,
+      },
+    ],
+  },
   "placement": { "region": "aws:us-east-1" },
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "a276ebeb4ec84d33b050614b6b5020e5" }],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "cookie-files" }],

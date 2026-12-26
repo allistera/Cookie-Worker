@@ -29,6 +29,22 @@
   // Owner-checked reads of files the current Document AI draft references.
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "cookie-files" }],
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "a276ebeb4ec84d33b050614b6b5020e5" }],
+  // Single-Worker high-frequency scopes (/compose-suggest on typing pauses,
+  // /reply-coverage on every reply send) use Cloudflare's per-colo rate
+  // limiter to avoid a Postgres write on every request. The shared 'ai' scope
+  // and heavier low-frequency scopes remain in api_rate_limits.
+  "ratelimits": [
+    {
+      "name": "SUGGEST_RATE_LIMITER",
+      "namespace_id": "1002",
+      "simple": { "limit": 30, "period": 60 },
+    },
+    {
+      "name": "COVERAGE_RATE_LIMITER",
+      "namespace_id": "1003",
+      "simple": { "limit": 20, "period": 60 },
+    },
+  ],
   // Analytics Engine: one row per HTTP request (service, method, route,
   // duration, status; shared/responseMetrics.js) and one per database query
   // (shared/sqlMetrics.js).

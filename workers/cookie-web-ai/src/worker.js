@@ -73,6 +73,7 @@ const ROUTES = {
     handler: handleComposeSuggest,
     scope: 'compose-suggest',
     rateLimit: SUGGEST_RATE_LIMIT,
+    rateLimiterBinding: /** @type {const} */ ('SUGGEST_RATE_LIMITER'),
     notConfigured: 'Writing suggestions are not configured',
     unavailable: 'Writing suggestions are temporarily unavailable',
     tooMany: 'Too many writing suggestions, slow down',
@@ -81,6 +82,7 @@ const ROUTES = {
     handler: handleReplyCoverage,
     scope: 'reply-coverage',
     rateLimit: COVERAGE_RATE_LIMIT,
+    rateLimiterBinding: /** @type {const} */ ('COVERAGE_RATE_LIMITER'),
     notConfigured: 'Reply coverage is not configured',
     unavailable: 'Reply coverage is temporarily unavailable',
     tooMany: 'Too many reply checks, slow down',
@@ -121,7 +123,10 @@ const ROUTES = {
  *   env: import('./sentry.js').AiEnv,
  * }} AiContext
  * @typedef {import('../../../shared/router.js').RouteContext<AiContext>} Context
- * @typedef {(typeof ROUTES)[keyof typeof ROUTES] & {maxBytes?: number}} AiRoute
+ * @typedef {(typeof ROUTES)[keyof typeof ROUTES] & {
+ *   maxBytes?: number,
+ *   rateLimiterBinding?: 'SUGGEST_RATE_LIMITER' | 'COVERAGE_RATE_LIMITER',
+ * }} AiRoute
  */
 
 /**
@@ -142,8 +147,11 @@ async function runAiRoute({ url, sql, userId, env, body: readBody }, config) {
   /** @returns {Promise<Response | null>} */
   const claimQuota = async () => {
     let allowed;
+    const limiter = config.rateLimiterBinding ? env[config.rateLimiterBinding] : undefined;
     try {
-      allowed = await allowRequest(sql, userId, config.scope, config.rateLimit);
+      allowed = limiter
+        ? (await limiter.limit({ key: userId })).success
+        : await allowRequest(sql, userId, config.scope, config.rateLimit);
     } catch (err) {
       console.error(
         `POST ${url.pathname} quota enforcement failed:`,

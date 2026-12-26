@@ -131,6 +131,39 @@ describe('pixel path', () => {
     expect(sqlEnd).toHaveBeenCalledOnce();
     consoleError.mockRestore();
   });
+
+  test('uses PIXEL_RATE_LIMITER binding to drop floods without opening Postgres', async () => {
+    const limit = vi.fn(async () => ({ success: false }));
+    const response = await worker.fetch(
+      new Request(`https://cookie-web-receipts.example/read-receipts?token=${TOKEN}`, {
+        headers: { 'CF-Connecting-IP': '203.0.113.54' },
+      }),
+      { ...env, PIXEL_RATE_LIMITER: { limit } },
+      ctx,
+    );
+    await settled();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('image/gif');
+    expect(limit).toHaveBeenCalledWith({ key: '203.0.113.54' });
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(sqlEnd).not.toHaveBeenCalled();
+  });
+
+  test('records the open when PIXEL_RATE_LIMITER allows the request', async () => {
+    const limit = vi.fn(async () => ({ success: true }));
+    const response = await worker.fetch(
+      new Request(`https://cookie-web-receipts.example/read-receipts?token=${TOKEN}`, {
+        headers: { 'CF-Connecting-IP': '203.0.113.55' },
+      }),
+      { ...env, PIXEL_RATE_LIMITER: { limit } },
+      ctx,
+    );
+    await settled();
+    expect(response.status).toBe(200);
+    expect(limit).toHaveBeenCalledWith({ key: '203.0.113.55' });
+    expect(mockQuery).toHaveBeenCalledOnce();
+    expect(sqlEnd).toHaveBeenCalledOnce();
+  });
 });
 
 describe('status path', () => {

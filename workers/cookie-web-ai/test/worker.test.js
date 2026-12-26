@@ -200,6 +200,41 @@ describe('rate limiting', () => {
     });
   });
 
+  test('uses SUGGEST_RATE_LIMITER and COVERAGE_RATE_LIMITER bindings without hitting Postgres quota', async () => {
+    const suggestLimit = vi.fn(async () => ({ success: true }));
+    const coverageLimit = vi.fn(async () => ({ success: false }));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      Response.json({ output_text: JSON.stringify({ completion: ' sounds good.' }) }),
+    );
+    const boundEnv = {
+      ...env,
+      SUGGEST_RATE_LIMITER: { limit: suggestLimit },
+      COVERAGE_RATE_LIMITER: { limit: coverageLimit },
+    };
+
+    const ok = await worker.fetch(
+      request('/compose-suggest', { body: JSON.stringify({ text: 'Yes,' }) }),
+      boundEnv,
+      ctx,
+    );
+    expect(ok.status).toBe(200);
+    expect(suggestLimit).toHaveBeenCalledWith({ key: 'user-1' });
+    expect(allowRequest).not.toHaveBeenCalled();
+
+    mockQuery.mockResolvedValueOnce([{ ...THREAD_ROW, body_text: 'Can you confirm Tuesday?' }]);
+    const limited = await worker.fetch(
+      request('/reply-coverage', {
+        body: JSON.stringify({ replyToMessageId: MESSAGE_ID, text: 'See you then.' }),
+      }),
+      boundEnv,
+      ctx,
+    );
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toEqual({ error: 'Too many reply checks, slow down' });
+    expect(coverageLimit).toHaveBeenCalledWith({ key: 'user-1' });
+    expect(allowRequest).not.toHaveBeenCalled();
+  });
+
   test('does not spend quota on an oversized body', async () => {
     const response = await worker.fetch(
       request('/compose', { body: JSON.stringify({ instruction: 'x'.repeat(100_000) }) }),

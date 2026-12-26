@@ -6,6 +6,7 @@ import { insertUser } from '../../../test/database/fixtures.js';
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { createEvent, listEvents, updateEvent, deleteEvent } from '../src/calendarEvents.js';
+import { manageCalendarFeeds, readCalendarFeed } from '../src/calendarFeeds.js';
 
 const USER = crypto.randomUUID();
 
@@ -162,5 +163,77 @@ describe.skipIf(!hasTestDatabase())('calendar Worker contracts on PostgreSQL', (
         expect.objectContaining({ date: '2026-04-24', start: '09:30', seriesId: event.id }),
       ]),
     );
+  });
+
+  it('fingerprints and edge-caches private calendar feeds across edits and revocations', async () => {
+    const [calendar] = await sql`
+      INSERT INTO calendars (user_id, name, color) VALUES (${USER}, 'Cached', '#1a73e8') RETURNING id`;
+    const created = await manageCalendarFeeds(
+      sql,
+      USER,
+      new Request('https://calendar.example/calendar-feeds', {
+        method: 'POST',
+        body: JSON.stringify({ calendarId: calendar.id }),
+      }),
+    );
+    const { token } = await created.json();
+    const feedRequest = (headers = {}) =>
+      new Request(`https://calendar.example/calendar-feed.ics?token=${token}`, { headers });
+    const store = new Map();
+    const cache = /** @type {any} */ ({
+      match: async (req) => store.get(req.url)?.clone(),
+      put: async (req, res) => {
+        store.set(req.url, res.clone());
+      },
+    });
+
+    const empty = await readCalendarFeed(sql, feedRequest(), { cache });
+    expect(empty.status).toBe(200);
+    expect(await empty.text()).not.toContain('BEGIN:VEVENT');
+    expect(store.size).toBe(1);
+
+    const { event } = await (
+      await createEvent(sql, USER, {
+        calendar: calendar.id,
+        title: 'First',
+        date: '2026-06-10',
+        start: '11:00',
+        duration: 30,
+      })
+    ).json();
+    const first = await readCalendarFeed(sql, feedRequest(), { cache });
+    expect(first.status).toBe(200);
+    expect(await first.text()).toContain('SUMMARY:First');
+    const firstEtag = first.headers.get('ETag');
+    expect(store.size).toBe(2);
+
+    const cached = await readCalendarFeed(sql, feedRequest({ 'If-None-Match': firstEtag }), {
+      cache,
+    });
+    expect(cached.status).toBe(304);
+
+    await updateEvent(sql, USER, {
+      id: event.id,
+      calendar: calendar.id,
+      title: 'Second',
+      date: '2026-06-10',
+      start: '11:00',
+      duration: 30,
+    });
+    const updated = await readCalendarFeed(sql, feedRequest(), { cache });
+    expect(updated.status).toBe(200);
+    expect(updated.headers.get('ETag')).not.toBe(firstEtag);
+    expect(await updated.text()).toContain('SUMMARY:Second');
+
+    await manageCalendarFeeds(
+      sql,
+      USER,
+      new Request('https://calendar.example/calendar-feeds', {
+        method: 'DELETE',
+        body: JSON.stringify({ calendarId: calendar.id }),
+      }),
+    );
+    const revoked = await readCalendarFeed(sql, feedRequest(), { cache });
+    expect(revoked.status).toBe(404);
   });
 });

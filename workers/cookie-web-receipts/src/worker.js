@@ -37,6 +37,7 @@ const { worker } = createApiWorker({
         token,
         clientIp(request),
         ctx,
+        env.PIXEL_RATE_LIMITER,
       );
     }
     return null;

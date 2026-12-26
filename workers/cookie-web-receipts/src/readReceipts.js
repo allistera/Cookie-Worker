@@ -110,10 +110,11 @@ function pixelResponse() {
  * @param {string} token
  * @param {string} ip
  * @param {{waitUntil(promise: Promise<unknown>): void}} ctx
+ * @param {RateLimit | undefined} [rateLimiter]
  */
-export function handlePixel(openSql, token, ip, ctx) {
-  if (validId(token) && !pixelFlooded(ip)) {
-    ctx.waitUntil(trackOpen(openSql, token));
+export function handlePixel(openSql, token, ip, ctx, rateLimiter) {
+  if (validId(token) && (rateLimiter || !pixelFlooded(ip))) {
+    ctx.waitUntil(trackOpen(openSql, token, ip, rateLimiter));
   }
   return pixelResponse();
 }
@@ -121,8 +122,18 @@ export function handlePixel(openSql, token, ip, ctx) {
 /**
  * @param {() => import('postgres').Sql} openSql
  * @param {string} token
+ * @param {string} ip
+ * @param {RateLimit | undefined} rateLimiter
  */
-async function trackOpen(openSql, token) {
+async function trackOpen(openSql, token, ip, rateLimiter) {
+  if (rateLimiter) {
+    try {
+      const { success } = await rateLimiter.limit({ key: ip });
+      if (!success) return;
+    } catch {
+      if (pixelFlooded(ip)) return;
+    }
+  }
   /** @type {import('postgres').Sql | undefined} */
   let sql;
   try {

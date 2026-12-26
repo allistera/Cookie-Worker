@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const authenticate = vi.fn();
 vi.mock('../src/auth.js', async (importOriginal) => ({
@@ -139,6 +139,10 @@ beforeEach(() => {
   vi.mocked(captureHandledException).mockReset();
 });
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe('routing', () => {
   test.each(['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-protected-resource'])(
     'serves protected resource metadata at %s without auth',
@@ -149,6 +153,47 @@ describe('routing', () => {
       expect(authenticate).not.toHaveBeenCalled();
     },
   );
+
+  test('caches protected resource metadata in caches.default and supports HEAD', async () => {
+    const store = new Map();
+    const pending = [];
+    const cache = {
+      match: vi.fn(async (req) => store.get(req.url)?.clone()),
+      put: vi.fn(async (req, res) => {
+        store.set(req.url, res.clone());
+      }),
+    };
+    vi.stubGlobal('caches', { default: cache });
+    const waitCtx = /** @type {any} */ ({ waitUntil: (promise) => pending.push(promise) });
+
+    const first = await worker.fetch(
+      new Request('https://mcp.example/.well-known/oauth-protected-resource?cb=1'),
+      env,
+      waitCtx,
+    );
+    expect(first.status).toBe(200);
+    await Promise.all(pending);
+    expect(cache.put).toHaveBeenCalledTimes(1);
+    expect(store.has('https://mcp.example/.well-known/oauth-protected-resource')).toBe(true);
+
+    const second = await worker.fetch(
+      new Request('https://mcp.example/.well-known/oauth-protected-resource?cb=2'),
+      env,
+      waitCtx,
+    );
+    expect(second.status).toBe(200);
+    expect((await second.json()).resource).toBe('https://mcp.infinitywave.online/mcp');
+    expect(cache.put).toHaveBeenCalledTimes(1);
+
+    const head = await worker.fetch(
+      new Request('https://mcp.example/.well-known/oauth-protected-resource', { method: 'HEAD' }),
+      env,
+      waitCtx,
+    );
+    expect(head.status).toBe(200);
+    expect(head.headers.get('Cache-Control')).toBe('public, max-age=3600');
+    expect(await head.text()).toBe('');
+  });
 
   test('unknown paths are 404', async () => {
     const response = await worker.fetch(new Request('https://mcp.example/nope'), env, ctx);
