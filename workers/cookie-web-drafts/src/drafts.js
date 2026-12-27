@@ -274,8 +274,16 @@ export async function listDrafts(sql, userId) {
       left(d.body_text, 141) AS preview, d.reply_to_message_id AS "replyToMessageId",
       d.updated_at AS "updatedAt", d.is_ai_generated AS "isAiGenerated", true AS "isSummary",
       d.is_starred AS "isStarred",
-      (SELECT count(*)::int FROM draft_attachments da WHERE da.draft_id = d.id) AS "attachmentCount"
-    FROM drafts d WHERE d.user_id = ${userId}
+      COALESCE(dac.attachment_count, 0)::int AS "attachmentCount"
+    FROM drafts d
+    LEFT JOIN (
+      SELECT da.draft_id, count(*)::int AS attachment_count
+      FROM draft_attachments da
+      JOIN drafts d2 ON d2.id = da.draft_id
+      WHERE d2.user_id = ${userId}
+      GROUP BY da.draft_id
+    ) dac ON dac.draft_id = d.id
+    WHERE d.user_id = ${userId}
     ORDER BY d.updated_at DESC LIMIT ${MAX_DRAFTS_PER_USER}
   `;
   return Response.json({ drafts });

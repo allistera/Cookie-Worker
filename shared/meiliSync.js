@@ -1,4 +1,4 @@
-import { addDocuments, meiliAvailable } from './meili.js';
+import { addDocuments, meiliAvailable, waitForMeiliTask } from './meili.js';
 import { MESSAGES_INDEX } from './meili/messages.js';
 import { isTransientMeiliError } from './meiliErrors.js';
 
@@ -228,26 +228,58 @@ export async function syncMessagesToMeili(sql, env, messageUuids) {
   /** @type {any} */
   let taskUid;
 
+  /** @type {any[][]} */
+  const chunks = [];
   for (let i = 0; i < rows.length; i += MEILI_CHUNK_SIZE) {
-    const chunk = rows.slice(i, i + MEILI_CHUNK_SIZE);
-    try {
-      const result = await addChunk(env, chunk);
-      taskUid = result?.taskUid;
-      for (const row of chunk) {
-        syncedIds.push(String(row.id));
-        syncedVersions.push(String(row.row_version));
+    chunks.push(rows.slice(i, i + MEILI_CHUNK_SIZE));
+  }
+
+  // Enqueue every chunk in parallel first so Meilisearch processes them
+  // together, then poll all accepted tasks concurrently instead of paying one
+  // serial poll loop per chunk.
+  const enqueued = await Promise.all(
+    chunks.map(async (chunk) => {
+      try {
+        const result = await addChunk(env, chunk, { waitForTask: false });
+        return { chunk, result, error: null };
+      } catch (err) {
+        return { chunk, result: null, error: err };
       }
-    } catch (err) {
+    }),
+  );
+
+  const settled = await Promise.all(
+    enqueued.map(async (entry) => {
+      if (entry.error !== null) return entry;
+      const uid = entry.result?.taskUid;
+      if (typeof uid !== 'number') return entry;
+      try {
+        await waitForMeiliTask(env, uid);
+        return entry;
+      } catch (err) {
+        return { chunk: entry.chunk, result: null, error: err };
+      }
+    }),
+  );
+
+  for (const { chunk, result, error } of settled) {
+    if (error !== null) {
       // Only this chunk's ids stay NULL; the sweep picks them up again.
       failed += chunk.length;
-      lastError = errorText(err);
+      lastError = errorText(error);
       console.log(
         JSON.stringify({
           event: 'meili_sync_failed',
           count: chunk.length,
-          error: errorText(err),
+          error: errorText(error),
         }),
       );
+      continue;
+    }
+    taskUid = result?.taskUid;
+    for (const row of chunk) {
+      syncedIds.push(String(row.id));
+      syncedVersions.push(String(row.row_version));
     }
   }
 

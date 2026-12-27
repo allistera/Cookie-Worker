@@ -12,8 +12,7 @@ async function list(sql, userId) {
   const rows = await sql`
     SELECT c.id, c.status, c.quote, to_char(c.due_on, 'YYYY-MM-DD') AS "dueOn",
            c.completed_by IS NOT NULL AS "autoCompleted",
-           (SELECT t.id FROM task_items t
-            WHERE t.source_commitment_id = c.id AND t.user_id = c.user_id) AS "taskId",
+           t.id AS "taskId",
            json_build_object('id', m.id, 'subject', m.subject, 'sent_at', m.sent_at,
              'from_name', m.from_name, 'from_address', m.from_address,
              'recipients', json_build_object('to', m.recipients->'to', 'cc', m.recipients->'cc'),
@@ -21,6 +20,7 @@ async function list(sql, userId) {
              'is_unread', m.is_unread, 'is_starred', m.is_starred) AS message
     FROM commitments c JOIN messages m ON m.id = c.message_id
     LEFT JOIN message_ai ai ON ai.message_id = m.id
+    LEFT JOIN task_items t ON t.source_commitment_id = c.id AND t.user_id = c.user_id
     WHERE c.user_id = ${userId} AND ${visibleMail(sql, userId)}
     ORDER BY (c.status='open') DESC, CASE WHEN c.status='open' THEN c.due_on END,
              c.updated_at DESC, c.id

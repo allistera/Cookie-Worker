@@ -247,18 +247,23 @@ const TASK_POLL_DELAYS_MS = [500, 1000, 2000];
 const TASK_TIMEOUT_MS = 20_000;
 
 /**
- * Waits for an enqueued write to finish and rejects unless it succeeded.
- * Only writes whose caller acts on the outcome go through here: configureIndex
- * (documents pushed before the embedder exists never get a vector) and
- * addDocuments unless told not to wait (callers stamp search_indexed_at, and a
- * task Meilisearch fails after accepting it must stay unstamped for the drift
- * sweep).
+ * Polls an already-accepted Meilisearch task until it finishes and rejects
+ * unless it succeeded. Exported so batch syncs can enqueue every chunk first
+ * and wait for all accepted tasks concurrently.
  *
- * @param {Meilisearch} meili
- * @param {import('meilisearch').EnqueuedTaskPromise} pending
+ * @param {any} env
+ * @param {number} taskUid
+ * @param {any} [client]
  */
-async function completedTask(meili, pending) {
-  const { taskUid } = await pending;
+export async function waitForMeiliTask(env, taskUid, client) {
+  return pollTask(clientFor(env, client), taskUid);
+}
+
+/**
+ * @param {Meilisearch} meili
+ * @param {number} taskUid
+ */
+async function pollTask(meili, taskUid) {
   const deadline = Date.now() + TASK_TIMEOUT_MS;
   for (let attempt = 0; ; attempt++) {
     const delay = TASK_POLL_DELAYS_MS[Math.min(attempt, TASK_POLL_DELAYS_MS.length - 1)];
@@ -279,6 +284,22 @@ async function completedTask(meili, pending) {
     if (task.status !== 'succeeded') throw new Error(`Meilisearch task ${taskUid} ${task.status}`);
     return { taskUid, status: task.status };
   }
+}
+
+/**
+ * Waits for an enqueued write to finish and rejects unless it succeeded.
+ * Only writes whose caller acts on the outcome go through here: configureIndex
+ * (documents pushed before the embedder exists never get a vector) and
+ * addDocuments unless told not to wait (callers stamp search_indexed_at, and a
+ * task Meilisearch fails after accepting it must stay unstamped for the drift
+ * sweep).
+ *
+ * @param {Meilisearch} meili
+ * @param {import('meilisearch').EnqueuedTaskPromise} pending
+ */
+async function completedTask(meili, pending) {
+  const { taskUid } = await pending;
+  return pollTask(meili, taskUid);
 }
 
 /**
