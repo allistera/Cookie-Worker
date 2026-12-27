@@ -2,7 +2,7 @@
 // directly from owned Postgres rows and share the scoped page.
 import { searchFiles } from './files.js';
 import { localNow, searchEvents } from './events.js';
-import { validDate } from '../../cookie-web-calendar/src/availabilityTime.js';
+import { validDate } from '../../../shared/availabilityTime.js';
 import { hasMailOnlyFilters, planMailQuery } from './mailQuery.js';
 import {
   MESSAGES_INDEX,

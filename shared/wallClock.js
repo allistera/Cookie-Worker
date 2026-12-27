@@ -52,3 +52,51 @@ export function wallClockParts(instant, timeZone) {
   }
   return parts;
 }
+
+/**
+ * @param {Date | number} instant
+ * @param {string} timeZone
+ */
+export function wallClock(instant, timeZone) {
+  const parts = wallClockParts(new Date(instant), timeZone);
+  // Intl can print "24" for midnight in some runtimes despite h23.
+  const hour = parts.hour === '24' ? '00' : parts.hour;
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    time: `${hour}:${parts.minute}`,
+    seconds: Number(parts.second ?? 0),
+  };
+}
+
+/**
+ * The zone's UTC offset (ms) at an instant: the wall clock read as UTC minus
+ * the instant itself.
+ *
+ * @param {number} instant
+ * @param {string} timeZone
+ */
+function offsetAt(instant, timeZone) {
+  const { date, time, seconds } = wallClock(instant, timeZone);
+  const [year, month, day] = date.split('-').map(Number);
+  const [hour, minute] = time.split(':').map(Number);
+  return Date.UTC(year, month - 1, day, hour, minute, seconds) - instant;
+}
+
+/**
+ * The instant at which the zone's clock reads `date` `time`. Resolves the
+ * zone's offset twice so a wall-clock time just after a DST change still lands
+ * on the right side of it.
+ *
+ * @param {string} date YYYY-MM-DD
+ * @param {string} time HH:MM
+ * @param {string} timeZone
+ */
+export function instantOf(date, time, timeZone) {
+  const [year, month, day] = date.split('-').map(Number);
+  const [hour, minute] = time.split(':').map(Number);
+  const asUtc = Date.UTC(year, month - 1, day, hour, minute);
+  let instant = asUtc - offsetAt(asUtc, timeZone);
+  const offset = offsetAt(instant, timeZone);
+  if (asUtc - offset !== instant) instant = asUtc - offset;
+  return new Date(instant);
+}

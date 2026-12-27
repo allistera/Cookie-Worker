@@ -1,6 +1,6 @@
 import { createSql, endSql } from '../../../shared/db.js';
 import { MAX_ENRICHMENT_ATTEMPTS } from './enrich.js';
-import { captureHandledException, redact } from './sentry.js';
+import { captureHandledException, ingestSecrets, redact } from './sentry.js';
 
 // The first run normally takes seconds; by now it has finished or been cut off.
 const FIRST_CHECK_DELAY_SECONDS = 60;
@@ -120,7 +120,7 @@ async function retrySorting(env, messageUuid, enrich) {
     }
     return claim.state === 'claimed' ? await enrich(env, claim.record, messageUuid) : claim.state;
   } catch (error) {
-    captureHandledException('ai_retry', error, [env.HYPERDRIVE.connectionString]);
+    captureHandledException('ai_retry', error, ingestSecrets(env));
     return 'failed';
   }
 }

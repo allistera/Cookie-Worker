@@ -10,10 +10,10 @@ import {
   parseRangeParams,
   validRepeatPattern,
   WEEKDAY_CODES,
-} from './recurrence.js';
+} from '../../../shared/recurrence.js';
 import { generateCalendarEventDraft } from './calendarAi.js';
 import { validId } from '../../../shared/pagination.js';
-import { validDate, validTime } from './availabilityTime.js';
+import { validDate, validTime } from '../../../shared/availabilityTime.js';
 import {
   createGoogleEvent,
   deleteGoogleEvent,

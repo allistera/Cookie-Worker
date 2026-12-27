@@ -1,6 +1,6 @@
-import { validRepeatPattern } from './recurrence.js';
+import { validRepeatPattern } from '../../../shared/recurrence.js';
 import { parseOutputJson, requestResponses } from '../../../shared/openai.js';
-import { validDate, validTime } from './availabilityTime.js';
+import { validDate, validTime } from '../../../shared/availabilityTime.js';
 // Ported from Cookie-Web's api/_lib/calendar-ai.js. Behaviorally identical —
 // only the model configuration comes from the Worker env instead of
 // process.env (passed by the caller).

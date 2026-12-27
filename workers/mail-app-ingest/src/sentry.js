@@ -56,6 +56,17 @@ export function createSentryOptions(env) {
 }
 
 /**
+ * All secret-bearing values present on the ingest Worker environment so every
+ * catch site scrubs the same set instead of hand-picking a subset.
+ *
+ * @param {Partial<IngestEnv>} env
+ * @returns {(string | undefined)[]}
+ */
+export function ingestSecrets(env) {
+  return [env.HYPERDRIVE?.connectionString, env.OPENAI_API_KEY, env.MEILISEARCH_API_KEY];
+}
+
+/**
  * Report failures that the forwarding-first handler intentionally catches.
  * The Sentry wrapper captures uncaught failures automatically.
  *

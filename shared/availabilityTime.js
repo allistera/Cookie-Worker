@@ -1,6 +1,6 @@
 // Availability treats stored Cookie times as floating wall times. A caller
 // must choose their interpretation zone; no original timezone is implied.
-import { zoneFormatter } from '../../../shared/wallClock.js';
+import { zoneFormatter } from './wallClock.js';
 
 export const DAY_MS = 86_400_000;
 

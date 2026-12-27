@@ -1,6 +1,6 @@
 import ical from 'node-ical';
 import { allowRequest } from '../../../shared/rate-limit.js';
-import { expandEventsPage, parseRecurrenceRule } from './recurrence.js';
+import { expandEventsPage, parseRecurrenceRule } from '../../../shared/recurrence.js';
 import {
   calendarSubscriptionAllowlist,
   fetchIcs,
@@ -15,7 +15,7 @@ import {
   validTimeZone,
   wallClock,
   wallTimeToInstant,
-} from './availabilityTime.js';
+} from '../../../shared/availabilityTime.js';
 import { validId } from '../../../shared/pagination.js';
 
 const MAX_ROWS = 1000;

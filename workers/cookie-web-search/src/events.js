@@ -1,12 +1,8 @@
 // Cookie events are stored as floating wall times. Keep the search on live,
 // owner-scoped rows so edits, deleted subscriptions and ended series take
 // effect without an embedding job or an index of unbounded occurrences.
-import {
-  addDays,
-  validTimeZone,
-  wallClock,
-} from '../../cookie-web-calendar/src/availabilityTime.js';
-import { expandEventsPage, parseRecurrenceRule } from '../../cookie-web-calendar/src/recurrence.js';
+import { addDays, validTimeZone, wallClock } from '../../../shared/availabilityTime.js';
+import { expandEventsPage, parseRecurrenceRule } from '../../../shared/recurrence.js';
 
 /** @param {unknown} zone @param {Date} [now] */
 export function localNow(zone, now = new Date()) {

@@ -3,7 +3,7 @@
 // and edited. Assembled on read from the tables each app already keeps, so
 // the history reaches back as far as they do. The Web adds ended calendar
 // events from the calendar API, which merges Google.
-import { addDays, validTimeZone } from '../../cookie-web-calendar/src/availabilityTime.js';
+import { addDays, validTimeZone } from '../../../shared/availabilityTime.js';
 
 export const TIMELINE_KINDS = /** @type {const} */ ([
   'mail_received',

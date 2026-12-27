@@ -2,7 +2,11 @@
 // recurrence and fetch halves, unchanged.
 import { describe, expect, it } from 'vitest';
 
-import { buildRecurrenceRule, expandEventsPage, parseRangeParams } from '../src/recurrence.js';
+import {
+  buildRecurrenceRule,
+  expandEventsPage,
+  parseRangeParams,
+} from '../../../shared/recurrence.js';
 import { fetchEvents, listEvents } from '../src/calendarEvents.js';
 import { expectContract } from '../../../shared/test/contracts.js';
 

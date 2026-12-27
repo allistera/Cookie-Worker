@@ -1,4 +1,5 @@
 import PostalMime from 'postal-mime';
+import { htmlToText as sharedHtmlToText } from '../../../shared/htmlToText.js';
 import { syntheticMessageId } from './synthetic-id.js';
 
 const BODY_CAP_BYTES = 512 * 1024;
@@ -220,27 +221,7 @@ function formatSize(bytes) {
  * @param {string} html
  */
 export function htmlToText(html) {
-  return (
-    stripNul(html)
-      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, '')
-      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, '')
-      .replace(/<br\s*\/?>/giu, '\n')
-      .replace(/<\/(p|div|section|article|li|tr|h[1-6])>/giu, '\n\n')
-      .replace(/<[^>]+>/gu, '')
-      .replace(/&nbsp;/giu, ' ')
-      .replace(/&amp;/giu, '&')
-      .replace(/&lt;/giu, '<')
-      .replace(/&gt;/giu, '>')
-      .replace(/&#39;|&apos;/giu, "'")
-      .replace(/&quot;/giu, '"')
-      .replace(/[ \t\f\v]+/gu, ' ')
-      // A whitespace run that holds a newline becomes one newline. Matching the
-      // whole run once keeps this linear; /\s*\n\s*/ rescanned a long run of
-      // U+00A0 or bare CRs from every position.
-      .replace(/\s+/gu, (run) => (run.includes('\n') ? '\n' : run))
-      .replace(/\n{3,}/gu, '\n\n')
-      .trim()
-  );
+  return sharedHtmlToText(html);
 }
 
 /**

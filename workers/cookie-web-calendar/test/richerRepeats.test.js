@@ -1,5 +1,9 @@
 import { test, expect } from 'vitest';
-import { expandEventsPage, buildRecurrenceRule, validRepeatPattern } from '../src/recurrence.js';
+import {
+  expandEventsPage,
+  buildRecurrenceRule,
+  validRepeatPattern,
+} from '../../../shared/recurrence.js';
 
 const master = { id: 'review', date: '2026-01-07', start: '12:00' };
 test('alternating weeks stay anchored to Monday across range boundaries', () => {
