@@ -236,7 +236,7 @@ describe('fetchEmails', () => {
 
     expect(query).toContain('SELECT 1 FROM messages tm JOIN attachments a ON a.message_id = tm.id');
     expect(query).toContain(
-      'WHERE tm.user_id = m.user_id AND tm.thread_id = m.thread_id AND NOT tm.is_deleted',
+      'WHERE tm.user_id = ? AND tm.thread_id = pt.thread_id AND NOT tm.is_deleted',
     );
     expect(query).toContain(') AS has_attachments');
     expect(query).toContain('WHERE m.user_id = ?');

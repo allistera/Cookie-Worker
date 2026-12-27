@@ -115,19 +115,19 @@ const texts = (sql) => sql.calls.map((/** @type {any} */ call) => call.text);
 
 describe('GET /documents/versions', () => {
   it("lists a document's versions newest first without blocks", async () => {
-    const sql = createMockSql([[{ id: DOC_ID }], [versionRow]]);
+    const sql = createMockSql([[{ owned: true, versions: [versionRow] }]]);
     const response = await getDocumentVersions(sql, USER_ID, url(`?document=${DOC_ID}`));
 
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.versions).toEqual([versionRow]);
     expect(body.versions[0]).not.toHaveProperty('blocks');
-    const [owned, list] = sql.calls;
-    expect(owned.values).toEqual([DOC_ID, USER_ID]);
-    expect(list.text).toContain('ORDER BY v.edited_at DESC, v.id DESC');
-    expect(list.text).toContain('LIMIT 1000');
-    expect(list.text).not.toContain('v.blocks');
-    expect(list.values).toEqual(expect.arrayContaining([DOC_ID, USER_ID]));
+    expect(sql.calls).toHaveLength(1);
+    const [call] = sql.calls;
+    expect(call.values).toEqual(expect.arrayContaining([DOC_ID, USER_ID]));
+    expect(call.text).toContain('ORDER BY v.edited_at DESC, v.id DESC');
+    expect(call.text).toContain('LIMIT 1000');
+    expect(call.text).not.toContain('v.blocks');
   });
 
   it("answers 404 for another user's document and another user's version id", async () => {

@@ -67,7 +67,7 @@ describe('task activity', () => {
 
 describe('progress and goals', () => {
   it('uses local calendar boundaries and defaults goals to disabled', async () => {
-    const sql = createMockSql([[{ daily: 2, weekly: 8 }], []]);
+    const sql = createMockSql([[{ daily: 2, weekly: 8, goals: null }]]);
     const result = await (
       await getTaskProgress(sql, USER, new URL('https://x/task-progress?timeZone=Europe/London'))
     ).json();
@@ -76,7 +76,7 @@ describe('progress and goals', () => {
       goals: { daily: 0, weekly: 0 },
       timeZone: 'Europe/London',
     });
-    expect(sql.calls).toHaveLength(2);
+    expect(sql.calls).toHaveLength(1);
     expect(sql.calls[0].values).toContain('Europe/London');
     expect(sql.calls[0].values).toContain(USER);
     expect(sql.calls[0].text).toContain("date_trunc('week'");

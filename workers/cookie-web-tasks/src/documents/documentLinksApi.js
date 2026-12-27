@@ -101,31 +101,30 @@ export async function getDocumentOutgoingLinks(sql, userId, url) {
   const tasks = new Map();
   const existingEvents = new Set();
 
-  if (documentIds.length) {
+  if (documentIds.length || emailIds.length || taskIds.length || eventIds.length) {
     const found = await sql`
-      SELECT id FROM documents WHERE user_id = ${userId} AND id = ANY(${documentIds}::uuid[])
-    `;
-    for (const row of found) existingDocuments.add(row.id);
-  }
-  if (emailIds.length) {
-    const found = await sql`
-      SELECT id FROM messages
+      SELECT 'document' AS type, id, NULL::uuid AS "projectId"
+      FROM documents
+      WHERE user_id = ${userId} AND id = ANY(${documentIds}::uuid[])
+      UNION ALL
+      SELECT 'email' AS type, id, NULL::uuid AS "projectId"
+      FROM messages
       WHERE user_id = ${userId} AND id = ANY(${emailIds}::uuid[]) AND NOT is_deleted
+      UNION ALL
+      SELECT 'task' AS type, id, project_id AS "projectId"
+      FROM task_items
+      WHERE user_id = ${userId} AND id = ANY(${taskIds}::uuid[])
+      UNION ALL
+      SELECT 'event' AS type, id, NULL::uuid AS "projectId"
+      FROM calendar_events
+      WHERE user_id = ${userId} AND id = ANY(${eventIds}::uuid[])
     `;
-    for (const row of found) existingEmails.add(row.id);
-  }
-  if (taskIds.length) {
-    const found = await sql`
-      SELECT id, project_id AS "projectId"
-      FROM task_items WHERE user_id = ${userId} AND id = ANY(${taskIds}::uuid[])
-    `;
-    for (const row of found) tasks.set(row.id, row.projectId ?? null);
-  }
-  if (eventIds.length) {
-    const found = await sql`
-      SELECT id FROM calendar_events WHERE user_id = ${userId} AND id = ANY(${eventIds}::uuid[])
-    `;
-    for (const row of found) existingEvents.add(row.id);
+    for (const row of found) {
+      if (row.type === 'document') existingDocuments.add(row.id);
+      else if (row.type === 'email') existingEmails.add(row.id);
+      else if (row.type === 'task') tasks.set(row.id, row.projectId ?? null);
+      else if (row.type === 'event') existingEvents.add(row.id);
+    }
   }
 
   const links = rows.map((/** @type {any} */ row) => {

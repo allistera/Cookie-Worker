@@ -101,7 +101,9 @@ describe('fetchEmails', () => {
 
     fetchEmails(capture.sql, USER_ID, 50, cursor, 'inbox');
 
-    expect(capture.query()).toContain('GROUP BY m.id, ai.spam_score, ai.spam_verdict, ai.priority');
+    expect(capture.query()).toContain(
+      'GROUP BY m.id, t.ai_summary, t.ai_summary_message_id, tmeta.newest_message_id, tmeta.has_attachments, ai.spam_score, ai.spam_verdict, ai.priority',
+    );
     expect(capture.query()).toContain('ai.priority,');
     expect(capture.query()).toContain('t.ai_summary');
     expect(capture.query()).toContain('t.ai_summary_message_id');
@@ -154,7 +156,7 @@ describe('fetchEmails', () => {
     expect(capture.query()).toContain('m.scheduled_for > now()');
     expect(capture.query()).not.toContain("? = 'snoozed'");
     expect(capture.query()).toContain(
-      'GROUP BY m.id, ai.spam_score, ai.spam_verdict, ai.priority, ai.status, ai.enrichment_attempts, ai.preview, expiring.expires_at, c.id',
+      'GROUP BY m.id, t.ai_summary, t.ai_summary_message_id, tmeta.newest_message_id, tmeta.has_attachments, ai.spam_score, ai.spam_verdict, ai.priority, ai.status, ai.enrichment_attempts, ai.preview, expiring.expires_at, c.id',
     );
   });
 
@@ -171,7 +173,9 @@ describe('fetchEmails', () => {
 
     expect(capture.query()).toContain('AND (m.is_archived)');
     expect(capture.query()).not.toContain("? = 'done'");
-    expect(capture.query()).toContain('GROUP BY m.id, ai.spam_score, ai.spam_verdict, ai.priority');
+    expect(capture.query()).toContain(
+      'GROUP BY m.id, t.ai_summary, t.ai_summary_message_id, tmeta.newest_message_id, tmeta.has_attachments, ai.spam_score, ai.spam_verdict, ai.priority',
+    );
   });
 
   test('inlines the inbox folder predicate so the 0035 partial index can apply', () => {

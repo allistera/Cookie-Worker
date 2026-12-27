@@ -1,8 +1,9 @@
 import ical from 'node-ical';
 
 import { isValidEmailAddress } from '../../../shared/email-validation.js';
+import { isCalendarAttachment, MAX_CALENDAR_ATTACHMENT_BYTES } from './calendarAttachment.js';
 
-export const MAX_CALENDAR_ATTACHMENT_BYTES = 256 * 1024;
+export { MAX_CALENDAR_ATTACHMENT_BYTES };
 const MAX_TITLE = 200;
 const MAX_DESCRIPTION = 2000;
 const MAX_LOCATION = 200;
@@ -105,15 +106,6 @@ function boundedText(value, limit) {
  * @param {unknown} value
  * @returns {number | null}
  */
-function normalizeAttachmentSize(value) {
-  if (typeof value === 'number') {
-    return Number.isSafeInteger(value) && value >= 0 ? value : null;
-  }
-  if (typeof value !== 'string' || !/^(?:0|[1-9]\d*)$/.test(value)) return null;
-  const size = Number(value);
-  return Number.isSafeInteger(size) && size >= 0 ? size : null;
-}
-
 /**
  * node-ical supplies an implicit `end` equal to `start` when an event has no
  * DTEND. Keep the source-level presence bit so an explicit zero-length or
@@ -432,23 +424,6 @@ export function parseCalendarInvitation(ics) {
     recurrenceRule: recurrenceRuleText(chosen),
     timeZone: zone && zone.length <= 100 ? zone : null,
   };
-}
-
-/** @param {CalendarAttachment} attachment */
-export function isCalendarAttachment(attachment) {
-  const filename = String(attachment?.filename ?? '').toLowerCase();
-  const contentType = String(attachment?.content_type ?? '')
-    .split(';', 1)[0]
-    .trim()
-    .toLowerCase();
-  const size = normalizeAttachmentSize(attachment?.size_bytes);
-  return (
-    (contentType === 'text/calendar' || filename.endsWith('.ics')) &&
-    attachment?.downloadable === true &&
-    Boolean(attachment?.blob_url) &&
-    size !== null &&
-    size <= MAX_CALENDAR_ATTACHMENT_BYTES
-  );
 }
 
 /**

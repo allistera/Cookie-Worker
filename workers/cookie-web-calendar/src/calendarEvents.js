@@ -408,15 +408,29 @@ export async function updateEvent(sql, userId, body, env = /** @type {any} */ ({
       { status: 400 },
     );
   }
-  // Independent lookups: the target calendar (from fields.calendar) and the
-  // event's current calendar (from id). Issued together, they still run one
-  // after the other: the client has one connection (max: 1) and, without
-  // prepared statements (prepare: false), postgres.js finishes each
-  // parameterised statement before it sends the next.
-  const [calendar, eventInSubscribedCalendar] = await Promise.all([
-    resolveCalendarId(sql, userId, fields.calendar),
-    isEventInSubscribedCalendar(sql, userId, /** @type {string} */ (id)),
-  ]);
+  // Resolve the target calendar and check whether the event's current calendar
+  // is subscribed in one round trip (postgres.js serializes under max: 1).
+  const legacyName = LEGACY_CALENDAR_NAMES.get(fields.calendar) ?? null;
+  const targetUuid = validId(fields.calendar) ? fields.calendar : null;
+  const [lookup] = await sql`
+    SELECT
+      (
+        SELECT json_build_object('id', c.id, 'subscriptionUrl', c.subscription_url)
+        FROM calendars c
+        WHERE c.user_id = ${userId}
+          AND ((${targetUuid}::uuid IS NOT NULL AND c.id = ${targetUuid}::uuid)
+               OR c.name = ${legacyName})
+        LIMIT 1
+      ) AS calendar,
+      EXISTS (
+        SELECT 1
+        FROM calendar_events ce
+        JOIN calendars c ON c.user_id = ce.user_id AND c.id = ce.calendar
+        WHERE ce.id = ${id} AND ce.user_id = ${userId} AND c.subscription_url IS NOT NULL
+      ) AS "eventInSubscribedCalendar"
+  `;
+  const calendar = lookup?.calendar ?? null;
+  const eventInSubscribedCalendar = Boolean(lookup?.eventInSubscribedCalendar);
   if (!calendar) {
     return Response.json({ error: 'Calendar not found' }, { status: 404 });
   }

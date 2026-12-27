@@ -9,11 +9,7 @@ import { createTimings } from '../../../shared/performance.js';
 import { smartSnooze } from './smartSnooze.js';
 import { bindingSender } from '../../../shared/emailSender.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
-import {
-  extractCalendarDetails,
-  extractCalendarInvite,
-  isCalendarAttachment,
-} from './calendarInvite.js';
+import { isCalendarAttachment } from './calendarAttachment.js';
 import { invitationView, syncInvitation } from './invitations.js';
 import { isSafeUnsubscribeUrl, parseListUnsubscribe } from './unsubscribe.js';
 import { recordUnsubscribe } from './subscriptions.js';
@@ -174,9 +170,13 @@ export async function getMessage(sql, userId, id, deps = {}) {
   // Never return the raw sender-controlled headers to the client; expose only
   // the parsed, safe unsubscribe summary.
   const { headers, thread_id, thread, attachments, ...rest } = rows[0];
-  const calendar_invite = deps.deferCalendar
-    ? null
-    : await timing.run('invite', () => extractCalendarInvite(attachments, deps.readBlob));
+  const calendar_invite =
+    deps.deferCalendar || !attachments.some(isCalendarAttachment)
+      ? null
+      : await timing.run('invite', async () => {
+          const { extractCalendarInvite } = await import('./calendarInvite.js');
+          return extractCalendarInvite(attachments, deps.readBlob);
+        });
   return timing.response(
     Response.json({
       ...rest,
@@ -219,9 +219,12 @@ export async function getCalendarInvite(sql, userId, id, deps = {}) {
   if (!owned) return Response.json({ error: 'Message not found' }, { status: 404 });
   const timing = createTimings();
   const attachments = await timing.run('attachments', () => fetchMessageAttachments(sql, id));
-  const { invite, invitation } = await timing.run('invite', () =>
-    extractCalendarDetails(attachments, deps.readBlob),
-  );
+  const { invite, invitation } = attachments.some(isCalendarAttachment)
+    ? await timing.run('invite', async () => {
+        const { extractCalendarDetails } = await import('./calendarInvite.js');
+        return extractCalendarDetails(attachments, deps.readBlob);
+      })
+    : { invite: null, invitation: null };
   /** @type {ReturnType<typeof invitationView> | null} */
   let calendar_invitation = null;
   if (invitation) {

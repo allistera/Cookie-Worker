@@ -69,14 +69,15 @@ describe('calendar event writes', () => {
 
   test('updates an event after checking ownership and subscription status', async () => {
     const sql = database()
-      .mockResolvedValueOnce([{ id }])
-      .mockResolvedValueOnce([{ isSubscribed: false }])
+      .mockResolvedValueOnce([
+        { calendar: { id, subscriptionUrl: null }, eventInSubscribedCalendar: false },
+      ])
       .mockResolvedValueOnce([{ id, title: 'Review' }]);
     const response = await updateEvent(sql, 'owner', fields);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ event: { id, title: 'Review' } });
-    expect(sql.mock.calls[2].slice(1)).toContain('owner');
-    expect(sql.mock.calls[2][0].join('')).toContain('WHERE ce.id =');
+    expect(sql.mock.calls[1].slice(1)).toContain('owner');
+    expect(sql.mock.calls[1][0].join('')).toContain('WHERE ce.id =');
   });
 
   test('returns not found if the owner disappears before creation', async () => {
@@ -88,8 +89,9 @@ describe('calendar event writes', () => {
 
   test('returns not found for an event missing at update time', async () => {
     const sql = database()
-      .mockResolvedValueOnce([{ id }])
-      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { calendar: { id, subscriptionUrl: null }, eventInSubscribedCalendar: false },
+      ])
       .mockResolvedValueOnce([]);
     const response = await updateEvent(sql, 'owner', fields);
     expect(response.status).toBe(404);

@@ -84,20 +84,24 @@ describe('GET /task-items?view=detail', () => {
     return { sql: /** @type {any} */ (sql), issued, release };
   }
 
-  it('issues the task, sub-task and count reads together', async () => {
+  it('fetches the task, sub-task page and counts in one round trip', async () => {
     const { sql, issued, release } = createHeldSql([
-      [{ id: TASK_ID, cursor_time: 'x' }],
-      [{ id: 'sub', position: 1, cursor_time: 'y' }],
-      [{ total: 1, done: 0 }],
+      [
+        {
+          item: { id: TASK_ID, cursor_time: 'x' },
+          rows: [{ id: 'sub', position: 1, cursor_time: 'y' }],
+          counts: { total: 1, done: 0 },
+        },
+      ],
     ]);
 
     const pending = getTaskDetail(sql, USER_ID, detailUrl);
     await Promise.resolve();
 
-    expect(issued).toHaveLength(3);
+    expect(issued).toHaveLength(1);
     expect(issued[0]).toContain('t.id = ?');
-    expect(issued[1]).toContain('t.parent_id = ?');
-    expect(issued[2]).toContain('count(*)');
+    expect(issued[0]).toContain('t.parent_id = ?');
+    expect(issued[0]).toContain('count(*)');
     for (const done of release) done();
     const response = await pending;
     expect(response.status).toBe(200);
@@ -109,7 +113,9 @@ describe('GET /task-items?view=detail', () => {
   });
 
   it('404s a task the caller does not own', async () => {
-    const { sql, release } = createHeldSql([[], [], [{ total: 0, done: 0 }]]);
+    const { sql, release } = createHeldSql([
+      [{ item: null, rows: [], counts: { total: 0, done: 0 } }],
+    ]);
     const pending = getTaskDetail(sql, USER_ID, detailUrl);
     await Promise.resolve();
     for (const done of release) done();

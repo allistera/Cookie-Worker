@@ -51,30 +51,15 @@ function fetchSubscriptionSenders(sql, userId) {
              SELECT jsonb_agg(header)
              FROM jsonb_array_elements(m.headers) header
              WHERE lower(header ->> 'key') IN ('list-unsubscribe', 'list-unsubscribe-post')
-           ) AS list_headers
+           ) AS list_headers,
+           to_char(su.unsubscribed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+             AS unsubscribed_at
     FROM newest n
     JOIN messages m ON m.id = n.id
+    LEFT JOIN sender_unsubscribes su ON su.user_id = ${userId} AND su.address = n.address
     ORDER BY n.sent_at DESC, n.id DESC
     LIMIT ${MAX_SUBSCRIPTIONS}
   `;
-}
-
-/**
- * When the person unsubscribed from each sender, keyed by sender address.
- *
- * @param {import('postgres').Sql} sql
- * @param {string} userId
- * @returns {Promise<Map<string, string>>}
- */
-async function fetchUnsubscribedSenders(sql, userId) {
-  const rows = await sql`
-    SELECT address,
-           to_char(unsubscribed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-             AS unsubscribed_at
-    FROM sender_unsubscribes
-    WHERE user_id = ${userId}
-  `;
-  return new Map(rows.map((row) => [String(row.address), String(row.unsubscribed_at)]));
 }
 
 /**
@@ -90,7 +75,6 @@ async function fetchUnsubscribedSenders(sql, userId) {
  */
 export async function getSubscriptions(sql, userId) {
   const rows = await fetchSubscriptionSenders(sql, userId);
-  const unsubscribed = await fetchUnsubscribedSenders(sql, userId);
   const subscriptions = [];
   for (const row of rows) {
     const parsed = parseListUnsubscribe(row.list_headers);
@@ -102,7 +86,7 @@ export async function getSubscriptions(sql, userId) {
       messageId: row.id,
       messageCount: row.message_count,
       lastReceivedAt: row.sent_at,
-      unsubscribedAt: unsubscribed.get(row.address) ?? null,
+      unsubscribedAt: row.unsubscribed_at ?? null,
     });
   }
   return Response.json(

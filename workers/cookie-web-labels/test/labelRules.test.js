@@ -43,24 +43,11 @@ describe('listRules', () => {
           action: 'apply_label',
           match_type: 'all',
           enabled: true,
-          condition_id: 'c1',
-          field: 'subject',
-          operator: 'contains',
-          value: 'invoice',
-          position: 0,
-        },
-        {
-          id: RULE_ID,
-          name: 'Invoices',
-          label_id: LABEL_ID,
-          action: 'apply_label',
-          match_type: 'all',
-          enabled: true,
-          condition_id: 'c2',
-          field: 'from',
-          operator: 'contains',
-          value: 'billing',
-          position: 1,
+          conditions: [
+            { id: 'c1', field: 'subject', operator: 'contains', value: 'invoice' },
+            { id: 'c2', field: 'from', operator: 'contains', value: 'billing' },
+          ],
+          action_rows: [],
         },
       ],
     ]);
@@ -82,40 +69,36 @@ describe('listRules', () => {
           match_type: 'all',
           enabled: true,
           time_zone: 'Europe/London',
-          condition_id: 'c1',
-          field: 'subject',
-          operator: 'contains',
-          value: 'invoice',
-          position: 0,
-        },
-      ],
-      [
-        {
-          rule_id: RULE_ID,
-          type: 'apply_label',
-          label_id: LABEL_ID,
-          category_id: null,
-          days: null,
-          expiry_type: null,
-          task_due: null,
-        },
-        {
-          rule_id: RULE_ID,
-          type: 'snooze',
-          label_id: null,
-          category_id: null,
-          days: 3,
-          expiry_type: null,
-          task_due: null,
-        },
-        {
-          rule_id: RULE_ID,
-          type: 'create_task',
-          label_id: null,
-          category_id: null,
-          days: null,
-          expiry_type: null,
-          task_due: 'today',
+          conditions: [{ id: 'c1', field: 'subject', operator: 'contains', value: 'invoice' }],
+          action_rows: [
+            {
+              rule_id: RULE_ID,
+              type: 'apply_label',
+              label_id: LABEL_ID,
+              category_id: null,
+              days: null,
+              expiry_type: null,
+              task_due: null,
+            },
+            {
+              rule_id: RULE_ID,
+              type: 'snooze',
+              label_id: null,
+              category_id: null,
+              days: 3,
+              expiry_type: null,
+              task_due: null,
+            },
+            {
+              rule_id: RULE_ID,
+              type: 'create_task',
+              label_id: null,
+              category_id: null,
+              days: null,
+              expiry_type: null,
+              task_due: 'today',
+            },
+          ],
         },
       ],
     ]);
@@ -131,8 +114,9 @@ describe('listRules', () => {
       ],
     });
     expect(Object.keys(rules[0].actions[1])).toEqual(['type', 'days']);
-    expect(sql.calls[1].text).toMatch(/label_rule_actions[\s\S]*ORDER BY[\s\S]*position/);
-    expect(sql.calls[1].values).toContain(USER_ID);
+    expect(sql.calls).toHaveLength(1);
+    expect(sql.calls[0].text).toMatch(/ORDER BY a\.position, a\.id[\s\S]*FROM label_rule_actions/);
+    expect(sql.calls[0].values).toContain(USER_ID);
   });
 
   test('a rule with no action rows shows its legacy columns as actions', async () => {

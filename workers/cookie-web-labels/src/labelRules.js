@@ -198,61 +198,63 @@ export function normalizeConditions(input) {
 export async function listRules(sql, userId) {
   const rows = await sql`
     SELECT r.id, r.name, r.label_id, r.action, r.kind, r.prompt, r.match_type, r.enabled,
-           r.time_zone, r.created_at, c.id AS condition_id, c.field, c.operator, c.value,
-           c.position
+           r.time_zone, r.created_at,
+           COALESCE(
+             (
+               SELECT json_agg(
+                 json_build_object(
+                   'id', c.id,
+                   'field', c.field,
+                   'operator', c.operator,
+                   'value', c.value
+                 )
+                 ORDER BY c.position
+               )
+               FROM label_rule_conditions c
+               WHERE c.rule_id = r.id
+             ),
+             '[]'::json
+           ) AS conditions,
+           COALESCE(
+             (
+               SELECT json_agg(
+                 json_build_object(
+                   'rule_id', a.rule_id,
+                   'type', a.type,
+                   'label_id', a.label_id,
+                   'category_id', a.category_id,
+                   'days', a.days,
+                   'expiry_type', a.expiry_type,
+                   'task_due', a.task_due
+                 )
+                 ORDER BY a.position, a.id
+               )
+               FROM label_rule_actions a
+               WHERE a.rule_id = r.id
+             ),
+             '[]'::json
+           ) AS action_rows
     FROM label_rules r
-    LEFT JOIN label_rule_conditions c ON c.rule_id = r.id
     WHERE r.user_id = ${userId}
-    ORDER BY r.created_at, c.position
+    ORDER BY r.created_at
   `;
-  /** @type {any[]} */
-  const rules = [];
-  const byId = new Map();
-  for (const row of rows) {
-    let rule = byId.get(row.id);
-    if (!rule) {
-      rule = {
-        id: row.id,
-        name: row.name,
-        label_id: row.label_id,
-        action: row.action,
-        kind: row.kind ?? 'conditions',
-        prompt: row.prompt ?? null,
-        match_type: row.match_type,
-        enabled: row.enabled,
-        time_zone: row.time_zone ?? 'UTC',
-        conditions: [],
-        actions: [],
-      };
-      byId.set(row.id, rule);
-      rules.push(rule);
-    }
-    if (row.condition_id) {
-      rule.conditions.push({
-        id: row.condition_id,
-        field: row.field,
-        operator: row.operator,
-        value: row.value,
-      });
-    }
-  }
-  if (rules.length > 0) {
-    const actionRows = await sql`
-      SELECT a.rule_id, a.type, a.label_id, a.category_id, a.days, a.expiry_type, a.task_due
-      FROM label_rule_actions a
-      JOIN label_rules r ON r.id = a.rule_id
-      WHERE r.user_id = ${userId}
-      ORDER BY a.rule_id, a.position, a.id
-    `;
-    /** @type {Map<string, any[]>} */
-    const actionsByRule = new Map();
-    for (const row of actionRows) {
-      const list = actionsByRule.get(row.rule_id) ?? [];
-      list.push(row);
-      actionsByRule.set(row.rule_id, list);
-    }
-    for (const rule of rules) rule.actions = storedActions(actionsByRule.get(rule.id) ?? [], rule);
-  }
+  const rules = rows.map((row) => {
+    const rule = {
+      id: row.id,
+      name: row.name,
+      label_id: row.label_id,
+      action: row.action,
+      kind: row.kind ?? 'conditions',
+      prompt: row.prompt ?? null,
+      match_type: row.match_type,
+      enabled: row.enabled,
+      time_zone: row.time_zone ?? 'UTC',
+      conditions: row.conditions ?? [],
+      actions: /** @type {any[]} */ ([]),
+    };
+    rule.actions = storedActions(row.action_rows ?? [], rule);
+    return rule;
+  });
   return Response.json({ rules });
 }
 

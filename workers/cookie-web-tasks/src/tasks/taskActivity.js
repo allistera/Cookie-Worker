@@ -75,15 +75,18 @@ export async function getTaskProgress(sql, userId, url) {
   const timeZone = url.searchParams.get('timeZone') || 'UTC';
   if (!knownTimeZone(timeZone))
     return Response.json({ error: 'Invalid time zone' }, { status: 400 });
-  let summary;
+  let row;
   try {
-    [summary] = await sql`
+    [row] = await sql`
       WITH bounds AS (
         SELECT date_trunc('day', now() AT TIME ZONE ${timeZone}) AS day,
           date_trunc('week', now() AT TIME ZONE ${timeZone}) AS week
       )
       SELECT count(*) FILTER (WHERE a.occurred_at >= (b.day AT TIME ZONE ${timeZone}))::integer AS daily,
-        count(a.id)::integer AS weekly
+        count(a.id)::integer AS weekly,
+        (SELECT row_to_json(g) FROM (
+          SELECT daily, weekly FROM task_completion_goals WHERE user_id = ${userId}
+        ) g) AS goals
       FROM bounds b LEFT JOIN task_activity a ON a.user_id = ${userId} AND a.action = 'completed'
         AND a.occurred_at >= (b.week AT TIME ZONE ${timeZone}) AND a.occurred_at <= now()
     `;
@@ -93,9 +96,8 @@ export async function getTaskProgress(sql, userId, url) {
     if (/** @type {{code?: string}} */ (error)?.code !== '22023') throw error;
     return Response.json({ error: 'Invalid time zone' }, { status: 400 });
   }
-  const [goals] =
-    await sql`SELECT daily, weekly FROM task_completion_goals WHERE user_id = ${userId}`;
-  return Response.json({ summary, goals: goals ?? { daily: 0, weekly: 0 }, timeZone });
+  const summary = { daily: row?.daily ?? 0, weekly: row?.weekly ?? 0 };
+  return Response.json({ summary, goals: row?.goals ?? { daily: 0, weekly: 0 }, timeZone });
 }
 
 /**

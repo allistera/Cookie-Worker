@@ -74,8 +74,14 @@ export async function smartSnooze(sql, userId, body, onChanged) {
           target.toLowerCase()
       )
         return unavailable();
-      const [end] = await tx`SELECT snooze_event_end(${day ?? event.date}, ${event.start},
-        ${event.duration}, name) AS instant FROM pg_timezone_names WHERE name=${timeZone}`;
+      let end;
+      try {
+        [end] = await tx`SELECT snooze_event_end(${day ?? event.date}, ${event.start},
+          ${event.duration}, ${timeZone}) AS instant`;
+      } catch (error) {
+        if (/** @type {{code?: string}} */ (error)?.code === '22023') return invalid();
+        throw error;
+      }
       if (!end || end.instant.getTime() <= Date.now()) return unavailable();
       until = end.instant.toISOString();
       snooze = { kind, target: target.toLowerCase(), title: event.title, timeZone };
