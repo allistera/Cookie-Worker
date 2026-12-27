@@ -31,6 +31,7 @@ import { isTransientDbError } from '../../../shared/transient-db.js';
 import {
   captureHandledException,
   createSentryOptions,
+  ingestSecrets,
   isTransientForwardError,
   redact,
 } from './sentry.js';
@@ -419,7 +420,7 @@ const worker = {
         for (const result of await sweeps) {
           // Each sweep reports its own failures; this only catches one that escaped.
           if (result.status === 'rejected') {
-            captureHandledException('scheduled', result.reason, [env.HYPERDRIVE.connectionString]);
+            captureHandledException('scheduled', result.reason, ingestSecrets(env));
           }
         }
         // Only after the ingest sweeps, and neither throws: a failing health
@@ -653,7 +654,7 @@ export async function recoverPendingEnrichment(env) {
       { attempts: 3, isRetryable: isTransientDbError },
     );
   } catch (err) {
-    captureHandledException('ai_recovery', err, [env.HYPERDRIVE.connectionString]);
+    captureHandledException('ai_recovery', err, ingestSecrets(env));
     return;
   }
   if (!Array.isArray(rows)) return;

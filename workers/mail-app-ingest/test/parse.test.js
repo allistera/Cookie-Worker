@@ -215,6 +215,7 @@ aGVsbG8=
 
   test('htmlToText handles common entities and block spacing', () => {
     expect(htmlToText('<div>A&amp;B<br>C &lt; D &quot;x&quot;</div>')).toBe('A&B\nC < D "x"');
+    expect(htmlToText('&amp;lt;b&amp;gt; &amp;#39;ok&amp;#39;')).toBe('&lt;b&gt; &#39;ok&#39;');
   });
 
   test('clamps far-future Date headers to now', async () => {

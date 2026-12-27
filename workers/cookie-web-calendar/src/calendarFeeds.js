@@ -2,8 +2,8 @@ import { cacheKey, edgeCache, safeCacheMatch, safeCachePut } from '../../../shar
 import { validId } from '../../../shared/pagination.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
-import { addDays } from './availabilityTime.js';
-import { expandEventsPage, parseRecurrenceRule } from './recurrence.js';
+import { addDays } from '../../../shared/availabilityTime.js';
+import { expandEventsPage, parseRecurrenceRule } from '../../../shared/recurrence.js';
 
 export const FEED_PATH = '/calendar-feed.ics';
 const TOKEN_RE = /^[0-9a-f]{64}$/;

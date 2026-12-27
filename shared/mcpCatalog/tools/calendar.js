@@ -1,4 +1,4 @@
-import { parseRecurrenceRule } from '../../../workers/cookie-web-calendar/src/recurrence.js';
+import { parseRecurrenceRule } from '../../recurrence.js';
 import * as z from 'zod';
 import { ToolInputError } from '../results.js';
 import { provided, READ_ONLY } from './common.js';

@@ -13,7 +13,7 @@ import { syncMessagesToMeili } from '../../../shared/meiliSync.js';
 import { setSpanAttributes } from '../../../shared/tracing.js';
 import { retryWithFreshClient } from '../../../shared/transient-db.js';
 import { positiveSetting } from './inboundHealth.js';
-import { captureHandledException, captureSearchHealthIssue } from './sentry.js';
+import { captureHandledException, captureSearchHealthIssue, ingestSecrets } from './sentry.js';
 
 // One tick's worth of repair. The corpus is small (~1.6k messages), so this
 // is headroom rather than a throttle: it exists so a pathological backlog —
@@ -183,7 +183,7 @@ export async function reportFailedMeiliTasks(env, deps = {}) {
     captureSearchHealthIssue('meili-task-failures', 'Meilisearch failed indexing tasks', detail);
   } catch (error) {
     console.log(JSON.stringify({ event: 'meili_tasks_check_failed' }));
-    captureHandledException('meili_tasks_check', error, [env.MEILISEARCH_API_KEY]);
+    captureHandledException('meili_tasks_check', error, ingestSecrets(env));
   }
 }
 

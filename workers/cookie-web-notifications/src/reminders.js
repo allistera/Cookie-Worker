@@ -1,7 +1,7 @@
 import { validId } from '../../../shared/pagination.js';
 import { wallClockParts } from '../../../shared/wallClock.js';
-import { validTimeZone } from '../../cookie-web-calendar/src/availabilityTime.js';
-import { expandEventsPage } from '../../cookie-web-calendar/src/recurrence.js';
+import { validTimeZone } from '../../../shared/availabilityTime.js';
+import { expandEventsPage } from '../../../shared/recurrence.js';
 import { accessTokenFor, DELIVERY_CONCURRENCY, publishNtfy } from './ntfy.js';
 import { pushInboxLocal } from './inboxHub.js';
 

@@ -1,6 +1,6 @@
 import { validId } from '../../../shared/pagination.js';
-import { validDate, validTimeZone } from '../../cookie-web-calendar/src/availabilityTime.js';
-import { expandEventsPage } from '../../cookie-web-calendar/src/recurrence.js';
+import { validDate, validTimeZone } from '../../../shared/availabilityTime.js';
+import { expandEventsPage } from '../../../shared/recurrence.js';
 
 const invalid = () => Response.json({ error: 'Invalid snooze condition.' }, { status: 400 });
 const unavailable = () =>

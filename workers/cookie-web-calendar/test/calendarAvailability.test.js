@@ -6,7 +6,7 @@ import {
   subscriptionBusyIntervals,
   validateAvailabilityRequest,
 } from '../src/calendarAvailability.js';
-import { mergeBusy, wallTimeToInstant } from '../src/availabilityTime.js';
+import { mergeBusy, wallTimeToInstant } from '../../../shared/availabilityTime.js';
 
 const allowRequest = vi.hoisted(() => vi.fn());
 vi.mock('../../../shared/rate-limit.js', () => ({ allowRequest }));

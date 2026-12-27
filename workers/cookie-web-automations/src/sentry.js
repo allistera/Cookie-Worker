@@ -19,10 +19,14 @@ export { tagTrigger } from '../../../shared/sentry.js';
 export const { createSentryOptions, captureHandledException } = createWorkerSentry({
   service: 'cookie-web-automations',
   /**
-   * The Hyperdrive connection string carries the database password, so it is
-   * scrubbed from the report.
+   * Scrub the Hyperdrive connection string (database password), OpenAI API key,
+   * and MCP token encryption key from any captured report.
    *
    * @param {AutomationsEnv} env
    */
-  secrets: (env) => [env.HYPERDRIVE.connectionString],
+  secrets: (env) => [
+    env.HYPERDRIVE.connectionString,
+    env.OPENAI_API_KEY,
+    env.MCP_TOKEN_ENCRYPTION_KEY,
+  ],
 });

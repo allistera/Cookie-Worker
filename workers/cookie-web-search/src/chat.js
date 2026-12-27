@@ -18,7 +18,7 @@
 import { searchFiles } from './files.js';
 import { calendarQuestion, localNow, searchEvents } from './events.js';
 import { TIMELINE_KINDS, loadTimeline, timelineQuestion } from './timeline.js';
-import { addDays, validTimeZone } from '../../cookie-web-calendar/src/availabilityTime.js';
+import { addDays, validTimeZone } from '../../../shared/availabilityTime.js';
 import { SignJWT } from 'jose';
 import { escapeFilter, meiliFetch, meiliMessageFilter } from '../../../shared/meili.js';
 import { openAiBaseUrl } from '../../../shared/openai.js';

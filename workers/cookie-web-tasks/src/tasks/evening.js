@@ -1,10 +1,6 @@
 import { visibleMail } from '../../../../shared/commitments.js';
-import { instantOf, wallClock } from '../../../cookie-web-calendar/src/googleCalendar.js';
-import {
-  addDays,
-  validDate,
-  validTimeZone,
-} from '../../../cookie-web-calendar/src/availabilityTime.js';
+import { instantOf, wallClock } from '../../../../shared/wallClock.js';
+import { addDays, validDate, validTimeZone } from '../../../../shared/availabilityTime.js';
 import { isBlockedSql } from './taskDependencies.js';
 
 // Read the owner's local day from the underlying records, independent of

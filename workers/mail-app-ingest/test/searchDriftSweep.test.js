@@ -191,7 +191,7 @@ describe('reportFailedMeiliTasks', () => {
     expect(captureHandledException).toHaveBeenCalledExactlyOnceWith(
       'meili_tasks_check',
       expect.any(Error),
-      [ENV.MEILISEARCH_API_KEY],
+      [ENV.HYPERDRIVE.connectionString, ENV.OPENAI_API_KEY, ENV.MEILISEARCH_API_KEY],
     );
   });
 
