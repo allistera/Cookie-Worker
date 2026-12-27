@@ -24,7 +24,12 @@ describe('ensureSpamLabel', () => {
     expect(queries).toHaveLength(1);
     expect(queries[0].text).toContain('INSERT INTO labels');
     expect(queries[0].text).toContain("WHERE labels.kind = 'system'");
-    expect(queries[0].values).toEqual(['message-1']);
+    expect(queries[0].values).toEqual([
+      'Spam',
+      '#64748b',
+      'High-confidence spam detected by Cookie AI',
+      'message-1',
+    ]);
   });
 
   test('returns null when the owner already has a non-system label of that name', async () => {

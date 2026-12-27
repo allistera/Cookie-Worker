@@ -24,7 +24,12 @@ describe('ensurePaperTrailLabel', () => {
     expect(queries).toHaveLength(1);
     expect(queries[0].text).toContain('INSERT INTO labels');
     expect(queries[0].text).toContain("WHERE labels.kind = 'system'");
-    expect(queries[0].values).toEqual([PAPER_TRAIL_LABEL, 'message-1']);
+    expect(queries[0].values).toEqual([
+      PAPER_TRAIL_LABEL,
+      '#0f766e',
+      'Receipts, confirmations and transactional mail detected by Cookie AI',
+      'message-1',
+    ]);
     expect(PAPER_TRAIL_LABEL).toBe('Paper Trail');
   });
 

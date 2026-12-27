@@ -55,14 +55,6 @@ const FLUSH_CLAIM_BASE_DELAY_MS = 500;
 // further tries before the row is recorded as sent without one.
 const SENT_COPY_REPAIR_ATTEMPTS = 2;
 const SENT_COPY_REPAIR_BASE_DELAY_MS = 250;
-const TRANSIENT_DB_ERROR_CODES = new Set([
-  'CONNECT_TIMEOUT',
-  '08006',
-  '08001',
-  'ETIMEDOUT',
-  'ECONNRESET',
-  'ECONNREFUSED',
-]);
 
 // A future ISO timestamp at least MIN_SCHEDULE_LEAD_MS out; anything else
 // (missing, unparsable, in the past, or too soon) is rejected. Exported for
@@ -372,25 +364,11 @@ async function claimDueScheduledSends(sql, limit) {
   `;
 }
 
-/** @param {unknown} err */
-function isTransientDbConnectionError(err) {
-  const code = /** @type {{code?: string}} */ (err)?.code;
-  const message = err instanceof Error ? err.message : String(err);
-  return (
-    TRANSIENT_DB_ERROR_CODES.has(/** @type {string} */ (code)) ||
-    /CONNECT_TIMEOUT|Failed to connect to database|ENETUNREACH/i.test(message)
-  );
-}
-
-/**
- * @param {import('postgres').Sql} sql
- * @param {number} limit
- */
 async function claimDueScheduledSendsWithRetry(sql, limit) {
   return retryWithBackoff(() => claimDueScheduledSends(sql, limit), {
     attempts: FLUSH_CLAIM_ATTEMPTS,
     baseDelayMs: FLUSH_CLAIM_BASE_DELAY_MS,
-    isRetryable: isTransientDbConnectionError,
+    isRetryable: isTransientDbError,
   });
 }
 

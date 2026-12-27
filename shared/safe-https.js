@@ -18,6 +18,22 @@
 
 const DNS_QUERY_TIMEOUT_MS = 5000;
 const DOH_ENDPOINT = 'https://cloudflare-dns.com/dns-query';
+const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa'];
+
+/**
+ * Syntactic check for user- or sender-supplied hostnames: no IP literals, a
+ * dotted name with a non-numeric top-level label, and no internal suffix.
+ *
+ * @param {string} hostname
+ */
+export function isPublicHostName(hostname) {
+  const host = hostname.toLowerCase();
+  if (host.startsWith('[') || host.endsWith(']')) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return false;
+  if (!host.includes('.')) return false;
+  if (/^\d+$/.test(host.split('.').at(-1) ?? '')) return false;
+  return !BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}
 
 const PRIVATE_IPV4_RANGES = /** @type {[string, number][]} */ ([
   ['0.0.0.0', 8],

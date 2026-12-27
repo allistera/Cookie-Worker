@@ -1,3 +1,4 @@
+import { endSql } from './db.js';
 import { retryWithBackoff } from './retry.js';
 
 /**
@@ -28,8 +29,12 @@ export function isTransientDbError(err) {
     code === 'CONNECT_TIMEOUT' ||
     code === 'CONNECTION_CLOSED' ||
     code === 'CONNECTION_ENDED' ||
+    code === 'CONNECTION_DESTROYED' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNRESET' ||
+    code === 'ECONNREFUSED' ||
     (typeof code === 'string' && /^08[0-9A-Z]{3}$/.test(code)) ||
-    /Failed to connect to database|CONNECT_TIMEOUT|CONNECTION_CLOSED|CONNECTION_ENDED|Network connection lost|could not initialize upstream/i.test(
+    /Failed to connect to database|CONNECT_TIMEOUT|CONNECTION_CLOSED|CONNECTION_ENDED|CONNECTION_DESTROYED|Network connection lost|could not initialize upstream|ENETUNREACH/i.test(
       message,
     )
   );
@@ -58,7 +63,7 @@ export function retryWithFreshClient(
       try {
         return await task(sql, attempt);
       } finally {
-        await sql.end({ timeout: 2 }).catch(() => undefined);
+        await endSql(sql);
       }
     },
     { attempts, baseDelayMs, isRetryable: isTransientDbError },

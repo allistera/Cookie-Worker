@@ -7,6 +7,7 @@
 // that keeps failing can never make this alarm spin, and a lost alarm costs
 // at most one cron interval.
 
+import { endSql } from '../../../shared/db.js';
 import { runWithSqlMetrics } from '../../../shared/sqlMetrics.js';
 import { resolveSecrets } from '../../../shared/secrets.js';
 import { createSendServices, createSql } from './worker.js';
@@ -85,7 +86,7 @@ export class ScheduledSendClock {
       }
       await this.rearmFromDatabase(sql);
     } finally {
-      await sql.end({ timeout: 2 }).catch(() => undefined);
+      await endSql(sql);
     }
   }
 

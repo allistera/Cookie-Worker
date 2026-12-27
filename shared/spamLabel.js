@@ -1,3 +1,5 @@
+import { ensureSystemLabel } from './systemLabel.js';
+
 /**
  * The system "Spam" label, created for the message's owner on first use. Both
  * spam writers call this: the AI classifier (mail-app-ingest) and the user's own
@@ -13,15 +15,10 @@
  * @param {string} messageId
  * @returns {Promise<string | null>}
  */
-export async function ensureSpamLabel(tx, messageId) {
-  const [spamLabel] = await tx`
-    INSERT INTO labels (user_id, name, color, kind, description, auto_apply)
-    SELECT m.user_id, 'Spam', '#64748b', 'system', 'High-confidence spam detected by Cookie AI', false
-    FROM messages m WHERE m.id = ${messageId}
-    ON CONFLICT (user_id, name) DO UPDATE
-    SET auto_apply = false
-    WHERE labels.kind = 'system'
-    RETURNING id
-  `;
-  return spamLabel ? String(spamLabel.id) : null;
+export function ensureSpamLabel(tx, messageId) {
+  return ensureSystemLabel(tx, messageId, {
+    name: 'Spam',
+    color: '#64748b',
+    description: 'High-confidence spam detected by Cookie AI',
+  });
 }

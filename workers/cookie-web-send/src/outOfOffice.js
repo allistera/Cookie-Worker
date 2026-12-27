@@ -1,3 +1,4 @@
+import { endSql } from '../../../shared/db.js';
 import {
   autoReplySuppression,
   hasUnsafeControls,
@@ -351,7 +352,7 @@ export async function runOutOfOfficeInBackground(sql, services) {
     await flushOutOfOffice(sql, services);
   } finally {
     clearTimeout(closeTimer);
-    await sql.end({ timeout: 2 }).catch(() => undefined);
+    await endSql(sql);
   }
 }
 

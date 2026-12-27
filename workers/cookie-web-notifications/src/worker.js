@@ -1,6 +1,6 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
 import { isAllowedOrigin } from '../../../shared/cors.js';
-import { createSql } from '../../../shared/db.js';
+import { createSql, endSql } from '../../../shared/db.js';
 import { createRouter } from '../../../shared/router.js';
 import { generateWsTicket, isValidWsTicket, isValidWsUserId } from './inboxHub.js';
 import { browserReminder, deliverReminders, reminderSettings } from './reminders.js';
@@ -167,7 +167,7 @@ const { worker } = createApiWorker({
           .then((results) => {
             for (const result of results) if (result.status === 'rejected') throw result.reason;
           })
-          .finally(() => sql.end({ timeout: 2 }).catch(() => undefined)),
+          .finally(() => endSql(sql)),
       );
     },
   },
