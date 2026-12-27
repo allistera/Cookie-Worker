@@ -45,8 +45,9 @@ describe('fetchEvents', () => {
     await fetchEvents(sql, USER_ID);
 
     expect(query).toContain('FROM calendar_events ce');
-    expect(query).toContain('LEFT JOIN calendars c');
-    expect(query).toContain('COALESCE(c.id::text, ce.calendar::text) AS calendar');
+    expect(query).toContain('JOIN calendars c');
+    expect(query).toContain('c.id = ce.calendar');
+    expect(query).toContain('c.id::text AS calendar');
     expect(query).toContain('WHERE ce.user_id =');
     expect(query).toContain('ce.event_date AS date');
     expect(query).toContain('ce.start_time AS start');
@@ -59,8 +60,8 @@ describe('fetchEvents', () => {
     expect(query).toContain('ce.is_auto_scheduled AS "autoScheduled"');
     expect(query).toContain('ORDER BY ce.event_date, ce.start_time');
     // No range binds the full date domain — the return-everything contract;
-    // no calendar binds a null filter.
-    expect(values).toEqual([USER_ID, '0001-01-01', '9999-12-31', null, null]);
+    // no calendar binds null UUID and legacy-name filters.
+    expect(values).toEqual([USER_ID, '0001-01-01', '9999-12-31', null, null, null, null]);
   });
 
   it('windows non-recurring rows by event_date but keeps recurring masters', async () => {
@@ -76,22 +77,35 @@ describe('fetchEvents', () => {
 
     expect(query).toContain('ce.recurrence_rule IS NOT NULL');
     expect(query).toContain('OR ce.event_date BETWEEN');
-    expect(values).toEqual([USER_ID, '2026-08-01', '2026-09-30', null, null]);
+    expect(values).toEqual([USER_ID, '2026-08-01', '2026-09-30', null, null, null, null]);
   });
 
-  it('filters by calendar in SQL, on the normalized calendar id, before expansion', async () => {
+  it('filters by calendar UUID directly in SQL and returns empty for unknown non-UUID ids', async () => {
+    const calId = '11111111-1111-4111-8111-111111111111';
     let query = '';
     const values = [];
+    let calls = 0;
     /** @type {any} */ const sql = (strings, ...vals) => {
+      calls++;
       query = strings.join('?');
       values.push(...vals);
       return [];
     };
 
-    await fetchEvents(sql, USER_ID, { from: '2026-08-01', to: '2026-09-30' }, 'cal-1');
+    await fetchEvents(sql, USER_ID, { from: '2026-08-01', to: '2026-09-30' }, calId);
 
-    expect(query).toContain('IS NULL OR COALESCE(c.id::text, ce.calendar::text) =');
-    expect(values).toEqual([USER_ID, '2026-08-01', '2026-09-30', 'cal-1', 'cal-1']);
+    expect(query).toContain('ce.calendar =');
+    expect(query).toContain('::uuid');
+    expect(values).toEqual([USER_ID, '2026-08-01', '2026-09-30', calId, calId, null, null]);
+
+    const unknown = await fetchEvents(
+      sql,
+      USER_ID,
+      { from: '2026-08-01', to: '2026-09-30' },
+      'cal-1',
+    );
+    expect(unknown).toEqual([]);
+    expect(calls).toBe(1);
   });
 
   it('propagates a schema error instead of retrying a narrower read', async () => {
@@ -375,7 +389,15 @@ describe('listEvents', () => {
       events: [],
       truncated: false,
     });
-    expect(values).toEqual([USER_ID, '2026-08-01', '2026-08-31', CALENDAR_ID, CALENDAR_ID]);
+    expect(values).toEqual([
+      USER_ID,
+      '2026-08-01',
+      '2026-08-31',
+      CALENDAR_ID,
+      CALENDAR_ID,
+      null,
+      null,
+    ]);
   });
 
   it('binds a null calendar filter when the parameter is absent', async () => {
@@ -388,7 +410,7 @@ describe('listEvents', () => {
 
     await listEvents(sql, USER_ID, url);
 
-    expect(values).toEqual([USER_ID, '2026-08-01', '2026-08-31', null, null]);
+    expect(values).toEqual([USER_ID, '2026-08-01', '2026-08-31', null, null, null, null]);
   });
 
   // The real client has one connection and runs statements in the order they

@@ -16,7 +16,7 @@ import { withSqlMetrics } from './sqlMetrics.js';
  * first: Sentry, application metrics, SQL metrics, response metrics, request
  * metrics, and the public /health route. `service` names the Worker in each.
  *
- * @template W
+ * @template {Record<string, any>} W
  * @param {string} service
  * @param {(env: any) => import('@sentry/cloudflare').CloudflareOptions} createSentryOptions
  * @param {W} worker
@@ -29,7 +29,7 @@ export function wrapApiWorker(service, createSentryOptions, worker) {
       withApplicationMetrics(
         withSqlMetrics(
           withResponseMetrics(
-            withRequestMetrics(withResolvedSecrets(withHealthCheck(worker)), service),
+            withRequestMetrics(withHealthCheck(withResolvedSecrets(worker)), service),
             service,
           ),
           service,

@@ -76,7 +76,12 @@ export function withResolvedSecrets(worker, names = SHARED_SECRETS) {
       /** @type {any} */ subject,
       /** @type {any} */ env,
       /** @type {any} */ ctx,
-    ) => worker[trigger](subject, await resolveSecrets(env, names), ctx);
+    ) => {
+      if (trigger === 'fetch' && subject?.method === 'OPTIONS') {
+        return worker[trigger](subject, env, ctx);
+      }
+      return worker[trigger](subject, await resolveSecrets(env, names), ctx);
+    };
   }
   return /** @type {W} */ (wrapped);
 }

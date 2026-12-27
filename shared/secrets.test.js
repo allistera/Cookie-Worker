@@ -64,4 +64,22 @@ describe('shared/secrets', () => {
       ['queue', 'c'],
     ]);
   });
+
+  test('skips Secrets Store resolution on OPTIONS preflight requests', async () => {
+    const get = vi.fn(async () => 'sk-store');
+    const fetch = vi.fn(
+      async (/** @type {any} */ _req, /** @type {any} */ _env, /** @type {any} */ _ctx) =>
+        new Response(null, { status: 204 }),
+    );
+    const worker = withResolvedSecrets({ fetch });
+    const env = { OPENAI_API_KEY: { get } };
+    const response = await worker.fetch(
+      new Request('https://example.com', { method: 'OPTIONS' }),
+      env,
+      /** @type {any} */ ({}),
+    );
+    expect(response.status).toBe(204);
+    expect(get).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
 });
