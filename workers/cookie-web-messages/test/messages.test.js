@@ -1051,7 +1051,8 @@ describe('patchMessage', () => {
       expect(texts[1]).toMatch(/provider = 'user'/);
       expect(sql.calls[1].values).toContain('spam');
       expect(texts[2]).toMatch(/INSERT INTO labels/);
-      expect(texts[2]).toContain("'Spam', '#64748b', 'system'");
+      expect(texts[2]).toContain("'system'");
+      expect(sql.calls[2].values.slice(0, 2)).toEqual(['Spam', '#64748b']);
       expect(texts[2]).toContain("WHERE labels.kind = 'system'");
       expect(texts[2]).not.toContain("SET kind = 'system'");
       expect(texts[3]).toMatch(/INSERT INTO message_labels/);

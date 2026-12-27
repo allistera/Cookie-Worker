@@ -444,7 +444,10 @@ describe('AI enrichment', () => {
     expect(result.verdict).toBe('review');
     expect(result.changed).toBe(true);
     const statements = sql.transactions[0].map((query) => query.text).join('\n');
-    expect(statements).not.toContain("SELECT m.user_id, 'Spam'");
+    const ensureSpam = sql.transactions[0].find(
+      (query) => query.text.includes('INSERT INTO labels') && query.values.includes('Spam'),
+    );
+    expect(ensureSpam).toBeUndefined();
     expect(statements).toContain('INSERT INTO message_ai');
   });
 
@@ -467,7 +470,12 @@ describe('AI enrichment', () => {
 
     expect(result.verdict).toBe('inbox');
     const ensure = sql.transactions[0].find((query) => query.text.includes('INSERT INTO labels'));
-    expect(ensure.values).toEqual(['Paper Trail', 'message-1']);
+    expect(ensure.values).toEqual([
+      'Paper Trail',
+      '#0f766e',
+      'Receipts, confirmations and transactional mail detected by Cookie AI',
+      'message-1',
+    ]);
     const attach = sql.transactions[0].find(
       (query) =>
         query.text.includes('INSERT INTO message_labels') &&
@@ -569,7 +577,7 @@ describe('AI enrichment', () => {
       query.text.includes('INSERT INTO labels'),
     );
     expect(ensures).toHaveLength(1);
-    expect(ensures[0].text).toContain("'Spam'");
+    expect(ensures[0].values[0]).toBe('Spam');
   });
 
   // A user can report or clear spam from the reader while classification is
