@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const addDocuments = vi.fn();
+const waitForMeiliTask = vi.fn();
 vi.mock('./meili.js', async (importOriginal) => {
   const actual = /** @type {any} */ (await importOriginal());
-  return { ...actual, addDocuments: (...args) => addDocuments(...args) };
+  return {
+    ...actual,
+    addDocuments: (...args) => addDocuments(...args),
+    waitForMeiliTask: (...args) => waitForMeiliTask(...args),
+  };
 });
 
 const { MEILI_CHUNK_SIZE, syncMessageToMeili, syncMessagesToMeili } =
@@ -17,6 +22,8 @@ const MESSAGE_ID_2 = '22222222-2222-4222-8222-222222222222';
 beforeEach(() => {
   addDocuments.mockReset();
   addDocuments.mockResolvedValue({ taskUid: 1 });
+  waitForMeiliTask.mockReset();
+  waitForMeiliTask.mockResolvedValue({ taskUid: 1, status: 'succeeded' });
 });
 
 // A minimal postgres.js-shaped tagged-template mock: records the composed
@@ -263,6 +270,12 @@ describe('syncMessagesToMeili', () => {
     expect(MEILI_CHUNK_SIZE).toBe(50);
     expect(addDocuments).toHaveBeenCalledTimes(3);
     expect(addDocuments.mock.calls.map((call) => call[2].length)).toEqual([50, 50, 20]);
+    expect(addDocuments.mock.calls.map((call) => call[4])).toEqual([
+      { waitForTask: false },
+      { waitForTask: false },
+      { waitForTask: false },
+    ]);
+    expect(waitForMeiliTask).toHaveBeenCalledTimes(3);
     expect(result).toEqual({ indexed: 120, failed: 0 });
   });
 

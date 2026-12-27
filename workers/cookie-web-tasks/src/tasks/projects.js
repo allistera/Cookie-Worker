@@ -31,11 +31,18 @@ function fetchOwnedProject(sql, userId, id) {
 export async function getProjects(sql, userId) {
   const projects = await sql`
     SELECT p.id, p.parent_id AS "parentId", p.name, p.description, p.is_favorite AS "isFavorite", p.created_at AS "createdAt",
-           (SELECT count(*)::int FROM task_items t
-             WHERE t.user_id = p.user_id AND t.project_id = p.id
-               AND t.kind = 'task' AND t.parent_id IS NULL
-               AND t.completed_at IS NULL) AS "taskCount"
+           COALESCE(tc.task_count, 0)::int AS "taskCount"
     FROM task_projects p
+    LEFT JOIN (
+      SELECT project_id, count(*)::int AS task_count
+      FROM task_items
+      WHERE user_id = ${userId}
+        AND project_id IS NOT NULL
+        AND kind = 'task'
+        AND parent_id IS NULL
+        AND completed_at IS NULL
+      GROUP BY project_id
+    ) tc ON tc.project_id = p.id
     WHERE p.user_id = ${userId}
     ORDER BY p.name ASC
   `;

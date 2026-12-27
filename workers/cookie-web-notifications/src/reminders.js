@@ -179,10 +179,12 @@ async function publishReminders(sql, options) {
 export async function deliverReminders(sql, options = {}) {
   // Retain expired keys through a repeated hour for deduplication.
   await sql`DELETE FROM reminder_events WHERE expires_at < now() - interval '1 day'`;
-  const sources = await sql`SELECT user_id, kind, source_id, source_date, local_time,
-    recurrence_rule, lead_minutes, time_zone,
-    (SELECT e.excluded_dates FROM calendar_events e WHERE e.user_id=s.user_id AND s.kind='event' AND e.id=s.source_id) AS excluded_dates
-    FROM reminder_sources s ORDER BY user_id, kind, source_id`;
+  const sources = await sql`SELECT s.user_id, s.kind, s.source_id, s.source_date, s.local_time,
+    s.recurrence_rule, s.lead_minutes, s.time_zone, e.excluded_dates
+    FROM reminder_sources s
+    LEFT JOIN calendar_events e
+      ON s.kind = 'event' AND e.user_id = s.user_id AND e.id = s.source_id
+    ORDER BY s.user_id, s.kind, s.source_id`;
   const due = dueReminders(sources, Date.now());
   // Refresh the schedule when a pending occurrence moves to another
   // reminder window. Keep both delivery receipts so edits cannot resend it.

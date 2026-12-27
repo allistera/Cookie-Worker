@@ -24,10 +24,13 @@ describe('GET /projects', () => {
       { id: PROJECT_ID, parentId: null, name: 'Work', createdAt: 't0', taskCount: 12 },
     ]);
     expect(sql.calls[0].text).toContain('FROM task_projects');
-    expect(sql.calls[0].values).toContain(USER_ID);
-    expect(sql.calls[0].text).toContain('t.user_id = p.user_id AND t.project_id = p.id');
-    expect(sql.calls[0].text).toContain("t.kind = 'task' AND t.parent_id IS NULL");
-    expect(sql.calls[0].text).toContain('t.completed_at IS NULL');
+    expect(sql.calls[0].values).toEqual([USER_ID, USER_ID]);
+    expect(sql.calls[0].text).toContain('LEFT JOIN (');
+    expect(sql.calls[0].text).toContain('GROUP BY project_id');
+    expect(sql.calls[0].text).toContain("AND kind = 'task'");
+    expect(sql.calls[0].text).toContain('AND parent_id IS NULL');
+    expect(sql.calls[0].text).toContain('AND completed_at IS NULL');
+    expect(sql.calls[0].text).toContain('tc.project_id = p.id');
   });
 });
 
