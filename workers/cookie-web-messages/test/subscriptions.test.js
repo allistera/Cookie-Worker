@@ -23,7 +23,7 @@ function senderRow(overrides = {}) {
 
 describe('getSubscriptions', () => {
   test('lists each sender with the message to unsubscribe through', async () => {
-    const sql = createMockSql([[senderRow()], []]);
+    const sql = createMockSql([[senderRow()]]);
     const response = await getSubscriptions(sql, USER_ID);
 
     expect(response.status).toBe(200);
@@ -40,8 +40,8 @@ describe('getSubscriptions', () => {
         },
       ],
     });
-    expect(sql.calls[0].values).toEqual([USER_ID, 1000]);
-    expect(sql.calls[1].values).toEqual([USER_ID]);
+    expect(sql.calls).toHaveLength(1);
+    expect(sql.calls[0].values).toEqual([USER_ID, USER_ID, 1000]);
   });
 
   test('never returns the sender-controlled headers', async () => {
@@ -53,8 +53,10 @@ describe('getSubscriptions', () => {
 
   test('reports when the person unsubscribed from a sender', async () => {
     const sql = createMockSql([
-      [senderRow(), senderRow({ address: 'other@example.com', from_name: null })],
-      [{ address: 'news@dailybites.example', unsubscribed_at: '2026-11-21T09:30:00.000Z' }],
+      [
+        senderRow({ unsubscribed_at: '2026-11-21T09:30:00.000Z' }),
+        senderRow({ address: 'other@example.com', from_name: null, unsubscribed_at: null }),
+      ],
     ]);
     const { subscriptions } = await (await getSubscriptions(sql, USER_ID)).json();
 
@@ -95,11 +97,9 @@ describe('getSubscriptions', () => {
     ]);
   });
 
-  test('passes on any other failure to read the unsubscribe table', async () => {
-    const sql = createMockSql([[senderRow()]]);
-    sql
-      .mockImplementationOnce(sql.getMockImplementation())
-      .mockImplementationOnce(() => Promise.reject(new Error('connection lost')));
+  test('passes on any other failure to read subscriptions', async () => {
+    const sql = createMockSql();
+    sql.mockImplementationOnce(() => Promise.reject(new Error('connection lost')));
 
     await expect(getSubscriptions(sql, USER_ID)).rejects.toThrow('connection lost');
   });

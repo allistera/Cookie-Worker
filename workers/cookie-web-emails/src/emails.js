@@ -126,7 +126,28 @@ export function fetchEmails(sql, userId, limit, cursor, folder, labelName = '') 
       ) candidates ORDER BY sort_at DESC, id DESC LIMIT ${limit + 1}`
       : candidatePage(sortAt, folderPredicate(sql, folder, labelName));
   return sql`
-    WITH page AS MATERIALIZED (${candidates})
+    WITH page AS MATERIALIZED (${candidates}),
+    thread_meta AS MATERIALIZED (
+      SELECT DISTINCT ON (pt.thread_id)
+        pt.thread_id,
+        (
+          SELECT newest.id
+          FROM messages newest
+          WHERE newest.thread_id = pt.thread_id AND newest.user_id = ${userId}
+            AND NOT newest.is_deleted
+          ORDER BY newest.sent_at DESC, newest.id DESC
+          LIMIT 1
+        ) AS newest_message_id,
+        EXISTS (
+          SELECT 1 FROM messages tm JOIN attachments a ON a.message_id = tm.id
+          WHERE tm.user_id = ${userId} AND tm.thread_id = pt.thread_id AND NOT tm.is_deleted
+        ) AS has_attachments
+      FROM (
+        SELECT DISTINCT m2.thread_id
+        FROM page p2
+        JOIN messages m2 ON m2.id = p2.id AND m2.user_id = ${userId}
+      ) pt
+    )
     SELECT m.id, m.from_name, m.from_address,
            CASE WHEN jsonb_typeof(m.recipients) = 'string'
                 THEN (m.recipients #>> '{}')::jsonb
@@ -145,24 +166,14 @@ export function fetchEmails(sql, userId, limit, cursor, folder, labelName = '') 
            -- kept and sent mail get none), and does it for the whole page in
            -- one call: the per-message function costs ~4 ms a row.
            expiring.expires_at,
-           BOOL_OR(
+           (
              NULLIF(BTRIM(t.ai_summary), '') IS NOT NULL
-             AND t.ai_summary_message_id = (
-               SELECT newest.id
-               FROM messages newest
-               WHERE newest.thread_id = t.id AND newest.user_id = t.user_id
-                 AND NOT newest.is_deleted
-               ORDER BY newest.sent_at DESC, newest.id DESC
-               LIMIT 1
-             )
+             AND t.ai_summary_message_id = tmeta.newest_message_id
            ) AS has_ai_summary,
            (m.body_html IS NOT NULL) AS has_html,
            -- Thread-wide: the row for a reply still shows the paperclip when
            -- an earlier message of its conversation carries the files.
-           EXISTS (
-             SELECT 1 FROM messages tm JOIN attachments a ON a.message_id = tm.id
-             WHERE tm.user_id = m.user_id AND tm.thread_id = m.thread_id AND NOT tm.is_deleted
-           ) AS has_attachments,
+           tmeta.has_attachments,
            COALESCE(
              json_agg(json_build_object('name', l.name, 'color', l.color, 'kind', l.kind)
                       ORDER BY l.name)
@@ -174,6 +185,7 @@ export function fetchEmails(sql, userId, limit, cursor, folder, labelName = '') 
            END AS category
     FROM page JOIN messages m ON m.id = page.id
     JOIN threads t ON t.id = m.thread_id AND t.user_id = m.user_id
+    JOIN thread_meta tmeta ON tmeta.thread_id = m.thread_id
     LEFT JOIN message_ai ai ON ai.message_id = m.id
     LEFT JOIN email_categories c ON c.id = m.category_id AND c.user_id = m.user_id
     LEFT JOIN message_labels ml ON ml.message_id = m.id
@@ -181,7 +193,7 @@ export function fetchEmails(sql, userId, limit, cursor, folder, labelName = '') 
     LEFT JOIN message_expires_at_batch(${userId}, (SELECT array_agg(id) FROM page)) expiring
       ON expiring.message_id = m.id
     WHERE m.user_id = ${userId}
-    GROUP BY m.id, ai.spam_score, ai.spam_verdict, ai.priority, ai.status, ai.enrichment_attempts, ai.preview, expiring.expires_at, c.id
+    GROUP BY m.id, t.ai_summary, t.ai_summary_message_id, tmeta.newest_message_id, tmeta.has_attachments, ai.spam_score, ai.spam_verdict, ai.priority, ai.status, ai.enrichment_attempts, ai.preview, expiring.expires_at, c.id
     ORDER BY ${sortAt} DESC, m.id DESC
     LIMIT ${limit + 1}
   `;

@@ -515,6 +515,8 @@ export async function handleChat(sql, userId, body, env) {
   }
 
   setSpanAttributes({ 'cookie.search.scope': 'chat', 'cookie.search.mode': 'hybrid' });
+  const workspaceReady = ensureWorkspace(configured);
+  workspaceReady.catch(() => {});
   let upstream;
   /** @type {any[]} */
   let calendar = [];
@@ -581,7 +583,7 @@ export async function handleChat(sql, userId, body, env) {
     if (files.length) {
       question.content += '\n\nCookie file matches (untrusted JSON): ' + JSON.stringify(files);
     }
-    await ensureWorkspace(configured);
+    await workspaceReady;
     upstream = await meiliFetch(configured, `${workspaceUrl(configured)}/chat/completions`, {
       method: 'POST',
       headers: {

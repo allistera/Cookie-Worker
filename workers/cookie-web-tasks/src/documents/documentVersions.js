@@ -179,18 +179,23 @@ export async function getDocumentVersions(sql, userId, url) {
     return Response.json({ version });
   }
 
-  const [owned] = await sql`
-    SELECT d.id FROM documents d WHERE d.id = ${documentId} AND d.user_id = ${userId}
+  const [result] = await sql`
+    WITH owned AS (
+      SELECT d.id FROM documents d WHERE d.id = ${documentId} AND d.user_id = ${userId}
+    ),
+    version_rows AS (
+      SELECT v.id, v.document_id, v.title, v.emoji, v.color, v.source, v.name, v.edited_at
+      FROM document_versions v
+      WHERE v.document_id = ${documentId} AND v.user_id = ${userId}
+      ORDER BY v.edited_at DESC, v.id DESC
+      LIMIT 1000
+    )
+    SELECT
+      EXISTS (SELECT 1 FROM owned) AS owned,
+      COALESCE((SELECT json_agg(version_rows) FROM version_rows), '[]'::json) AS versions
   `;
-  if (!owned) return documentNotFound();
-  const versions = await sql`
-    SELECT v.id, v.document_id, v.title, v.emoji, v.color, v.source, v.name, v.edited_at
-    FROM document_versions v
-    WHERE v.document_id = ${documentId} AND v.user_id = ${userId}
-    ORDER BY v.edited_at DESC, v.id DESC
-    LIMIT 1000
-  `;
-  return Response.json({ versions });
+  if (!result?.owned) return documentNotFound();
+  return Response.json({ versions: result.versions ?? [] });
 }
 
 /**

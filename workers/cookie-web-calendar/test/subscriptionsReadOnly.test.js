@@ -44,14 +44,23 @@ describe('subscribed calendars are read-only', () => {
   });
 
   it('rejects updating an event whose target calendar is subscribed', async () => {
-    sqlQueue = [[{ id: CALENDAR_ID, subscriptionUrl: SUBSCRIPTION_URL }]];
+    sqlQueue = [
+      [
+        {
+          calendar: { id: CALENDAR_ID, subscriptionUrl: SUBSCRIPTION_URL },
+          eventInSubscribedCalendar: false,
+        },
+      ],
+    ];
     const response = await updateEvent(makeSql(), USER_ID, { id: EVENT_ID, ...FIELDS });
 
     expect(response.status).toBe(403);
   });
 
   it('rejects updating an event currently in a subscribed calendar, even moving it elsewhere', async () => {
-    sqlQueue = [[{ id: CALENDAR_ID, subscriptionUrl: null }], [{ isSubscribed: true }]];
+    sqlQueue = [
+      [{ calendar: { id: CALENDAR_ID, subscriptionUrl: null }, eventInSubscribedCalendar: true }],
+    ];
     const response = await updateEvent(makeSql(), USER_ID, { id: EVENT_ID, ...FIELDS });
 
     expect(response.status).toBe(403);

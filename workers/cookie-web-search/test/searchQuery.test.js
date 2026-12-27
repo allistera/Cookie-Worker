@@ -21,7 +21,7 @@ describe('fetchSearchEmails', () => {
     expect(query).toContain('JOIN threads t ON t.id = m.thread_id');
     expect(query).toContain('LEFT JOIN message_ai ai ON ai.message_id = m.id');
     expect(query).toContain(
-      'GROUP BY m.id, ai.spam_score, ai.spam_verdict, expiring.expires_at, c.id',
+      'GROUP BY m.id, t.ai_summary, t.ai_summary_message_id, tmeta.newest_message_id, ai.spam_score, ai.spam_verdict, expiring.expires_at, c.id',
     );
     expect(query).toContain('NOT m.is_deleted');
     expect(query).toContain('m.is_sent');

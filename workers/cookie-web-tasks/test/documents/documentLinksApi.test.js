@@ -123,13 +123,13 @@ describe('getDocumentOutgoingLinks', () => {
     const sql = createMockSql([
       [{ id: DOC }],
       links,
-      [{ id: doc2 }],
-      [{ id: mail }],
       [
-        { id: task, projectId: proj },
-        { id: task2, projectId: null },
+        { type: 'document', id: doc2, projectId: null },
+        { type: 'email', id: mail, projectId: null },
+        { type: 'task', id: task, projectId: proj },
+        { type: 'task', id: task2, projectId: null },
+        { type: 'event', id: EV, projectId: null },
       ],
-      [{ id: EV }],
     ]);
     const res = await getDocumentOutgoingLinks(sql, USER_ID, urlOf(`document=${DOC}`));
     expect(res.status).toBe(200);
@@ -153,10 +153,10 @@ describe('getDocumentOutgoingLinks', () => {
         projectId: null,
       },
     ]);
-    // One query per type, every one scoped to the user.
-    expect(sql.calls).toHaveLength(6);
-    for (const call of sql.calls.slice(2)) expect(call.values).toContain(USER_ID);
-    expect(sql.calls[5].values).toContainEqual([EV, ev2]);
-    expect(sql.calls[4].values).toContainEqual([task, task2]);
+    // All target types are checked in a single UNION ALL query scoped to the user.
+    expect(sql.calls).toHaveLength(3);
+    expect(sql.calls[2].values).toContain(USER_ID);
+    expect(sql.calls[2].values).toContainEqual([EV, ev2]);
+    expect(sql.calls[2].values).toContainEqual([task, task2]);
   });
 });

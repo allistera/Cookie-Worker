@@ -171,22 +171,32 @@ export async function getTaskDetail(sql, userId, url) {
   } catch {
     return Response.json({ error: 'Invalid subtask cursor' }, { status: 400 });
   }
-  // Three independent reads, none inside a transaction. Issuing them together
-  // does not make them concurrent: the client has one connection (max: 1) and,
-  // without prepared statements (prepare: false), postgres.js describes each
-  // parameterised statement before running it and sends the next only when
-  // that one is done. They run one after another, in this order. A missing
-  // task makes the other two harmless empty reads.
-  const [[item], rows, [counts]] = await Promise.all([
-    sql`SELECT ${columns(sql, true)} FROM task_items t WHERE t.user_id = ${userId} AND t.id = ${id}`,
-    sql`SELECT ${columns(sql, true)} FROM task_items t
-    WHERE t.user_id = ${userId} AND t.parent_id = ${id}
-      ${cursor ? sql`AND (t.position, t.created_at, t.id) > (${cursor[0]}::float8, ${cursor[1]}::text::timestamptz, ${cursor[2]}::uuid)` : sql``}
-    ORDER BY t.position, t.created_at, t.id LIMIT 101`,
-    sql`SELECT count(*)::int AS total, count(*) FILTER (WHERE completed_at IS NOT NULL)::int AS done
-    FROM task_items WHERE user_id = ${userId} AND parent_id = ${id}`,
-  ]);
+  // Fetch item, bounded subtask page, and counts in a single SQL round trip
+  // because postgres.js serializes calls on a single connection (max: 1).
+  const [result] = await sql`
+    WITH target AS (
+      SELECT ${columns(sql, true)} FROM task_items t
+      WHERE t.user_id = ${userId} AND t.id = ${id}
+    ),
+    subtask_page AS (
+      SELECT ${columns(sql, true)} FROM task_items t
+      WHERE t.user_id = ${userId} AND t.parent_id = ${id}
+        ${cursor ? sql`AND (t.position, t.created_at, t.id) > (${cursor[0]}::float8, ${cursor[1]}::text::timestamptz, ${cursor[2]}::uuid)` : sql``}
+      ORDER BY t.position, t.created_at, t.id LIMIT 101
+    ),
+    subtask_counts AS (
+      SELECT count(*)::int AS total, count(*) FILTER (WHERE completed_at IS NOT NULL)::int AS done
+      FROM task_items WHERE user_id = ${userId} AND parent_id = ${id}
+    )
+    SELECT
+      (SELECT row_to_json(target) FROM target) AS item,
+      COALESCE((SELECT json_agg(subtask_page) FROM subtask_page), '[]'::json) AS rows,
+      (SELECT row_to_json(subtask_counts) FROM subtask_counts) AS counts
+  `;
+  const item = result?.item ?? null;
   if (!item) return Response.json({ error: 'Task not found' }, { status: 404 });
+  const rows = result.rows ?? [];
+  const counts = result.counts ?? { total: 0, done: 0 };
   const last = rows.slice(0, 100).at(-1);
   const subtasks = rows.slice(0, 100).map(({ cursor_time: _cursorTime, ...row }) => row);
   delete item.cursor_time;

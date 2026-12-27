@@ -137,6 +137,26 @@ function searchUnavailable(error, env, context) {
  */
 export function fetchSearchEmails(sql, userId, ids) {
   return sql`
+    WITH thread_meta AS MATERIALIZED (
+      SELECT DISTINCT ON (pt.thread_id)
+        pt.thread_id,
+        (
+          SELECT newest.id
+          FROM messages newest
+          WHERE newest.thread_id = pt.thread_id AND newest.user_id = ${userId}
+            AND NOT newest.is_deleted
+          ORDER BY newest.sent_at DESC, newest.id DESC
+          LIMIT 1
+        ) AS newest_message_id
+      FROM (
+        SELECT DISTINCT m2.thread_id
+        FROM messages m2
+        WHERE m2.user_id = ${userId}
+          AND NOT m2.is_deleted
+          AND m2.screening_status = 'allowed'
+          AND m2.id = ANY(${ids}::uuid[])
+      ) pt
+    )
     SELECT m.id, m.from_name, m.from_address,
            CASE WHEN jsonb_typeof(m.recipients) = 'string'
                 THEN (m.recipients #>> '{}')::jsonb
@@ -149,16 +169,9 @@ export function fetchSearchEmails(sql, userId, ids) {
            -- Email Expiry: when the sweep will delete the message, for the list
            -- marker; see the emails Worker's fetchEmails.
            expiring.expires_at,
-           BOOL_OR(
+           (
              NULLIF(BTRIM(t.ai_summary), '') IS NOT NULL
-             AND t.ai_summary_message_id = (
-               SELECT newest.id
-               FROM messages newest
-               WHERE newest.thread_id = t.id AND newest.user_id = t.user_id
-                 AND NOT newest.is_deleted
-               ORDER BY newest.sent_at DESC, newest.id DESC
-               LIMIT 1
-             )
+             AND t.ai_summary_message_id = tmeta.newest_message_id
            ) AS has_ai_summary,
            (m.body_html IS NOT NULL) AS has_html,
            EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id) AS has_attachments,
@@ -173,6 +186,7 @@ export function fetchSearchEmails(sql, userId, ids) {
            END AS category
     FROM messages m
     JOIN threads t ON t.id = m.thread_id AND t.user_id = m.user_id
+    JOIN thread_meta tmeta ON tmeta.thread_id = m.thread_id
     LEFT JOIN message_ai ai ON ai.message_id = m.id
     LEFT JOIN email_categories c ON c.id = m.category_id AND c.user_id = m.user_id
     LEFT JOIN message_labels ml ON ml.message_id = m.id
@@ -183,7 +197,7 @@ export function fetchSearchEmails(sql, userId, ids) {
       AND NOT m.is_deleted
       AND m.screening_status = 'allowed'
       AND m.id = ANY(${ids}::uuid[])
-    GROUP BY m.id, ai.spam_score, ai.spam_verdict, expiring.expires_at, c.id
+    GROUP BY m.id, t.ai_summary, t.ai_summary_message_id, tmeta.newest_message_id, ai.spam_score, ai.spam_verdict, expiring.expires_at, c.id
   `;
 }
 
