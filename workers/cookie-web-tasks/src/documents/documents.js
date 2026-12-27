@@ -475,17 +475,41 @@ class StaleWrite extends Error {}
 // not.
 const CONTENT_KEYS = new Set(['title', 'blocks', 'emoji', 'color']);
 
-// JSON with every object's keys sorted, so two values compare equal exactly
-// when jsonb would store them as the same value: jsonb keeps no key order, and
-// JSON.stringify drops undefined members just as storing the value would.
-// Arrays are never sorted: their order is content (block order, tag order).
-/** @param {unknown} value */
-function canonicalJson(value) {
-  return JSON.stringify(value, (_key, member) =>
-    member && typeof member === 'object' && !Array.isArray(member)
-      ? Object.fromEntries(Object.entries(member).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-      : member,
-  );
+// Deep equality matching jsonb storage semantics (object key order does not
+// matter, undefined object members are ignored just as JSON.stringify drops
+// them, and array order is preserved) without allocating sorted JSON copies.
+/** @param {unknown} a @param {unknown} b */
+function sameJsonbValue(a, b) {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  const aIsArray = Array.isArray(a);
+  if (aIsArray !== Array.isArray(b)) return false;
+  if (aIsArray) {
+    const arrA = /** @type {unknown[]} */ (a);
+    const arrB = /** @type {unknown[]} */ (b);
+    if (arrA.length !== arrB.length) return false;
+    for (let i = 0; i < arrA.length; i++) {
+      // JSON.stringify turns undefined array entries into null.
+      const left = arrA[i] === undefined ? null : arrA[i];
+      const right = arrB[i] === undefined ? null : arrB[i];
+      if (!sameJsonbValue(left, right)) return false;
+    }
+    return true;
+  }
+  const objA = /** @type {Record<string, unknown>} */ (a);
+  const objB = /** @type {Record<string, unknown>} */ (b);
+  let countA = 0;
+  for (const key in objA) {
+    if (!Object.hasOwn(objA, key) || objA[key] === undefined) continue;
+    countA++;
+    if (!Object.hasOwn(objB, key) || objB[key] === undefined) return false;
+    if (!sameJsonbValue(objA[key], objB[key])) return false;
+  }
+  let countB = 0;
+  for (const key in objB) {
+    if (Object.hasOwn(objB, key) && objB[key] !== undefined) countB++;
+  }
+  return countA === countB;
 }
 
 /**
@@ -498,7 +522,7 @@ function canonicalJson(value) {
  */
 function sameDocumentValue(key, stored, next) {
   if (key === 'blocks' || key === 'properties' || key === 'tags') {
-    return canonicalJson(stored) === canonicalJson(next);
+    return sameJsonbValue(stored, next);
   }
   if (key === 'folder_id') {
     return (stored ?? null)?.toLowerCase() === (next ?? null)?.toLowerCase();

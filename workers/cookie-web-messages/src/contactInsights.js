@@ -119,15 +119,10 @@ function fetchContactHistory(sql, userId, address, limit, before) {
           )
           AND EXISTS (
             SELECT 1
-            FROM jsonb_array_elements(
-              coalesce(m.recipients->'to', '[]'::jsonb)
-              || coalesce(m.recipients->'cc', '[]'::jsonb)
-              || coalesce(m.recipients->'bcc', '[]'::jsonb)
-            ) recipient
-            WHERE lower(btrim(
-              CASE WHEN jsonb_typeof(recipient) = 'string' THEN recipient #>> '{}'
-                   ELSE recipient->>'address' END
-            )) = ${address}
+            FROM contact_message_projection p
+            WHERE p.user_id = m.user_id
+              AND p.message_id = m.id
+              AND p.address = ${address}
           )
         ORDER BY m.sent_at DESC, m.id DESC
         LIMIT ${limit + 1}

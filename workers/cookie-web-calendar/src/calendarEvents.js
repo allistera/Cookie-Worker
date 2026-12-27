@@ -157,12 +157,15 @@ const RANGE_MAX = '9999-12-31';
  * @param {string | null} calendar
  */
 async function fetchNormalizedEvents(sql, userId, range, calendar) {
+  const calendarId = calendar && validId(calendar) ? calendar : null;
+  const legacyName = calendar && !calendarId ? (LEGACY_CALENDAR_NAMES.get(calendar) ?? null) : null;
+  if (calendar && !calendarId && !legacyName) return [];
   return sql`
     SELECT ce.id, ce.title, ce.description, ce.location, ce.event_date AS date,
            ce.start_time AS start, ce.duration_minutes AS duration,
            ce.prep_minutes AS "prepMinutes", ce.travel_before_minutes AS "travelBeforeMinutes",
            ce.travel_after_minutes AS "travelAfterMinutes",
-           COALESCE(c.id::text, ce.calendar::text) AS calendar, ce.tone,
+           c.id::text AS calendar, ce.tone,
            ce.excluded_dates AS "excludedDates", ce.recurrence_rule AS "recurrenceRule",
            -- Only infer date-only imports for subscription rows written
            -- before sync could store the flag. Later timed imports can
@@ -173,22 +176,14 @@ async function fetchNormalizedEvents(sql, userId, range, calendar) {
              AND ce.start_time = '00:00' AND ce.duration_minutes % 1440 = 0)) AS "allDay",
            ce.is_auto_scheduled AS "autoScheduled"
     FROM calendar_events ce
-    LEFT JOIN calendars c
+    JOIN calendars c
       ON c.user_id = ce.user_id
-     AND (
-       c.id::text = ce.calendar::text
-       OR c.name = CASE ce.calendar::text
-         WHEN 'work' THEN 'Work'
-         WHEN 'personal' THEN 'Personal'
-         WHEN 'focus' THEN 'Focus time'
-         WHEN 'birthdays' THEN 'Birthdays'
-         WHEN 'holidays' THEN 'Holidays'
-       END
-     )
+     AND c.id = ce.calendar
     WHERE ce.user_id = ${userId}
       AND (ce.recurrence_rule IS NOT NULL
            OR ce.event_date BETWEEN ${range?.from ?? RANGE_MIN} AND ${range?.to ?? RANGE_MAX})
-      AND (${calendar}::text IS NULL OR COALESCE(c.id::text, ce.calendar::text) = ${calendar})
+      AND (${calendarId}::uuid IS NULL OR ce.calendar = ${calendarId}::uuid)
+      AND (${legacyName}::text IS NULL OR c.name = ${legacyName})
     ORDER BY ce.event_date, ce.start_time
   `;
 }

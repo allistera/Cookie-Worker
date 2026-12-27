@@ -378,7 +378,7 @@ export async function calendarAvailability(sql, userId, body, env, request = req
     return response({ error: 'Too many availability checks. Try again in a minute.' }, 429);
   const calendars = await sql`
     SELECT id, subscription_url AS "subscriptionUrl", subscription_synced_at AS "subscriptionSyncedAt", subscription_error AS "subscriptionError"
-    FROM calendars WHERE user_id = ${userId} AND id::text = ANY(${body.calendarIds}::text[])
+    FROM calendars WHERE user_id = ${userId} AND id = ANY(${body.calendarIds}::uuid[])
   `;
   if (calendars.length !== body.calendarIds.length)
     return response({ error: 'Selected calendars are unavailable.' }, 404);
@@ -393,7 +393,7 @@ export async function calendarAvailability(sql, userId, body, env, request = req
         SELECT id, event_date AS date, start_time AS start, duration_minutes AS duration,
                prep_minutes AS "prepMinutes", travel_before_minutes AS "travelBeforeMinutes",
                travel_after_minutes AS "travelAfterMinutes", recurrence_rule AS "recurrenceRule",excluded_dates AS "excludedDates", all_day AS "allDay"
-        FROM calendar_events WHERE user_id = ${userId} AND calendar::text = ANY(${nativeIds}::text[])
+        FROM calendar_events WHERE user_id = ${userId} AND calendar = ANY(${nativeIds}::uuid[])
           AND (recurrence_rule IS NOT NULL OR event_date BETWEEN ${range.from} AND ${range.to})
         LIMIT ${MAX_ROWS + 1}
       `;
