@@ -11,7 +11,7 @@ export const MAX_CALENDAR_ATTACHMENT_BYTES = 256 * 1024;
  */
 
 /** @param {unknown} value */
-export function normalizeAttachmentSize(value) {
+function normalizeAttachmentSize(value) {
   if (typeof value === 'number') {
     return Number.isSafeInteger(value) && value >= 0 ? value : null;
   }

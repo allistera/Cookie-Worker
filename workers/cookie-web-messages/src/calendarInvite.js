@@ -3,7 +3,7 @@ import ical from 'node-ical';
 import { isValidEmailAddress } from '../../../shared/email-validation.js';
 import { isCalendarAttachment, MAX_CALENDAR_ATTACHMENT_BYTES } from './calendarAttachment.js';
 
-export { isCalendarAttachment, MAX_CALENDAR_ATTACHMENT_BYTES };
+export { MAX_CALENDAR_ATTACHMENT_BYTES };
 const MAX_TITLE = 200;
 const MAX_DESCRIPTION = 2000;
 const MAX_LOCATION = 200;

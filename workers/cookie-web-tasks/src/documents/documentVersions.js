@@ -184,7 +184,8 @@ export async function getDocumentVersions(sql, userId, url) {
       SELECT d.id FROM documents d WHERE d.id = ${documentId} AND d.user_id = ${userId}
     ),
     version_rows AS (
-      SELECT v.id, v.document_id, v.title, v.emoji, v.color, v.source, v.name, v.edited_at
+      SELECT v.id, v.document_id, v.title, v.emoji, v.color, v.source, v.name,
+             to_char(v.edited_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS edited_at
       FROM document_versions v
       WHERE v.document_id = ${documentId} AND v.user_id = ${userId}
       ORDER BY v.edited_at DESC, v.id DESC

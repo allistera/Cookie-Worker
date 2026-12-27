@@ -195,13 +195,21 @@ export async function getTaskDetail(sql, userId, url) {
   `;
   const item = result?.item ?? null;
   if (!item) return Response.json({ error: 'Task not found' }, { status: 404 });
+  const normalizeIso = (/** @type {any} */ value) =>
+    value ? new Date(value).toISOString() : value;
+  const formatRow = (/** @type {any} */ row) => {
+    const rest = { ...row };
+    delete rest.cursor_time;
+    if (rest.createdAt !== undefined) rest.createdAt = normalizeIso(rest.createdAt);
+    if (rest.completedAt !== undefined) rest.completedAt = normalizeIso(rest.completedAt);
+    return rest;
+  };
   const rows = result.rows ?? [];
   const counts = result.counts ?? { total: 0, done: 0 };
   const last = rows.slice(0, 100).at(-1);
-  const subtasks = rows.slice(0, 100).map(({ cursor_time: _cursorTime, ...row }) => row);
-  delete item.cursor_time;
+  const subtasks = rows.slice(0, 100).map(formatRow);
   return Response.json({
-    item: { ...item, summary: false },
+    item: { ...formatRow(item), summary: false },
     subtasks,
     counts,
     nextCursor:
