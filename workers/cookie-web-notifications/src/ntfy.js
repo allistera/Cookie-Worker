@@ -1,4 +1,4 @@
-import { requestPublicHttps } from '../../../shared/safe-https.js';
+import { isPublicHostName, requestPublicHttps } from '../../../shared/safe-https.js';
 import { decryptToken, encryptToken } from '../../../shared/token-crypto.js';
 
 export const DEFAULT_BASE_URL = 'https://ntfy.allisterantosik.com';
@@ -46,22 +46,9 @@ export class NtfySettingsError extends Error {
   }
 }
 
-// Hosts Settings refuses up front. The same syntactic rules as
-// cookie-web-messages' isSafeUnsubscribeUrl: no IP literals, a dotted name
-// with a non-numeric top label, and no internal suffix. Every publish also
-// goes through shared/safe-https.js, which checks where the name resolves,
-// and global_fetch_strictly_public keeps it on public routing.
-const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa'];
-
-/** @param {string} hostname */
-function isPublicHostName(hostname) {
-  const host = hostname.toLowerCase();
-  if (host.startsWith('[') || host.endsWith(']')) return false;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return false;
-  if (!host.includes('.')) return false;
-  if (/^\d+$/.test(host.split('.').at(-1) ?? '')) return false;
-  return !BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
-}
+// Hosts Settings refuses up front. Every publish also goes through
+// shared/safe-https.js, which checks where the name resolves, and
+// global_fetch_strictly_public keeps it on public routing.
 
 /**
  * The ntfy server Settings typed in, as the base of every publish URL: https

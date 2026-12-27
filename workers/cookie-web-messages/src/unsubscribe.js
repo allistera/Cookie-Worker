@@ -9,6 +9,7 @@
 // skipped, never thrown.
 
 import { hasControlChars, isValidEmailAddress } from '../../../shared/email-validation.js';
+import { isPublicHostName } from '../../../shared/safe-https.js';
 
 /**
  * Shared policy for unsubscribe URLs exposed in app chrome or fetched by the
@@ -33,16 +34,7 @@ export function isSafeUnsubscribeUrl(url) {
     return false;
   }
 
-  const host = parsed.hostname.toLowerCase();
-  if (host.startsWith('[') || host.endsWith(']')) return false;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return false;
-  if (!host.includes('.')) return false;
-
-  const labels = host.split('.');
-  if (/^\d+$/.test(labels.at(-1) ?? '')) return false;
-
-  const blockedSuffixes = ['.localhost', '.local', '.internal', '.lan', '.home.arpa'];
-  return !blockedSuffixes.some((suffix) => host.endsWith(suffix));
+  return isPublicHostName(parsed.hostname);
 }
 
 // The subject is sender-chosen text we send from the user's verified domain;

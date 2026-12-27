@@ -1,5 +1,5 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
-import { createSql } from '../../../shared/db.js';
+import { createSql, endSql } from '../../../shared/db.js';
 import { createRouter } from '../../../shared/router.js';
 import {
   createAutomation,
@@ -153,7 +153,7 @@ const { worker } = createApiWorker({
           2,
         )
           .catch((error) => captureHandledException('scheduled', error, env))
-          .finally(() => sql.end({ timeout: 2 }).catch(() => undefined)),
+          .finally(() => endSql(sql)),
       );
     },
   },

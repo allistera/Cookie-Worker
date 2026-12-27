@@ -1,3 +1,5 @@
+import { ensureSystemLabel } from './systemLabel.js';
+
 // Cookie-Web's Paper Trail sidebar item opens the label list of this name
 // (src/lib/paperTrail.js there), so the two must stay the same.
 export const PAPER_TRAIL_LABEL = 'Paper Trail';
@@ -16,16 +18,10 @@ export const PAPER_TRAIL_LABEL = 'Paper Trail';
  * @param {string} messageId
  * @returns {Promise<string | null>}
  */
-export async function ensurePaperTrailLabel(tx, messageId) {
-  const [label] = await tx`
-    INSERT INTO labels (user_id, name, color, kind, description, auto_apply)
-    SELECT m.user_id, ${PAPER_TRAIL_LABEL}, '#0f766e', 'system',
-           'Receipts, confirmations and transactional mail detected by Cookie AI', false
-    FROM messages m WHERE m.id = ${messageId}
-    ON CONFLICT (user_id, name) DO UPDATE
-    SET auto_apply = false
-    WHERE labels.kind = 'system'
-    RETURNING id
-  `;
-  return label ? String(label.id) : null;
+export function ensurePaperTrailLabel(tx, messageId) {
+  return ensureSystemLabel(tx, messageId, {
+    name: PAPER_TRAIL_LABEL,
+    color: '#0f766e',
+    description: 'Receipts, confirmations and transactional mail detected by Cookie AI',
+  });
 }

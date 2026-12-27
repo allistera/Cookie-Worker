@@ -1,6 +1,6 @@
 import { wrapApiWorker } from '../../../shared/instrument.js';
 import { authFailureResponse, verifyAccessToken } from '../../../shared/auth-jwt.js';
-import { createSql, withUserSql } from '../../../shared/db.js';
+import { createSql, endSql, withUserSql } from '../../../shared/db.js';
 import { preflightResponse, withCors } from '../../../shared/cors.js';
 import { bodyErrorResponse, readJsonBody, withJsonBody } from '../../../shared/read-body.js';
 import { methodNotAllowed, notFound } from '../../../shared/router.js';
@@ -121,7 +121,7 @@ function indexAfterResponse(env, ctx, sync, messageUuids) {
         ]);
         if (syncResult.status === 'rejected') throw syncResult.reason;
       } finally {
-        await sql.end({ timeout: 2 }).catch(() => undefined);
+        await endSql(sql);
       }
     })().catch((err) => {
       console.error('failed to index sent mail for search:', /** @type {Error} */ (err).message);
@@ -485,7 +485,7 @@ const worker = {
     try {
       await reconcileOutboundDeliveries(sql, createSendServices(env, ctx));
     } finally {
-      await sql.end({ timeout: 2 }).catch(() => undefined);
+      await endSql(sql);
     }
   },
   /**
@@ -536,25 +536,26 @@ const worker = {
       }
       return withCors(response, origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
     }
+    if (
+      !resource ||
+      ![
+        'send',
+        'scheduled',
+        'flush',
+        'follow-up',
+        'attachments',
+        'invitation-reply',
+        'confirmation',
+      ].includes(resource)
+    ) {
+      return withCors(notFound(), origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
+    }
+    if (resource === 'flush' && request.method !== 'POST') {
+      return withCors(methodNotAllowed('POST'), origin, env.ALLOWED_ORIGIN, env.SENTRY_ENVIRONMENT);
+    }
     const sql = createSql(env.HYPERDRIVE.connectionString);
     try {
-      if (
-        !resource ||
-        ![
-          'send',
-          'scheduled',
-          'flush',
-          'follow-up',
-          'attachments',
-          'invitation-reply',
-          'confirmation',
-        ].includes(resource)
-      ) {
-        return notFound();
-      }
-
       if (resource === 'flush') {
-        if (request.method !== 'POST') return methodNotAllowed('POST');
         const token = env.SCHEDULED_SEND_FLUSH_TOKEN;
         const authorized =
           Boolean(token) &&
@@ -638,7 +639,7 @@ const worker = {
         env.SENTRY_ENVIRONMENT,
       );
     } finally {
-      ctx.waitUntil(sql.end({ timeout: 2 }).catch(() => undefined));
+      ctx.waitUntil(endSql(sql));
     }
   },
 };
