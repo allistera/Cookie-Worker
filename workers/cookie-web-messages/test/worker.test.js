@@ -608,3 +608,54 @@ describe('search reindex after a write', () => {
     consoleError.mockRestore();
   });
 });
+
+describe('people routes', () => {
+  test('serves GET /messages/people with no-store headers', async () => {
+    const response = await worker.fetch(request('/messages/people?today=2026-12-28'), env, ctx);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toContain('no-store');
+    expect(await response.json()).toMatchObject({
+      today: '2026-12-28',
+      people: [],
+      suggestions: [],
+      dueReminders: [],
+      upcomingDates: [],
+    });
+  });
+
+  test('validates GET /messages/people/detail and PATCH /messages/people/keep-in-touch', async () => {
+    const badDetail = await worker.fetch(request('/messages/people/detail?address=bad'), env, ctx);
+    expect(badDetail.status).toBe(400);
+
+    const badKit = await worker.fetch(
+      request('/messages/people/keep-in-touch', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ address: 'alex@example.com', action: 'nope' }),
+      }),
+      env,
+      ctx,
+    );
+    expect(badKit.status).toBe(400);
+  });
+
+  test('validates POST and DELETE /messages/people/dates', async () => {
+    const badPost = await worker.fetch(
+      request('/messages/people/dates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ address: 'bad', month: 1, day: 1 }),
+      }),
+      env,
+      ctx,
+    );
+    expect(badPost.status).toBe(400);
+
+    const badDelete = await worker.fetch(
+      request('/messages/people/dates?id=not-a-uuid', { method: 'DELETE' }),
+      env,
+      ctx,
+    );
+    expect(badDelete.status).toBe(400);
+  });
+});
