@@ -24,12 +24,35 @@ const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const MAX_EXPRESSION_LENGTH = 100;
 
 /**
- * @typedef {{type: 'cron', expression: string, timeZone: string}} Trigger
+ * @typedef {{type: 'cron', expression: string, timeZone: string}} CronTrigger
+ * @typedef {{type: 'event', event: 'email_received', timeZone: string, from?: string, subject?: string, label?: string}} EventTrigger
+ * @typedef {CronTrigger | EventTrigger} Trigger
  * @typedef {{
  *   minute: number, hours: number[], daysOfMonth: Set<number>, months: Set<number>,
  *   daysOfWeek: Set<number>, anyDayOfMonth: boolean, anyDayOfWeek: boolean,
  * }} Cron
  */
+
+const EVENT_TYPES = new Set(['email_received']);
+const MAX_FILTER_LENGTH = 200;
+const MAX_LABEL_FILTER_LENGTH = 100;
+
+/** @param {unknown} trigger @returns {trigger is EventTrigger} */
+export function isEventTrigger(trigger) {
+  return Boolean(
+    trigger && typeof trigger === 'object' && /** @type {any} */ (trigger).type === 'event',
+  );
+}
+
+/** @param {unknown} value @param {number} max */
+function cleanFilter(value, max) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.replaceAll('\0', '').trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > max)
+    throw new TriggerError(`Event filter must be at most ${max} characters`);
+  return trimmed;
+}
 
 /** A trigger the API cannot accept; the message is shown to the person. */
 export class TriggerError extends Error {}
@@ -217,6 +240,33 @@ const EPOCH = new Date(0);
  */
 export function normalizeTrigger(input) {
   const type = input && typeof input === 'object' ? input.type : null;
+  if (type === 'event') {
+    const timeZone = typeof input.timeZone === 'string' ? input.timeZone.trim() : '';
+    try {
+      if (!timeZone || timeZone.length > 100) throw new RangeError('timeZone');
+      zoneFormatter(timeZone);
+    } catch {
+      throw new TriggerError('trigger.timeZone must be an IANA time zone such as Europe/London');
+    }
+    const event = typeof input.event === 'string' ? input.event.trim() : '';
+    if (!EVENT_TYPES.has(event)) {
+      throw new TriggerError('trigger.event must be email_received');
+    }
+    const from = cleanFilter(input.from, MAX_FILTER_LENGTH);
+    const subject = cleanFilter(input.subject, MAX_FILTER_LENGTH);
+    const label = cleanFilter(input.label, MAX_LABEL_FILTER_LENGTH);
+    /** @type {EventTrigger} */
+    const trigger = {
+      type: 'event',
+      event: 'email_received',
+      timeZone,
+      ...(from ? { from } : {}),
+      ...(subject ? { subject } : {}),
+      ...(label ? { label } : {}),
+    };
+    return trigger;
+  }
+
   /** @type {string | null} */
   let expression = null;
   if (type === 'cron' && typeof input.expression === 'string') {
@@ -234,7 +284,7 @@ export function normalizeTrigger(input) {
   } catch {
     throw new TriggerError('trigger.timeZone must be an IANA time zone such as Europe/London');
   }
-  /** @type {Trigger} */
+  /** @type {CronTrigger} */
   const trigger = { type: 'cron', expression, timeZone };
   // Parsed here, and run forward once, so a schedule that never falls on a
   // real date (30 February) is refused when it is saved.
@@ -253,6 +303,9 @@ const DAYS_AHEAD = 8 * 366;
  * @returns {Date}
  */
 export function nextRunAt(trigger, after) {
+  if (isEventTrigger(trigger)) {
+    throw new TriggerError('Event triggers do not have a scheduled next run time');
+  }
   const cron = parseCron(trigger.expression);
   const start = wallClock(trigger.timeZone, after);
   for (let offset = 0; offset <= DAYS_AHEAD; offset += 1) {

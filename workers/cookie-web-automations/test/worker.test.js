@@ -408,8 +408,9 @@ describe('scheduled', () => {
   test('runs what is due at the tick’s own time and closes its connection', async () => {
     const model = stubModel();
     mockQuery
-      // Settle unfinished runs, drop old ones, then the system automations'
-      // two reads.
+      // Settle unfinished runs, drop old runs, drop old event rows, then the
+      // system automations' two reads.
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
@@ -417,7 +418,8 @@ describe('scheduled', () => {
       .mockResolvedValueOnce([AUTOMATION])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ id: 'run-1' }])
-      .mockResolvedValueOnce([]) // spare execution slot checks for another due run
+      .mockResolvedValueOnce([]) // spare execution slot checks for another due cron run
+      .mockResolvedValueOnce([]) // spare execution slot checks for any due event run
       .mockResolvedValueOnce([{ mirrored: 0, own: 1 }])
       .mockResolvedValueOnce([{ id: 'task-1', dueDate: '2026-11-20' }]);
 

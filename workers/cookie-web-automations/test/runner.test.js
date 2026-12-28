@@ -25,9 +25,9 @@ const ONE_TASK = [[{ mirrored: 0, own: 1 }], [{ id: 'task-1', dueDate: '2026-11-
 const claim = (automation, runId) => [[automation], [], [{ id: runId }]];
 
 // What every tick does before it claims anything: settle unfinished runs,
-// drop old ones, then read the Todoist connections and the system
-// automations (none here; test/systemAutomations.test.js covers those).
-const START = [[], [], [], []];
+// drop old runs, drop old event dedupe rows, then read the Todoist connections
+// and the system automations (none here; test/systemAutomations.test.js covers those).
+const START = [[], [], [], [], []];
 
 /**
  * The bindings a run has: the tasks service, an OpenAI key and the stand-in
@@ -178,7 +178,7 @@ describe('runDueAutomations', () => {
     await expect(
       runDueAutomations(sql, runnerEnv(createTasksService(), model), NOW, vi.fn()),
     ).resolves.toBe(0);
-    expect(sql.calls).toHaveLength(START.length + 1);
+    expect(sql.calls).toHaveLength(START.length + 2);
     expect(model.requests).toEqual([]);
   });
 
@@ -193,11 +193,12 @@ describe('runDueAutomations', () => {
 
     expect(sql.calls[0].text).toContain("status = 'running'");
     expect(sql.calls[0].text).toContain("SET status = 'failed'");
-    // Then runs past their keep, then the system automations, then claims.
+    // Then runs past their keep, event dedupe rows, then the system automations, then claims.
     expect(sql.calls[1].text).toContain(
       "DELETE FROM automation_runs WHERE started_at < now() - interval '30 days'",
     );
-    expect(sql.calls[2].text).toContain('FROM todoist_connections');
+    expect(sql.calls[2].text).toContain('DELETE FROM automation_events');
+    expect(sql.calls[3].text).toContain('FROM todoist_connections');
   });
 
   test('claims each automation in a transaction of its own, only when its turn comes', async () => {
@@ -216,8 +217,8 @@ describe('runDueAutomations', () => {
       runDueAutomations(sql, runnerEnv(createTasksService(), model), NOW, vi.fn()),
     ).resolves.toBe(2);
 
-    // Two claims and the look that found nothing left.
-    expect(sql.begin).toHaveBeenCalledTimes(3);
+    // Two claims, the cron look that found nothing left, and the event look.
+    expect(sql.begin).toHaveBeenCalledTimes(4);
     // The second automation's schedule moved only after the first had run.
     const firstSettled = sql.calls.findIndex((call) => call.values.includes('run-1'));
     const secondClaimed = sql.calls.findIndex((call) => call.values.includes('automation-2'));
@@ -258,7 +259,7 @@ describe('runDueAutomations', () => {
       'Move every overdue task to today.',
       'Rebuild AI Today.',
     ]);
-    expect(sql.calls.at(-2).values).toEqual([
+    expect(sql.calls.at(-3).values).toEqual([
       'succeeded',
       'Done.',
       { output: '', logs: [] },
@@ -289,7 +290,7 @@ describe('runDueAutomations', () => {
   });
 
   test('still runs what is due when bringing the system automations in step fails', async () => {
-    const sql = createMockSql([[], [], ...claim(AUTOMATION, 'run-1'), [], []]);
+    const sql = createMockSql([[], [], [], ...claim(AUTOMATION, 'run-1'), [], [], []]);
     const answer = sql.getMockImplementation();
     sql.mockImplementation((/** @type {any} */ strings, /** @type {any[]} */ ...values) =>
       // The upkeep's own read of the connections.
