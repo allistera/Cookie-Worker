@@ -6,6 +6,7 @@ import {
   deleteAutomation,
   dryRunAutomation,
   getRun,
+  listAutomationRuns,
   listAutomations,
   listRuns,
   runAutomationNow,
@@ -89,7 +90,11 @@ const router = createRouter(
     ),
     'GET /automation-runs': ({ sql, userId, url }) => {
       const id = url.searchParams.get('id');
-      return id === null ? listRuns(sql, userId) : getRun(sql, userId, id);
+      if (id !== null) return getRun(sql, userId, id);
+      const automationId = url.searchParams.get('automationId');
+      return automationId === null
+        ? listRuns(sql, userId)
+        : listAutomationRuns(sql, userId, automationId);
     },
     'GET /automations': ({ sql, userId, env, report }) =>
       listAutomations(sql, userId, env, new Date(), report),

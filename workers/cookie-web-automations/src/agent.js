@@ -14,6 +14,96 @@ import { localDate } from './schedule.js';
 import { callTool, toolDefinitions } from './tools.js';
 
 const DEFAULT_MODEL = 'gpt-6-luna';
+const MAX_LOG_STRING_LENGTH = 300;
+const MAX_LOG_ARRAY_ITEMS = 20;
+const MAX_LOG_OBJECT_KEYS = 20;
+const MAX_LOG_DEPTH = 4;
+const SENSITIVE_KEY = /token|secret|password|authorization|api[_-]?key|cookie|credential/i;
+
+/**
+ * Resolves the OpenAI model name used for an automation run.
+ *
+ * @param {unknown} model
+ * @returns {string}
+ */
+export function resolveModel(model) {
+  return typeof model === 'string' && model.trim() ? model.trim() : DEFAULT_MODEL;
+}
+
+/**
+ * Strips NUL bytes and caps long strings so persisted logs stay compact.
+ *
+ * @param {string} text
+ * @param {number} [maxLength]
+ */
+function sanitizeString(text, maxLength = MAX_LOG_STRING_LENGTH) {
+  const clean = text.replaceAll('\0', '').toWellFormed();
+  return clean.length > maxLength ? `${clean.slice(0, maxLength).toWellFormed()}…` : clean;
+}
+
+/**
+ * Recursively sanitizes a JSON value for run logs: redacts secret-looking keys
+ * and caps string lengths, container sizes, and nesting depth.
+ *
+ * @param {unknown} value
+ * @param {number} [depth]
+ * @returns {unknown}
+ */
+function sanitizeLogValue(value, depth = 0) {
+  if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
+  if (typeof value === 'string') return sanitizeString(value);
+  if (depth >= MAX_LOG_DEPTH) return '[truncated]';
+  if (Array.isArray(value)) {
+    const items = value
+      .slice(0, MAX_LOG_ARRAY_ITEMS)
+      .map((item) => sanitizeLogValue(item, depth + 1));
+    if (value.length > MAX_LOG_ARRAY_ITEMS) {
+      items.push(`[+${value.length - MAX_LOG_ARRAY_ITEMS} more]`);
+    }
+    return items;
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(/** @type {Record<string, unknown>} */ (value));
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const [key, item] of entries.slice(0, MAX_LOG_OBJECT_KEYS)) {
+      if (item === undefined) continue;
+      out[key] = SENSITIVE_KEY.test(key) ? '[redacted]' : sanitizeLogValue(item, depth + 1);
+    }
+    if (entries.length > MAX_LOG_OBJECT_KEYS) {
+      out._truncated = `+${entries.length - MAX_LOG_OBJECT_KEYS} more keys`;
+    }
+    return out;
+  }
+  return sanitizeString(String(value));
+}
+
+/**
+ * Parses and sanitizes raw tool-call arguments for persistence in run logs.
+ * Returns undefined when the tool was called with no arguments (`{}`).
+ *
+ * @param {unknown} rawArguments
+ * @returns {unknown}
+ */
+export function sanitizeLogInput(rawArguments) {
+  if (typeof rawArguments !== 'string') return undefined;
+  const trimmed = rawArguments.trim();
+  if (!trimmed || trimmed === '{}') return undefined;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      Object.keys(parsed).length === 0
+    ) {
+      return undefined;
+    }
+    return sanitizeLogValue(parsed);
+  } catch {
+    return sanitizeString(trimmed);
+  }
+}
 // How many times one run asks the model, and how many tool calls it makes.
 // Both bound what a run can cost; a task that needs more is too big for one
 // run and fails saying so.
@@ -88,7 +178,7 @@ export function isInterrupted(error) {
 }
 
 /**
- * @typedef {{tool: string, failed: boolean, simulated?: boolean}} ToolLog
+ * @typedef {{tool: string, failed: boolean, simulated?: boolean, input?: unknown}} ToolLog
  * @typedef {{
  *   instruction: string,
  *   context: import('./jobTools.js').RunContext,
@@ -114,7 +204,7 @@ export function isInterrupted(error) {
  * a reason worth telling the person.
  *
  * @param {AgentRun} run
- * @returns {Promise<{succeeded: boolean, summary: string, output: string}>}
+ * @returns {Promise<{succeeded: boolean, summary: string, output: string, model: string}>}
  */
 export async function runAgent({
   instruction,
@@ -129,6 +219,8 @@ export async function runAgent({
   callModel,
   executeTool,
 }) {
+  const requestedModel = resolveModel(model);
+  let usedModel = requestedModel;
   const tools = toolDefinitionsOverride ?? toolDefinitions(context.mcpTools, context.useCookieMcp);
   /** @type {unknown[]} */
   const input = [
@@ -150,7 +242,7 @@ export async function runAgent({
         apiKey,
         fetchImpl,
         timeoutMs: STEP_TIMEOUT_MS,
-        model: model || DEFAULT_MODEL,
+        model: requestedModel,
         // Nothing is kept at OpenAI, so each step sends the whole run so far.
         store: false,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
@@ -163,6 +255,9 @@ export async function runAgent({
     const response = callModel
       ? await callModel(step, requestModel)
       : await retryWithBackoff(requestModel, { attempts: 2, isRetryable: isInterrupted });
+    if (typeof response?.model === 'string' && response.model.trim()) {
+      usedModel = response.model.trim();
+    }
     const output = Array.isArray(response?.output) ? response.output : [];
     const calls = output.filter((/** @type {any} */ item) => item?.type === 'function_call');
     if (!calls.length) {
@@ -180,6 +275,7 @@ export async function runAgent({
         succeeded: outcome?.succeeded === true,
         summary: summary || (outcome?.succeeded === true ? 'Done.' : 'The task was not done.'),
         output: typeof outcome?.output === 'string' ? outcome.output.trim() : '',
+        model: usedModel,
       };
     }
     toolCalls += calls.length;
@@ -194,10 +290,12 @@ export async function runAgent({
         ? await executeTool(step, callIndex, call, runTool)
         : await runTool();
       const tool = tools.find(({ name }) => name === call.name);
+      const toolInput = sanitizeLogInput(call.arguments);
       logTool?.({
         tool: tool?.name ?? 'Unknown tool',
         failed: result.failed,
         ...(result.simulated ? { simulated: true } : {}),
+        ...(toolInput !== undefined ? { input: toolInput } : {}),
       });
       if (result.plannedAction) onPlannedAction?.(result.plannedAction);
       input.push({

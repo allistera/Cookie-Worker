@@ -96,6 +96,7 @@ describe('executeWorkflowRun', () => {
     expect(outcome).toEqual({
       status: 'succeeded',
       summary: 'Moved 1 overdue task to today.',
+      model: 'gpt-6-luna',
     });
     expect(steps.map((s) => s.name)).toEqual([
       'prepare',
@@ -134,7 +135,11 @@ describe('executeWorkflowRun', () => {
       { createSql: /** @type {any} */ (openSql), endSql: closeSql },
     );
 
-    expect(outcome).toEqual({ status: 'failed', summary: 'The run failed.' });
+    expect(outcome).toEqual({
+      status: 'failed',
+      summary: 'The run failed.',
+      model: 'gpt-6-luna',
+    });
     expect(outcome.summary).not.toContain('secret detail');
     expect(steps.map((s) => s.name)).toEqual(['prepare', 'model-step-0', 'record-outcome']);
     expect(captureHandledException).toHaveBeenCalledOnce();
@@ -160,6 +165,7 @@ describe('executeWorkflowRun', () => {
     expect(outcome).toEqual({
       status: 'failed',
       summary: 'This automation has no AI Task. Add one in its settings.',
+      model: 'gpt-6-luna',
     });
     expect(steps.map((s) => s.name)).toEqual(['prepare', 'record-outcome']);
   });
@@ -219,7 +225,11 @@ describe('executeWorkflowRun', () => {
       { createSql: /** @type {any} */ (openSql), endSql: closeSql },
     );
 
-    expect(outcome).toEqual({ status: 'succeeded', summary: 'First finished.' });
+    expect(outcome).toEqual({
+      status: 'succeeded',
+      summary: 'First finished.',
+      model: 'gpt-6-luna',
+    });
     expect(createWorkflow).toHaveBeenCalledWith({
       id: 'run-child-2',
       params: expect.objectContaining({

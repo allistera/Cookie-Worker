@@ -133,7 +133,17 @@ describe('runDueAutomations', () => {
     expect(calls[5].values).toEqual([
       'succeeded',
       'Moved 1 overdue task to today.',
-      { output: '', logs: [{ tool: 'cookie_reschedule_overdue_tasks', failed: false }] },
+      {
+        output: '',
+        logs: [{ tool: 'cookie_reschedule_overdue_tasks', failed: false }],
+        model: 'gpt-6-luna',
+        inputs: {
+          instruction: 'Move every overdue task to today.',
+          trigger: 'schedule',
+          timeZone: 'Europe/London',
+          connections: ['Cookie'],
+        },
+      },
       'run-1',
     ]);
     expect(report).not.toHaveBeenCalled();
@@ -264,7 +274,17 @@ describe('runDueAutomations', () => {
     expect(sql.calls.at(-4).values).toEqual([
       'succeeded',
       'Done.',
-      { output: '', logs: [] },
+      {
+        output: '',
+        logs: [],
+        model: 'gpt-6-luna',
+        inputs: {
+          instruction: 'Rebuild AI Today.',
+          trigger: 'schedule',
+          timeZone: 'Europe/London',
+          connections: ['Cookie'],
+        },
+      },
       'run-2',
     ]);
     expect(report).toHaveBeenCalledTimes(1);
@@ -328,7 +348,16 @@ describe('runDueAutomations', () => {
     expect(calls[3].values).toEqual([
       'failed',
       'Its schedule could not be read. Set it again in its settings.',
-      { output: '', logs: [] },
+      {
+        output: '',
+        logs: [],
+        model: 'gpt-6-luna',
+        inputs: {
+          instruction: 'Move every overdue task to today.',
+          trigger: 'schedule',
+          connections: ['Cookie'],
+        },
+      },
       'run-1',
     ]);
     // Reported once, by the claim; the run says it in words for the person.
@@ -375,6 +404,7 @@ describe('executeRun', () => {
     await expect(executeRun(sql, env, WITH_TODOIST, 'run-1', NOW, vi.fn())).resolves.toEqual({
       status: 'succeeded',
       summary: 'Found 2 tasks in Todoist.',
+      model: 'gpt-6-luna',
     });
 
     const offered = model.requests[0].body.tools.find(
@@ -406,6 +436,7 @@ describe('executeRun', () => {
     ).resolves.toEqual({
       status: 'failed',
       summary: 'Todoist is not connected. Connect it in Connections.',
+      model: 'gpt-6-luna',
     });
     expect(model.requests).toHaveLength(0);
     expect(report).not.toHaveBeenCalled();
@@ -424,12 +455,26 @@ describe('executeRun', () => {
 
     await expect(
       executeRun(sql, runnerEnv(createTasksService(), model), AUTOMATION, 'run-1', NOW, report),
-    ).resolves.toEqual({ status: 'succeeded', summary: 'Moved 2 overdue tasks to today.' });
+    ).resolves.toEqual({
+      status: 'succeeded',
+      summary: 'Moved 2 overdue tasks to today.',
+      model: 'gpt-6-luna',
+    });
     expect(sql.calls[0].text).toContain('UPDATE automation_runs');
     expect(sql.calls[0].values).toEqual([
       'succeeded',
       'Moved 2 overdue tasks to today.',
-      { output: 'Renew passport\nCall the bank', logs: [] },
+      {
+        output: 'Renew passport\nCall the bank',
+        logs: [],
+        model: 'gpt-6-luna',
+        inputs: {
+          instruction: 'Move every overdue task to today.',
+          trigger: 'schedule',
+          timeZone: 'Europe/London',
+          connections: ['Cookie'],
+        },
+      },
       'run-1',
     ]);
     expect(report).not.toHaveBeenCalled();
@@ -444,11 +489,25 @@ describe('executeRun', () => {
 
     await expect(
       executeRun(sql, runnerEnv(createTasksService(), model), AUTOMATION, 'run-1', NOW, report),
-    ).resolves.toEqual({ status: 'failed', summary: 'Todoist is not connected.' });
+    ).resolves.toEqual({
+      status: 'failed',
+      summary: 'Todoist is not connected.',
+      model: 'gpt-6-luna',
+    });
     expect(sql.calls[0].values).toEqual([
       'failed',
       'Todoist is not connected.',
-      { output: '', logs: [] },
+      {
+        output: '',
+        logs: [],
+        model: 'gpt-6-luna',
+        inputs: {
+          instruction: 'Move every overdue task to today.',
+          trigger: 'schedule',
+          timeZone: 'Europe/London',
+          connections: ['Cookie'],
+        },
+      },
       'run-1',
     ]);
     // The model's own account of a failure is not also an error report.
@@ -464,7 +523,11 @@ describe('executeRun', () => {
 
     await expect(
       executeRun(sql, runnerEnv(createTasksService(), model), AUTOMATION, 'run-1', NOW, report),
-    ).resolves.toEqual({ status: 'failed', summary: 'The model did not finish its answer.' });
+    ).resolves.toEqual({
+      status: 'failed',
+      summary: 'The model did not finish its answer.',
+      model: 'gpt-6-luna',
+    });
     expect(report).not.toHaveBeenCalled();
   });
 
@@ -489,11 +552,25 @@ describe('executeRun', () => {
       report,
     );
 
-    expect(outcome).toEqual({ status: 'failed', summary: 'The run failed.' });
+    expect(outcome).toEqual({
+      status: 'failed',
+      summary: 'The run failed.',
+      model: 'gpt-6-luna',
+    });
     expect(sql.calls[0].values).toEqual([
       'failed',
       'The run failed.',
-      { output: '', logs: [] },
+      {
+        output: '',
+        logs: [],
+        model: 'gpt-6-luna',
+        inputs: {
+          instruction: 'Move every overdue task to today.',
+          trigger: 'schedule',
+          timeZone: 'Europe/London',
+          connections: ['Cookie'],
+        },
+      },
       'run-1',
     ]);
     expect(report).toHaveBeenCalledWith('run', failure, { handler: 'agent' });
@@ -513,7 +590,11 @@ describe('executeRun', () => {
       report,
     );
 
-    expect(outcome).toEqual({ status: 'failed', summary: 'The run failed.' });
+    expect(outcome).toEqual({
+      status: 'failed',
+      summary: 'The run failed.',
+      model: 'gpt-6-luna',
+    });
     expect(report).toHaveBeenCalledWith(
       'run',
       expect.objectContaining({ message: 'OPENAI_API_KEY is not set' }),
@@ -539,6 +620,7 @@ describe('executeRun', () => {
     expect(outcome).toEqual({
       status: 'failed',
       summary: 'This automation has no AI Task. Add one in its settings.',
+      model: 'gpt-6-luna',
     });
     expect(model.requests).toEqual([]);
     expect(report).not.toHaveBeenCalled();
@@ -589,14 +671,17 @@ describe('executeRun', () => {
     expect(sql.calls[0].values[1]).toBe('x'.repeat(500));
   });
 
-  test('keeps tool outcomes when the model does not finish and omits arguments and raw results', async () => {
+  test('keeps tool outcomes, sanitized inputs, and model when the model does not finish while omitting raw results', async () => {
     const sql = createMockSql();
     const model = createResponsesApi([
       {
         status: 'completed',
         output: [
           modelToolCall('call_1', 'cookie_list_projects'),
-          modelToolCall('call_2', 'cookie_get_task', { id: 'private input' }),
+          modelToolCall('call_2', 'cookie_get_task', {
+            id: 'task-42',
+            api_token: 'secret-token',
+          }),
         ],
       },
       { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } },
@@ -615,11 +700,24 @@ describe('executeRun', () => {
         output: '',
         logs: [
           { tool: 'cookie_list_projects', failed: false },
-          { tool: 'cookie_get_task', failed: true },
+          {
+            tool: 'cookie_get_task',
+            failed: true,
+            input: { id: 'task-42', api_token: '[redacted]' },
+          },
         ],
+        model: 'gpt-6-luna',
+        inputs: {
+          instruction: 'Move every overdue task to today.',
+          trigger: 'schedule',
+          timeZone: 'Europe/London',
+          connections: ['Cookie'],
+        },
       },
       'run-1',
     ]);
+    expect(JSON.stringify(sql.calls[0].values)).not.toContain('private result');
+    expect(JSON.stringify(sql.calls[0].values)).not.toContain('secret-token');
   });
 
   test('chains into a second automation when the first finishes successfully', async () => {
@@ -667,7 +765,11 @@ describe('executeRun', () => {
       vi.fn(),
     );
 
-    expect(outcome).toEqual({ status: 'succeeded', summary: 'Extracted invoice #99 (£750).' });
+    expect(outcome).toEqual({
+      status: 'succeeded',
+      summary: 'Extracted invoice #99 (£750).',
+      model: 'gpt-6-luna',
+    });
     expect(model.requests).toHaveLength(2);
     expect(taskOf(model.requests[1])).toContain(
       'Trigger event: automation “Extract invoice” finished successfully.',

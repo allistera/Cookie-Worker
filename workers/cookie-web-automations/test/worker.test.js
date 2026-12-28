@@ -338,11 +338,36 @@ describe('routing', () => {
   });
 
   test('lists the caller’s runs', async () => {
-    mockQuery.mockResolvedValueOnce([{ id: 'run-1' }]);
+    mockQuery.mockResolvedValueOnce([{ id: 'run-1', model: 'gpt-6-luna' }]);
 
     const response = await send(request('/automation-runs'));
 
-    expect(await response.json()).toEqual({ runs: [{ id: 'run-1' }] });
+    expect(await response.json()).toEqual({ runs: [{ id: 'run-1', model: 'gpt-6-luna' }] });
+  });
+
+  test('lists recent runs with details for a single automation via automationId', async () => {
+    const runs = [
+      {
+        id: 'run-1',
+        automationId: ID,
+        status: 'succeeded',
+        model: 'gpt-6-luna',
+        details: { output: 'Done', logs: [] },
+      },
+    ];
+    mockQuery.mockResolvedValueOnce(runs);
+
+    const response = await send(request(`/automation-runs?automationId=${ID}`));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ runs });
+    expect(mockQuery).toHaveBeenCalledWith(expect.anything(), ID, 'user-1', 10);
+  });
+
+  test('rejects a malformed automationId before querying the database', async () => {
+    const response = await send(request('/automation-runs?automationId=bad'));
+    expect(response.status).toBe(400);
+    expect(mockQuery).not.toHaveBeenCalled();
   });
 
   test('reads one run’s output and logs using the authenticated account', async () => {

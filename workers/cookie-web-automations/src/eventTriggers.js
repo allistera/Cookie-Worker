@@ -158,6 +158,15 @@ export async function claimChainedRuns(sql, parent, parentRunId, outcome, output
             output,
           }),
           trigger,
+          runTrigger: 'event',
+          triggerInput: {
+            type: 'automation_succeeded',
+            automationName: parentName,
+            parentRunId,
+            ...(String(outcome.summary ?? '').trim()
+              ? { summary: String(outcome.summary).trim() }
+              : {}),
+          },
           mcpServers: row.mcpServers,
           useCookieMcp: row.useCookieMcp,
         }),
@@ -388,6 +397,14 @@ export async function claimNextEventRun(sql, now, report) {
         RETURNING id
       `;
 
+      const sender = [
+        message.fromName?.trim(),
+        message.fromAddress ? `<${message.fromAddress}>` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const receivedAt = message.receivedAt ? new Date(message.receivedAt).toISOString() : '';
+
       return {
         automation: /** @type {import('./runner.js').RunnableAutomation} */ ({
           id: row.id,
@@ -403,6 +420,14 @@ export async function claimNextEventRun(sql, now, report) {
             receivedAt: message.receivedAt,
           }),
           trigger,
+          runTrigger: 'event',
+          triggerInput: {
+            type: 'email_received',
+            messageId: String(message.id),
+            from: sender || '(unknown sender)',
+            subject: message.subject?.trim() || '(no subject)',
+            ...(receivedAt ? { receivedAt } : {}),
+          },
           mcpServers: row.mcpServers,
           useCookieMcp: row.useCookieMcp,
         }),
