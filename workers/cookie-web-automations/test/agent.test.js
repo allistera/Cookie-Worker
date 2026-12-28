@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import { ResponsesApiError } from '../../../shared/openai.js';
-import { runAgent } from '../src/agent.js';
+import { runAgent, sanitizeLogInput } from '../src/agent.js';
 import { RunError } from '../src/jobTools.js';
 import { toolDefinitions } from '../src/tools.js';
 import {
@@ -52,6 +52,7 @@ describe('runAgent', () => {
       succeeded: true,
       summary: 'Report ready.',
       output: 'First line\nSecond line',
+      model: 'gpt-6-luna',
     });
     expect(api.requests).toHaveLength(1);
   });
@@ -148,6 +149,7 @@ describe('runAgent', () => {
       succeeded: true,
       summary: 'Synced 4 tasks.',
       output: '',
+      model: 'gpt-6-luna',
     });
 
     expect(tasks.calls).toEqual([
@@ -195,6 +197,7 @@ describe('runAgent', () => {
       succeeded: false,
       summary: 'Todoist is not connected.',
       output: '',
+      model: 'gpt-6-luna',
     });
   });
 
@@ -205,6 +208,7 @@ describe('runAgent', () => {
       succeeded: false,
       summary: 'The task was not done.',
       output: '',
+      model: 'gpt-6-luna',
     });
     await expect(
       run(createResponsesApi([modelAnswer({ succeeded: true, summary: '' })])),
@@ -212,6 +216,7 @@ describe('runAgent', () => {
       succeeded: true,
       summary: 'Done.',
       output: '',
+      model: 'gpt-6-luna',
     });
   });
 
@@ -325,6 +330,7 @@ describe('runAgent', () => {
       succeeded: true,
       summary: 'Would create 1 high-priority task.',
       output: 'Task: Approve invoice',
+      model: 'gpt-6-luna',
     });
     expect(api.requests[0].body.input[0].content).toContain('DRY RUN');
     // Only the read-only list call hit the Tasks service; create was simulated.
@@ -332,10 +338,48 @@ describe('runAgent', () => {
     expect(tasks.calls[0].call).toEqual({ method: 'GET', path: '/projects', body: undefined });
     expect(logs).toEqual([
       { tool: 'cookie_list_projects', failed: false },
-      { tool: 'cookie_create_task', failed: false, simulated: true },
+      {
+        tool: 'cookie_create_task',
+        failed: false,
+        simulated: true,
+        input: { content: 'Approve invoice', priority: 2 },
+      },
     ]);
     expect(plannedActions).toEqual([
       { tool: 'cookie_create_task', arguments: { content: 'Approve invoice', priority: 2 } },
     ]);
+  });
+
+  test('reports the resolved snapshot model returned by OpenAI', async () => {
+    const api = createResponsesApi([
+      { ...modelAnswer({ succeeded: true, summary: 'Done.' }), model: 'gpt-6.1-terra-2026-10-01' },
+    ]);
+
+    await expect(run(api, { model: 'gpt-6.1-terra' })).resolves.toEqual({
+      succeeded: true,
+      summary: 'Done.',
+      output: '',
+      model: 'gpt-6.1-terra-2026-10-01',
+    });
+  });
+});
+
+describe('sanitizeLogInput', () => {
+  test('omits empty objects, redacts sensitive keys, and caps long strings', () => {
+    expect(sanitizeLogInput('')).toBeUndefined();
+    expect(sanitizeLogInput('{}')).toBeUndefined();
+    expect(
+      sanitizeLogInput(
+        JSON.stringify({
+          title: 'Hello',
+          api_key: 'sk-123',
+          nested: { authorization: 'Bearer abc', note: 'a'.repeat(350) },
+        }),
+      ),
+    ).toEqual({
+      title: 'Hello',
+      api_key: '[redacted]',
+      nested: { authorization: '[redacted]', note: `${'a'.repeat(300)}…` },
+    });
   });
 });

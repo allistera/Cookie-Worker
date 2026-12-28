@@ -12,7 +12,8 @@
 //   POST   /automations/dry-run { id } | { name?, instruction, trigger, useCookieMcp?, mcpServers? }
 //                              — preview what it would do without changing anything
 //   GET    /automation-runs    the caller's latest runs, newest first
-//   GET    /automation-runs?id=…   the output and tool log of one owned run
+//   GET    /automation-runs?automationId=…   recent runs (with details/logs) for one automation
+//   GET    /automation-runs?id=…   the output, inputs, model and tool log of one owned run
 //
 // A system automation (systemAutomations.js) is changed like any other, but
 // Cookie sets it up itself, so deleting one is refused: it is switched off
@@ -40,6 +41,7 @@ const MAX_RUNS_LISTED = 30;
 // An hourly job would otherwise fill the whole list within a day and push
 // every other automation's runs out of it.
 const MAX_RUNS_PER_AUTOMATION = 5;
+const MAX_SETTINGS_RUNS = 10;
 const KEPT_BY_COOKIE = 'Cookie sets this automation up itself. Switch it off instead.';
 
 /** @param {string} message @param {number} [status] */
@@ -428,7 +430,9 @@ export async function runAutomationNow(sql, userId, body, env, now, report) {
   const outcome = await executeRun(
     sql,
     env,
-    /** @type {import('./runner.js').RunnableAutomation} */ (/** @type {unknown} */ (automation)),
+    /** @type {import('./runner.js').RunnableAutomation} */ (
+      /** @type {unknown} */ ({ ...automation, runTrigger: 'manual' })
+    ),
     String(run.id),
     now,
     report,
@@ -529,10 +533,13 @@ export async function dryRunAutomation(sql, userId, body, env, now, report) {
 export async function listRuns(sql, userId) {
   const runs = await sql`
     SELECT r.id, r.automation_id AS "automationId", a.name AS "automationName", r.trigger,
-           r.status, r.summary, r.started_at AS "startedAt", r.finished_at AS "finishedAt"
+           r.status, r.summary, r.started_at AS "startedAt", r.finished_at AS "finishedAt",
+           r.model
     FROM (
       SELECT recent.id, recent.automation_id, recent.trigger, recent.status, recent.summary,
-             recent.started_at, recent.finished_at, row_number() OVER (
+             recent.started_at, recent.finished_at,
+             to_jsonb(recent)->'details'->>'model' AS model,
+             row_number() OVER (
                PARTITION BY recent.automation_id ORDER BY recent.started_at DESC, recent.id
              ) AS place
       FROM automation_runs recent
@@ -545,12 +552,38 @@ export async function listRuns(sql, userId) {
   return Response.json({ runs }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
+/**
+ * Lists recent runs for a single owned automation, including full run details
+ * (model, inputs, output, and tool logs) for the automation's settings view.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string} automationId
+ */
+export async function listAutomationRuns(sql, userId, automationId) {
+  if (!UUID.test(automationId)) return refuse('A valid automation id is required');
+  const runs = await sql`
+    SELECT r.id, r.automation_id AS "automationId", a.name AS "automationName", r.trigger,
+           r.status, r.summary, r.started_at AS "startedAt", r.finished_at AS "finishedAt",
+           to_jsonb(r)->'details'->>'model' AS model,
+           to_jsonb(r)->'details' AS details
+    FROM automation_runs r
+    JOIN automations a ON a.id = r.automation_id
+    WHERE r.automation_id = ${automationId} AND r.user_id = ${userId}
+    ORDER BY r.started_at DESC, r.id
+    LIMIT ${MAX_SETTINGS_RUNS}
+  `;
+  return Response.json({ runs }, { headers: { 'Cache-Control': 'no-store' } });
+}
+
 /** @param {import('postgres').Sql} sql @param {string} userId @param {string} id */
 export async function getRun(sql, userId, id) {
   if (!UUID.test(id)) return refuse('A valid run id is required');
   // The JSON lookup also works on databases awaiting migration 0125.
   const [run] = await sql`
-    SELECT r.status, r.summary, r.finished_at AS "finishedAt", to_jsonb(r)->'details' AS details
+    SELECT r.trigger, r.status, r.summary, r.finished_at AS "finishedAt",
+           to_jsonb(r)->'details'->>'model' AS model,
+           to_jsonb(r)->'details' AS details
     FROM automation_runs r
     WHERE r.id = ${id} AND r.user_id = ${userId}
   `;

@@ -11,10 +11,10 @@ import { NonRetryableError } from 'cloudflare:workflows';
 import { createSql, endSql } from '../../../shared/db.js';
 import { configureOpenAi } from '../../../shared/openai.js';
 import { resolveSecrets } from '../../../shared/secrets.js';
-import { isInterrupted, runAgent } from './agent.js';
+import { isInterrupted, resolveModel, runAgent } from './agent.js';
 import { RunError } from './jobTools.js';
 import { loadMcpTools } from './mcpTools.js';
-import { dispatchChainedRuns, settleRun } from './runner.js';
+import { buildRunInputs, dispatchChainedRuns, settleRun } from './runner.js';
 import { normalizeTrigger } from './schedule.js';
 import { captureHandledException } from './sentry.js';
 import { callTool, toolDefinitions } from './tools.js';
@@ -62,6 +62,9 @@ export async function executeWorkflowRun(payload, env, step, deps = {}) {
   /** @type {{status: 'succeeded' | 'failed', summary: string}} */
   let outcome;
   let output = '';
+  let usedModel = resolveModel(env.OPENAI_AUTOMATION_MODEL);
+  /** @type {string | undefined} */
+  let timeZone;
 
   try {
     configureOpenAi(env);
@@ -120,6 +123,7 @@ export async function executeWorkflowRun(payload, env, step, deps = {}) {
       }
       outcome = { status: 'failed', summary: prepared.summary };
     } else {
+      timeZone = prepared.timeZone;
       const answer = await runAgent({
         instruction: prepared.instruction,
         context: {
@@ -191,6 +195,7 @@ export async function executeWorkflowRun(payload, env, step, deps = {}) {
             }
           }),
       });
+      usedModel = answer.model;
       outcome = { status: answer.succeeded ? 'succeeded' : 'failed', summary: answer.summary };
       output = answer.output;
     }
@@ -204,6 +209,8 @@ export async function executeWorkflowRun(payload, env, step, deps = {}) {
     };
   }
 
+  const runInputs = buildRunInputs(automation ?? { instruction: '' }, { timeZone });
+
   return step.do('record-outcome', DB_STEP_RETRY, async () => {
     const sql = openSql(env.HYPERDRIVE.connectionString);
     try {
@@ -215,6 +222,7 @@ export async function executeWorkflowRun(payload, env, step, deps = {}) {
         logs,
         started,
         automation?.handler ?? '',
+        { model: usedModel, inputs: runInputs },
       );
       if (settled.status === 'succeeded' && automation?.id) {
         await dispatchChainedRuns(

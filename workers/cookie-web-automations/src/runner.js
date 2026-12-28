@@ -11,7 +11,7 @@
 // never reached keeps its place for the next tick.
 
 import { configureOpenAi } from '../../../shared/openai.js';
-import { runAgent } from './agent.js';
+import { resolveModel, runAgent } from './agent.js';
 import {
   buildChainInstruction,
   buildEventInstruction,
@@ -23,6 +23,7 @@ import {
   pruneOldEvents,
 } from './eventTriggers.js';
 import { RunError } from './jobTools.js';
+import { MCP_SERVERS } from './mcpServers.js';
 import { loadMcpTools } from './mcpTools.js';
 import {
   isChainTrigger,
@@ -38,6 +39,7 @@ import { syncSystemAutomations } from './systemAutomations.js';
 const MAX_RUNS_PER_TICK = 10;
 const MAX_SUMMARY_LENGTH = 500;
 const MAX_OUTPUT_LENGTH = 8000;
+const MAX_INPUT_INSTRUCTION_LENGTH = 4000;
 
 /**
  * @typedef {import('./jobTools.js').CookieServices & {
@@ -53,10 +55,60 @@ const MAX_OUTPUT_LENGTH = 8000;
  * }} RunnerEnv
  * @typedef {{
  *   id: string, name?: string, userId: string, email: string, dueAt?: Date | string, handler: string, instruction: string,
- *   trigger: unknown, mcpServers?: unknown, useCookieMcp?: boolean,
+ *   trigger: unknown, runTrigger?: 'schedule' | 'manual' | 'event' | 'dry_run',
+ *   triggerInput?: Record<string, unknown>,
+ *   mcpServers?: unknown, useCookieMcp?: boolean,
  * }} RunnableAutomation
+ * @typedef {{
+ *   instruction: string,
+ *   trigger: 'schedule' | 'manual' | 'event' | 'dry_run',
+ *   timeZone?: string,
+ *   connections: string[],
+ *   event?: Record<string, unknown>,
+ * }} RunInputs
  * @typedef {(operation: string, error: unknown, extra?: Record<string, unknown>) => void} Report
  */
+
+/**
+ * Builds the sanitized run inputs persisted alongside a run's outcome so the
+ * activity view can show what went into the run.
+ *
+ * @param {Pick<RunnableAutomation, 'instruction' | 'mcpServers' | 'useCookieMcp' | 'runTrigger' | 'triggerInput'>} automation
+ * @param {{
+ *   trigger?: 'schedule' | 'manual' | 'event' | 'dry_run',
+ *   timeZone?: string,
+ *   instruction?: string,
+ *   event?: Record<string, unknown> | null,
+ * }} [options]
+ * @returns {RunInputs}
+ */
+export function buildRunInputs(automation, options = {}) {
+  const rawInstruction = String(options.instruction ?? automation.instruction ?? '')
+    .replaceAll('\0', '')
+    .trim()
+    .toWellFormed();
+  const instruction =
+    rawInstruction.length > MAX_INPUT_INSTRUCTION_LENGTH
+      ? `${rawInstruction.slice(0, MAX_INPUT_INSTRUCTION_LENGTH).toWellFormed()}\n\n[Input truncated.]`
+      : rawInstruction;
+  const serverIds = Array.isArray(automation.mcpServers) ? automation.mcpServers : [];
+  /** @type {string[]} */
+  const connections = [];
+  if (automation.useCookieMcp !== false) connections.push('Cookie');
+  for (const id of serverIds) {
+    if (typeof id !== 'string') continue;
+    const server = /** @type {Record<string, {name?: string}>} */ (MCP_SERVERS)[id];
+    connections.push(server?.name ?? id);
+  }
+  const event = options.event ?? automation.triggerInput;
+  return {
+    instruction,
+    trigger: options.trigger ?? automation.runTrigger ?? 'schedule',
+    ...(options.timeZone ? { timeZone: options.timeZone } : {}),
+    connections,
+    ...(event ? { event } : {}),
+  };
+}
 
 /**
  * Sanitizes summary and output strings the same way persisted runs do.
@@ -83,14 +135,21 @@ function formatOutcomeText(summary, output) {
  * @param {import('./agent.js').ToolLog[]} logs
  * @param {number} startedAt
  * @param {string} handler
- * @returns {Promise<{status: 'succeeded' | 'failed', summary: string}>}
+ * @param {{model?: string, inputs?: RunInputs}} [meta]
+ * @returns {Promise<{status: 'succeeded' | 'failed', summary: string, model?: string}>}
  */
-export async function settleRun(sql, runId, outcome, output, logs, startedAt, handler) {
+export async function settleRun(sql, runId, outcome, output, logs, startedAt, handler, meta = {}) {
   const { cleanSummary, cleanOutput } = formatOutcomeText(outcome.summary, output);
+  const details = {
+    output: cleanOutput,
+    logs,
+    ...(meta.model ? { model: meta.model } : {}),
+    ...(meta.inputs ? { inputs: meta.inputs } : {}),
+  };
   await sql`
     UPDATE automation_runs
     SET status = ${outcome.status}, summary = ${cleanSummary}, finished_at = now(),
-        details = ${sql.json({ output: cleanOutput, logs })}
+        details = ${sql.json(/** @type {import('postgres').JSONValue} */ (/** @type {unknown} */ (details)))}
     WHERE id = ${runId}
   `;
   console.log(
@@ -99,9 +158,14 @@ export async function settleRun(sql, runId, outcome, output, logs, startedAt, ha
       durationMs: Date.now() - startedAt,
       handler,
       status: outcome.status,
+      ...(meta.model ? { model: meta.model } : {}),
     }),
   );
-  return { status: outcome.status, summary: cleanSummary };
+  return {
+    status: outcome.status,
+    summary: cleanSummary,
+    ...(meta.model ? { model: meta.model } : {}),
+  };
 }
 
 /**
@@ -125,6 +189,8 @@ function workflowParams(automation, runId, now, chainDepth = 0) {
       handler: automation.handler,
       instruction: automation.instruction,
       trigger: automation.trigger,
+      ...(automation.runTrigger ? { runTrigger: automation.runTrigger } : {}),
+      ...(automation.triggerInput ? { triggerInput: automation.triggerInput } : {}),
       mcpServers: automation.mcpServers,
       useCookieMcp: automation.useCookieMcp,
       ...(automation.dueAt
@@ -221,13 +287,16 @@ export async function dispatchChainedRuns(
  * @param {Date} now
  * @param {Report} report
  * @param {number} [chainDepth]
- * @returns {Promise<{status: 'succeeded' | 'failed', summary: string}>}
+ * @returns {Promise<{status: 'succeeded' | 'failed', summary: string, model?: string}>}
  */
 export async function executeRun(sql, env, automation, runId, now, report, chainDepth = 0) {
   /** @type {{status: 'succeeded' | 'failed', summary: string}} */
   let outcome;
   const started = Date.now();
   let output = '';
+  let usedModel = resolveModel(env.OPENAI_AUTOMATION_MODEL);
+  /** @type {string | undefined} */
+  let timeZone;
   /** @type {import('./agent.js').ToolLog[]} */
   const logs = [];
   try {
@@ -237,7 +306,6 @@ export async function executeRun(sql, env, automation, runId, now, report, chain
     const apiKey = String(env.OPENAI_API_KEY ?? '').trim();
     if (!apiKey) throw new Error('OPENAI_API_KEY is not set');
     configureOpenAi(env);
-    let timeZone;
     try {
       ({ timeZone } = normalizeTrigger(automation.trigger));
     } catch {
@@ -272,6 +340,7 @@ export async function executeRun(sql, env, automation, runId, now, report, chain
       fetchImpl: env.fetchImpl,
       logTool: (entry) => logs.push(entry),
     });
+    usedModel = answer.model;
     outcome = { status: answer.succeeded ? 'succeeded' : 'failed', summary: answer.summary };
     output = answer.output;
   } catch (error) {
@@ -281,7 +350,11 @@ export async function executeRun(sql, env, automation, runId, now, report, chain
       summary: error instanceof RunError ? error.message : 'The run failed.',
     };
   }
-  const settled = await settleRun(sql, runId, outcome, output, logs, started, automation.handler);
+  const runInputs = buildRunInputs(automation, { timeZone });
+  const settled = await settleRun(sql, runId, outcome, output, logs, started, automation.handler, {
+    model: usedModel,
+    inputs: runInputs,
+  });
   if (settled.status === 'succeeded') {
     await dispatchChainedRuns(
       sql,
@@ -312,10 +385,13 @@ export async function executeRun(sql, env, automation, runId, now, report, chain
  *   status: 'succeeded' | 'failed',
  *   summary: string,
  *   finishedAt: string,
+ *   model: string,
  *   details: {
  *     output: string,
  *     logs: import('./agent.js').ToolLog[],
  *     plannedActions: import('./tools.js').PlannedAction[],
+ *     model: string,
+ *     inputs: RunInputs,
  *     sampleEvent?: {messageId: string, from: string, subject: string, receivedAt: string} | null,
  *     sampleChainRun?: {automationName: string, summary: string, finishedAt: string} | null,
  *     chainedAutomations?: {id: string, name: string}[],
@@ -327,6 +403,10 @@ export async function executeDryRun(sql, env, automation, now, report) {
   let outcome;
   const started = Date.now();
   let output = '';
+  let usedModel = resolveModel(env.OPENAI_AUTOMATION_MODEL);
+  let effectiveInstruction = String(automation.instruction ?? '').trim();
+  /** @type {string | undefined} */
+  let timeZone;
   /** @type {import('./agent.js').ToolLog[]} */
   const logs = [];
   /** @type {import('./tools.js').PlannedAction[]} */
@@ -339,7 +419,7 @@ export async function executeDryRun(sql, env, automation, now, report) {
   let chainedAutomations = [];
 
   try {
-    let instruction = String(automation.instruction ?? '').trim();
+    let instruction = effectiveInstruction;
     if (!instruction) {
       throw new RunError('This automation has no AI Task. Add one in its settings.');
     }
@@ -349,6 +429,7 @@ export async function executeDryRun(sql, env, automation, now, report) {
     let normalized;
     try {
       normalized = normalizeTrigger(automation.trigger);
+      timeZone = normalized.timeZone;
     } catch {
       throw new RunError('Its schedule could not be read. Set it again in its settings.');
     }
@@ -385,14 +466,28 @@ export async function executeDryRun(sql, env, automation, now, report) {
           output: '',
         });
       }
+      effectiveInstruction = instruction;
     } else if (isEventTrigger(normalized)) {
       const sample = await findSampleEventEmail(sql, automation.userId, normalized, now);
       if (!sample) {
+        const inputs = buildRunInputs(automation, {
+          trigger: 'dry_run',
+          timeZone,
+          instruction: effectiveInstruction,
+        });
         return {
           status: 'succeeded',
           summary: 'No recent emails match this trigger filter, so nothing would run.',
           finishedAt: new Date().toISOString(),
-          details: { output: '', logs: [], plannedActions: [], sampleEvent: null },
+          model: usedModel,
+          details: {
+            output: '',
+            logs: [],
+            plannedActions: [],
+            model: usedModel,
+            inputs,
+            sampleEvent: null,
+          },
         };
       }
       const sender = [sample.fromName?.trim(), sample.fromAddress ? `<${sample.fromAddress}>` : '']
@@ -405,6 +500,7 @@ export async function executeDryRun(sql, env, automation, now, report) {
         receivedAt: sample.receivedAt ? new Date(sample.receivedAt).toISOString() : '',
       };
       instruction = buildEventInstruction(instruction, sample);
+      effectiveInstruction = instruction;
     }
 
     const mcp = await loadMcpTools(
@@ -435,6 +531,7 @@ export async function executeDryRun(sql, env, automation, now, report) {
       logTool: (entry) => logs.push(entry),
       onPlannedAction: (action) => plannedActions.push(action),
     });
+    usedModel = answer.model;
     outcome = { status: answer.succeeded ? 'succeeded' : 'failed', summary: answer.summary };
     output = answer.output;
     if (outcome.status === 'succeeded' && automation.id && automation.id !== 'draft') {
@@ -453,12 +550,24 @@ export async function executeDryRun(sql, env, automation, now, report) {
   }
 
   const { cleanSummary, cleanOutput } = formatOutcomeText(outcome.summary, output);
+  const dryRunEvent = sampleEvent
+    ? { type: 'email_received', ...sampleEvent }
+    : sampleChainRun
+      ? { type: 'automation_succeeded', ...sampleChainRun }
+      : undefined;
+  const inputs = buildRunInputs(automation, {
+    trigger: 'dry_run',
+    timeZone,
+    instruction: effectiveInstruction,
+    event: dryRunEvent,
+  });
   console.log(
     JSON.stringify({
       event: 'automation_dry_run',
       durationMs: Date.now() - started,
       handler: automation.handler,
       status: outcome.status,
+      model: usedModel,
       plannedActions: plannedActions.length,
     }),
   );
@@ -466,10 +575,13 @@ export async function executeDryRun(sql, env, automation, now, report) {
     status: outcome.status,
     summary: cleanSummary,
     finishedAt: new Date().toISOString(),
+    model: usedModel,
     details: {
       output: cleanOutput,
       logs,
       plannedActions,
+      model: usedModel,
+      inputs,
       ...(sampleEvent !== undefined ? { sampleEvent } : {}),
       ...(sampleChainRun !== undefined ? { sampleChainRun } : {}),
       ...(chainedAutomations.length ? { chainedAutomations } : {}),

@@ -3,6 +3,7 @@ import {
   createAutomation,
   deleteAutomation,
   dryRunAutomation,
+  listAutomationRuns,
   listAutomations,
   listRuns,
   runAutomationNow,
@@ -618,6 +619,7 @@ describe('runAutomationNow', () => {
         startedAt: '2026-11-28T15:00:00.000Z',
         status: 'succeeded',
         summary: 'Moved 1 overdue task to today.',
+        model: 'gpt-6-luna',
       },
     });
     expect(sql.calls[0].text).toContain('a.instruction');
@@ -1040,5 +1042,46 @@ describe('listRuns', () => {
     expect(sql.calls[0].text).toMatch(
       /PARTITION BY recent\.automation_id[\s\S]*WHERE r\.place <= \?/,
     );
+    expect(sql.calls[0].text).toContain("to_jsonb(recent)->'details'->>'model' AS model");
+  });
+});
+
+describe('listAutomationRuns', () => {
+  test('answers with recent runs and details for one owned automation', async () => {
+    const rows = [
+      {
+        id: 'run-1',
+        automationId: ID,
+        automationName: 'Clean slate',
+        trigger: 'manual',
+        status: 'succeeded',
+        summary: 'Done.',
+        model: 'gpt-6-luna',
+        details: {
+          output: 'All good.',
+          model: 'gpt-6-luna',
+          inputs: { instruction: INSTRUCTION, trigger: 'manual', connections: ['Cookie'] },
+          logs: [{ tool: 'cookie_list_tasks', failed: false, input: { limit: 10 } }],
+        },
+      },
+    ];
+    const sql = createMockSql([rows]);
+
+    const response = await listAutomationRuns(sql, 'user-1', ID);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toEqual({ runs: rows });
+    expect(sql.calls[0].values).toEqual([ID, 'user-1', 10]);
+    expect(sql.calls[0].text).toContain("to_jsonb(r)->'details' AS details");
+  });
+
+  test('refuses a malformed automation id', async () => {
+    const sql = createMockSql();
+
+    const response = await listAutomationRuns(sql, 'user-1', 'not-a-uuid');
+
+    expect(response.status).toBe(400);
+    expect(sql.calls).toEqual([]);
   });
 });
