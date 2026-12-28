@@ -701,8 +701,8 @@ describe('dryRunAutomation', () => {
       },
     });
     expect(tasks.calls).toEqual([]);
-    // Only the SELECT for the automation and the read-only overdue count ran.
-    expect(sql.calls).toHaveLength(2);
+    // Only read-only SELECTs ran (automation lookup, overdue count, and chained automations check).
+    expect(sql.calls).toHaveLength(3);
     expect(sql.calls.every((q) => !/INSERT|UPDATE|DELETE/i.test(q.text))).toBe(true);
   });
 
@@ -863,6 +863,160 @@ describe('dryRunAutomation', () => {
       vi.fn(),
     );
     expect(response.status).toBe(404);
+  });
+
+  test('previews a chained automation using the source automation’s last successful run', async () => {
+    const sourceId = '22222222-2222-4222-8222-222222222222';
+    const sql = createMockSql([
+      [{ email: 'owner@example.com' }],
+      [{ id: sourceId, name: 'Extract invoice' }],
+      [
+        {
+          summary: 'Extracted invoice #88 (£920).',
+          output: 'Supplier: Acme\nAmount: £920',
+          finishedAt: '2026-11-28T09:00:00.000Z',
+        },
+      ],
+    ]);
+    const model = createResponsesApi([
+      {
+        status: 'completed',
+        output: [
+          modelToolCall('call_1', 'cookie_create_task', { content: 'Approve #88', priority: 2 }),
+        ],
+      },
+      modelAnswer({ succeeded: true, summary: 'Would create a high-priority approval task.' }),
+    ]);
+
+    const response = await dryRunAutomation(
+      sql,
+      'user-1',
+      {
+        name: 'Approve large invoices',
+        instruction: 'Create a high-priority task when amount exceeds £500.',
+        trigger: {
+          type: 'event',
+          event: 'automation_succeeded',
+          sourceAutomationId: sourceId,
+          timeZone: 'Europe/London',
+        },
+      },
+      { TASKS: createTasksService(), OPENAI_API_KEY: 'test-key', fetchImpl: model.fetchImpl },
+      NOW,
+      vi.fn(),
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      run: {
+        dryRun: true,
+        status: 'succeeded',
+        details: {
+          sampleChainRun: {
+            automationName: 'Extract invoice',
+            summary: 'Extracted invoice #88 (£920).',
+          },
+          plannedActions: [
+            { tool: 'cookie_create_task', arguments: { content: 'Approve #88', priority: 2 } },
+          ],
+        },
+      },
+    });
+    expect(model.requests[0].body.input[1].content).toContain('Extracted invoice #88 (£920).');
+  });
+});
+
+describe('automation chaining validation', () => {
+  const SOURCE_ID = '22222222-2222-4222-8222-222222222222';
+  const chainTrigger = {
+    type: 'event',
+    event: 'automation_succeeded',
+    sourceAutomationId: SOURCE_ID,
+    timeZone: 'Europe/London',
+  };
+
+  test('creates a chained automation with next_run_at NULL when source exists', async () => {
+    const created = {
+      id: ID,
+      name: 'Step 2',
+      handler: 'agent',
+      instruction: 'Follow up.',
+      trigger: chainTrigger,
+      enabled: true,
+      nextRunAt: null,
+      createdAt: NOW.toISOString(),
+      system: false,
+      mcpServers: [],
+      useCookieMcp: true,
+    };
+    const sql = createMockSql([
+      [], // advisory lock
+      [{ id: SOURCE_ID, trigger: TRIGGER }], // validateChainTarget
+      [{ count: 1 }], // count
+      [created], // insert
+    ]);
+
+    const response = await createAutomation(
+      sql,
+      'user-1',
+      { name: 'Step 2', instruction: 'Follow up.', trigger: chainTrigger },
+      NOW,
+    );
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ automation: created });
+    expect(sql.calls[3].values).toContain(null);
+  });
+
+  test('refuses self-chaining, missing sources, and cycles', async () => {
+    const selfSql = createMockSql([[{ trigger: TRIGGER, enabled: true, nextRunAt: NOW }]]);
+    const selfResp = await updateAutomation(
+      selfSql,
+      'user-1',
+      { id: ID, trigger: { ...chainTrigger, sourceAutomationId: ID } },
+      NOW,
+    );
+    expect(selfResp.status).toBe(400);
+    expect(await selfResp.json()).toEqual({ error: 'An automation cannot trigger itself' });
+
+    const missingSql = createMockSql([[], []]);
+    const missingResp = await createAutomation(
+      missingSql,
+      'user-1',
+      { name: 'Step 2', instruction: 'Follow up.', trigger: chainTrigger },
+      NOW,
+    );
+    expect(missingResp.status).toBe(400);
+    expect(await missingResp.json()).toEqual({
+      error: 'The selected automation could not be found',
+    });
+
+    // Cycle: SOURCE_ID already chains after ID, now updating ID to chain after SOURCE_ID.
+    const cycleSql = createMockSql([
+      [{ trigger: TRIGGER, enabled: true, nextRunAt: NOW }],
+      [
+        { id: ID, trigger: TRIGGER },
+        {
+          id: SOURCE_ID,
+          trigger: {
+            type: 'event',
+            event: 'automation_succeeded',
+            sourceAutomationId: ID,
+            timeZone: 'Europe/London',
+          },
+        },
+      ],
+    ]);
+    const cycleResp = await updateAutomation(
+      cycleSql,
+      'user-1',
+      { id: ID, trigger: chainTrigger },
+      NOW,
+    );
+    expect(cycleResp.status).toBe(400);
+    expect(await cycleResp.json()).toEqual({
+      error: 'That would create a loop between automations',
+    });
   });
 });
 

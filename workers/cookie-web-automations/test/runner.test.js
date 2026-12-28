@@ -206,9 +206,11 @@ describe('runDueAutomations', () => {
     const sql = createMockSql([
       ...START,
       ...claim(AUTOMATION, 'run-1'),
-      [],
+      [], // settle run-1
+      [], // no chained automations for automation-1
       ...claim(second, 'run-2'),
-      [],
+      [], // settle run-2
+      [], // no chained automations for automation-2
       [],
     ]);
     const model = createResponsesApi();
@@ -259,7 +261,7 @@ describe('runDueAutomations', () => {
       'Move every overdue task to today.',
       'Rebuild AI Today.',
     ]);
-    expect(sql.calls.at(-3).values).toEqual([
+    expect(sql.calls.at(-4).values).toEqual([
       'succeeded',
       'Done.',
       { output: '', logs: [] },
@@ -618,5 +620,139 @@ describe('executeRun', () => {
       },
       'run-1',
     ]);
+  });
+
+  test('chains into a second automation when the first finishes successfully', async () => {
+    const parentId = '11111111-1111-4111-8111-111111111111';
+    const childId = '22222222-2222-4222-8222-222222222222';
+    const childAutomation = {
+      id: childId,
+      name: 'Notify finance',
+      userId: 'user-1',
+      email: 'owner@example.com',
+      handler: 'agent',
+      instruction: 'Create a high-priority task for the extracted invoice.',
+      trigger: {
+        type: 'event',
+        event: 'automation_succeeded',
+        sourceAutomationId: parentId,
+        timeZone: 'Europe/London',
+      },
+      mcpServers: [],
+      useCookieMcp: true,
+    };
+    const sql = createMockSql([
+      [], // settle run-1
+      [childAutomation], // listChainedAutomations finds child
+      [{ event_key: 'run:run-1' }], // automation_events dedupe insert
+      [{ id: 'run-2' }], // automation_runs insert for child
+      [], // settle run-2
+      [], // no further chained automations for child
+    ]);
+    const model = createResponsesApi([
+      modelAnswer({
+        succeeded: true,
+        summary: 'Extracted invoice #99 (£750).',
+        output: 'Supplier: Acme Ltd\nAmount: £750',
+      }),
+      modelAnswer({ succeeded: true, summary: 'Created high-priority task.' }),
+    ]);
+
+    const outcome = await executeRun(
+      sql,
+      runnerEnv(createTasksService(), model),
+      { ...AUTOMATION, id: parentId, name: 'Extract invoice' },
+      'run-1',
+      NOW,
+      vi.fn(),
+    );
+
+    expect(outcome).toEqual({ status: 'succeeded', summary: 'Extracted invoice #99 (£750).' });
+    expect(model.requests).toHaveLength(2);
+    expect(taskOf(model.requests[1])).toContain(
+      'Trigger event: automation “Extract invoice” finished successfully.',
+    );
+    expect(taskOf(model.requests[1])).toContain('Extracted invoice #99 (£750).');
+    expect(taskOf(model.requests[1])).toContain('Supplier: Acme Ltd');
+    expect(taskOf(model.requests[1])).toContain(
+      'Create a high-priority task for the extracted invoice.',
+    );
+  });
+
+  test('dispatches chained automations via AUTOMATION_WORKFLOW when bound', async () => {
+    const parentId = '11111111-1111-4111-8111-111111111111';
+    const childId = '22222222-2222-4222-8222-222222222222';
+    const childAutomation = {
+      id: childId,
+      name: 'Step two',
+      userId: 'user-1',
+      email: 'owner@example.com',
+      handler: 'agent',
+      instruction: 'Follow up.',
+      trigger: {
+        type: 'event',
+        event: 'automation_succeeded',
+        sourceAutomationId: parentId,
+        timeZone: 'Europe/London',
+      },
+      mcpServers: [],
+      useCookieMcp: true,
+    };
+    const sql = createMockSql([
+      [], // settle run-1
+      [childAutomation],
+      [{ event_key: 'run:run-1' }],
+      [{ id: 'run-child-1' }],
+    ]);
+    const create = vi.fn(async () => ({ id: 'run-child-1' }));
+    const model = createResponsesApi([modelAnswer({ succeeded: true, summary: 'Step 1 done.' })]);
+
+    await executeRun(
+      sql,
+      {
+        ...runnerEnv(createTasksService(), model),
+        AUTOMATION_WORKFLOW: { create },
+      },
+      { ...AUTOMATION, id: parentId, name: 'Step one' },
+      'run-1',
+      NOW,
+      vi.fn(),
+    );
+
+    expect(create).toHaveBeenCalledWith({
+      id: 'run-child-1',
+      params: expect.objectContaining({
+        runId: 'run-child-1',
+        chainDepth: 1,
+        automation: expect.objectContaining({ id: childId }),
+      }),
+    });
+  });
+
+  test('does not trigger chained automations when the first automation fails or depth limit is reached', async () => {
+    const failedSql = createMockSql([[]]);
+    const failedModel = createResponsesApi([modelAnswer({ succeeded: false, summary: 'Failed.' })]);
+    await executeRun(
+      failedSql,
+      runnerEnv(createTasksService(), failedModel),
+      { ...AUTOMATION, name: 'Step one' },
+      'run-1',
+      NOW,
+      vi.fn(),
+    );
+    expect(failedSql.calls).toHaveLength(1);
+
+    const deepSql = createMockSql([[]]);
+    const deepModel = createResponsesApi([modelAnswer({ succeeded: true, summary: 'Done.' })]);
+    await executeRun(
+      deepSql,
+      runnerEnv(createTasksService(), deepModel),
+      { ...AUTOMATION, name: 'Deep step' },
+      'run-deep',
+      NOW,
+      vi.fn(),
+      5,
+    );
+    expect(deepSql.calls).toHaveLength(1);
   });
 });

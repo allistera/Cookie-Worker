@@ -163,4 +163,73 @@ describe('executeWorkflowRun', () => {
     });
     expect(steps.map((s) => s.name)).toEqual(['prepare', 'record-outcome']);
   });
+
+  test('dispatches chained automations via AUTOMATION_WORKFLOW when a workflow run succeeds', async () => {
+    const parentId = '11111111-1111-4111-8111-111111111111';
+    const childId = '22222222-2222-4222-8222-222222222222';
+    const childRow = {
+      id: childId,
+      name: 'Follow up',
+      userId: 'user-1',
+      email: 'owner@example.com',
+      handler: 'agent',
+      instruction: 'Notify owner.',
+      trigger: {
+        type: 'event',
+        event: 'automation_succeeded',
+        sourceAutomationId: parentId,
+        timeZone: 'Europe/London',
+      },
+      mcpServers: [],
+      useCookieMcp: true,
+    };
+    let openCount = 0;
+    const openSql = vi.fn(() => {
+      openCount += 1;
+      if (openCount === 1) return createMockSql([[]]); // prepare
+      return createMockSql([
+        [], // settleRun
+        [childRow], // listChainedAutomations
+        [{ name: 'First job' }], // parent name lookup
+        [{ event_key: 'run:run-chain-1' }], // dedupe
+        [{ id: 'run-child-2' }], // insert child run
+      ]);
+    });
+    const closeSql = vi.fn(async () => undefined);
+    const createWorkflow = vi.fn(async () => ({ id: 'run-child-2' }));
+    const model = createResponsesApi([
+      modelAnswer({ succeeded: true, summary: 'First finished.', output: 'Report data' }),
+    ]);
+    const { step } = stubStep();
+
+    const outcome = await executeWorkflowRun(
+      {
+        automation: { ...AUTOMATION, id: parentId },
+        runId: 'run-chain-1',
+        scheduledAt: '2026-11-28T00:00:00Z',
+      },
+      {
+        HYPERDRIVE: { connectionString: 'postgres://stub' },
+        TASKS: createTasksService(),
+        OPENAI_API_KEY: 'test-key',
+        AUTOMATION_WORKFLOW: { create: createWorkflow },
+        fetchImpl: model.fetchImpl,
+      },
+      step,
+      { createSql: /** @type {any} */ (openSql), endSql: closeSql },
+    );
+
+    expect(outcome).toEqual({ status: 'succeeded', summary: 'First finished.' });
+    expect(createWorkflow).toHaveBeenCalledWith({
+      id: 'run-child-2',
+      params: expect.objectContaining({
+        runId: 'run-child-2',
+        chainDepth: 1,
+        automation: expect.objectContaining({
+          id: childId,
+          instruction: expect.stringContaining('Report data'),
+        }),
+      }),
+    });
+  });
 });
