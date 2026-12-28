@@ -21,11 +21,15 @@ import { zoneFormatter } from '../../../shared/wallClock.js';
 
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const TIME = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_EXPRESSION_LENGTH = 100;
+export const MAX_CHAIN_DEPTH = 5;
 
 /**
  * @typedef {{type: 'cron', expression: string, timeZone: string}} CronTrigger
- * @typedef {{type: 'event', event: 'email_received', timeZone: string, from?: string, subject?: string, label?: string}} EventTrigger
+ * @typedef {{type: 'event', event: 'email_received', timeZone: string, from?: string, subject?: string, label?: string}} EmailEventTrigger
+ * @typedef {{type: 'event', event: 'automation_succeeded', sourceAutomationId: string, timeZone: string}} ChainEventTrigger
+ * @typedef {EmailEventTrigger | ChainEventTrigger} EventTrigger
  * @typedef {CronTrigger | EventTrigger} Trigger
  * @typedef {{
  *   minute: number, hours: number[], daysOfMonth: Set<number>, months: Set<number>,
@@ -33,7 +37,7 @@ const MAX_EXPRESSION_LENGTH = 100;
  * }} Cron
  */
 
-const EVENT_TYPES = new Set(['email_received']);
+const EVENT_TYPES = new Set(['email_received', 'automation_succeeded']);
 const MAX_FILTER_LENGTH = 200;
 const MAX_LABEL_FILTER_LENGTH = 100;
 
@@ -42,6 +46,11 @@ export function isEventTrigger(trigger) {
   return Boolean(
     trigger && typeof trigger === 'object' && /** @type {any} */ (trigger).type === 'event',
   );
+}
+
+/** @param {unknown} trigger @returns {trigger is ChainEventTrigger} */
+export function isChainTrigger(trigger) {
+  return isEventTrigger(trigger) && trigger.event === 'automation_succeeded';
 }
 
 /** @param {unknown} value @param {number} max */
@@ -250,12 +259,27 @@ export function normalizeTrigger(input) {
     }
     const event = typeof input.event === 'string' ? input.event.trim() : '';
     if (!EVENT_TYPES.has(event)) {
-      throw new TriggerError('trigger.event must be email_received');
+      throw new TriggerError('trigger.event must be email_received or automation_succeeded');
+    }
+    if (event === 'automation_succeeded') {
+      const sourceAutomationId =
+        typeof input.sourceAutomationId === 'string' ? input.sourceAutomationId.trim() : '';
+      if (!UUID.test(sourceAutomationId)) {
+        throw new TriggerError('Choose the automation that triggers this one');
+      }
+      /** @type {ChainEventTrigger} */
+      const trigger = {
+        type: 'event',
+        event: 'automation_succeeded',
+        sourceAutomationId,
+        timeZone,
+      };
+      return trigger;
     }
     const from = cleanFilter(input.from, MAX_FILTER_LENGTH);
     const subject = cleanFilter(input.subject, MAX_FILTER_LENGTH);
     const label = cleanFilter(input.label, MAX_LABEL_FILTER_LENGTH);
-    /** @type {EventTrigger} */
+    /** @type {EmailEventTrigger} */
     const trigger = {
       type: 'event',
       event: 'email_received',

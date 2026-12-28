@@ -13,14 +13,24 @@
 import { configureOpenAi } from '../../../shared/openai.js';
 import { runAgent } from './agent.js';
 import {
+  buildChainInstruction,
   buildEventInstruction,
+  claimChainedRuns,
   claimNextEventRun,
+  findSampleChainRun,
   findSampleEventEmail,
+  listChainedAutomations,
   pruneOldEvents,
 } from './eventTriggers.js';
 import { RunError } from './jobTools.js';
 import { loadMcpTools } from './mcpTools.js';
-import { isEventTrigger, nextRunAt, normalizeTrigger } from './schedule.js';
+import {
+  isChainTrigger,
+  isEventTrigger,
+  MAX_CHAIN_DEPTH,
+  nextRunAt,
+  normalizeTrigger,
+} from './schedule.js';
 import { syncSystemAutomations } from './systemAutomations.js';
 
 // How many automations one tick runs, oldest due first; the rest wait for
@@ -42,7 +52,7 @@ const MAX_OUTPUT_LENGTH = 8000;
  *   publicRequest?: import('./mcpClient.js').PublicRequest,
  * }} RunnerEnv
  * @typedef {{
- *   id: string, userId: string, email: string, dueAt?: Date | string, handler: string, instruction: string,
+ *   id: string, name?: string, userId: string, email: string, dueAt?: Date | string, handler: string, instruction: string,
  *   trigger: unknown, mcpServers?: unknown, useCookieMcp?: boolean,
  * }} RunnableAutomation
  * @typedef {(operation: string, error: unknown, extra?: Record<string, unknown>) => void} Report
@@ -100,13 +110,16 @@ export async function settleRun(sql, runId, outcome, output, logs, startedAt, ha
  * @param {RunnableAutomation} automation
  * @param {string} runId
  * @param {Date} now
+ * @param {number} [chainDepth]
  */
-function workflowParams(automation, runId, now) {
+function workflowParams(automation, runId, now, chainDepth = 0) {
   return {
     runId,
     scheduledAt: now.toISOString(),
+    ...(chainDepth > 0 ? { chainDepth } : {}),
     automation: {
       id: automation.id,
+      ...(automation.name ? { name: automation.name } : {}),
       userId: automation.userId,
       email: automation.email,
       handler: automation.handler,
@@ -127,6 +140,76 @@ function workflowParams(automation, runId, now) {
 }
 
 /**
+ * Claims and dispatches any enabled automations chained after a succeeded run.
+ * Uses Cloudflare Workflows when bound so chained runs execute durably in the
+ * background; otherwise executes inline (up to MAX_CHAIN_DEPTH).
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {RunnerEnv} env
+ * @param {RunnableAutomation} parent
+ * @param {string} parentRunId
+ * @param {{status: 'succeeded' | 'failed', summary: string}} outcome
+ * @param {string} output
+ * @param {Date} now
+ * @param {Report} report
+ * @param {number} [chainDepth]
+ * @returns {Promise<number>}
+ */
+export async function dispatchChainedRuns(
+  sql,
+  env,
+  parent,
+  parentRunId,
+  outcome,
+  output,
+  now,
+  report,
+  chainDepth = 0,
+) {
+  if (outcome.status !== 'succeeded' || chainDepth >= MAX_CHAIN_DEPTH || !parent.id) {
+    return 0;
+  }
+  const claimed = await claimChainedRuns(sql, parent, parentRunId, outcome, output);
+  if (!claimed.length) return 0;
+
+  for (const { automation: child, runId: childRunId } of claimed) {
+    if (env.AUTOMATION_WORKFLOW) {
+      try {
+        await env.AUTOMATION_WORKFLOW.create({
+          id: childRunId,
+          params: workflowParams(child, childRunId, now, chainDepth + 1),
+        });
+        console.log(
+          JSON.stringify({
+            event: 'automation_chain_dispatched',
+            parentId: parent.id,
+            childId: child.id,
+            runId: childRunId,
+            chainDepth: chainDepth + 1,
+          }),
+        );
+      } catch (error) {
+        report('workflow_start', error, { handler: child.handler });
+        await settleRun(
+          sql,
+          childRunId,
+          { status: 'failed', summary: 'The run could not be started.' },
+          '',
+          [],
+          Date.now(),
+          child.handler,
+        ).catch((settleError) => report('run_outcome', settleError, { handler: child.handler }));
+      }
+      continue;
+    }
+    await executeRun(sql, env, child, childRunId, now, report, chainDepth + 1).catch((error) =>
+      report('run_outcome', error, { handler: child.handler }),
+    );
+  }
+  return claimed.length;
+}
+
+/**
  * Runs one claimed automation and settles its run row. A failure of the run,
  * or the model's own word that the task was not done, becomes the run's
  * outcome; only a failure to write that outcome throws.
@@ -137,9 +220,10 @@ function workflowParams(automation, runId, now) {
  * @param {string} runId
  * @param {Date} now
  * @param {Report} report
+ * @param {number} [chainDepth]
  * @returns {Promise<{status: 'succeeded' | 'failed', summary: string}>}
  */
-export async function executeRun(sql, env, automation, runId, now, report) {
+export async function executeRun(sql, env, automation, runId, now, report, chainDepth = 0) {
   /** @type {{status: 'succeeded' | 'failed', summary: string}} */
   let outcome;
   const started = Date.now();
@@ -197,7 +281,21 @@ export async function executeRun(sql, env, automation, runId, now, report) {
       summary: error instanceof RunError ? error.message : 'The run failed.',
     };
   }
-  return settleRun(sql, runId, outcome, output, logs, started, automation.handler);
+  const settled = await settleRun(sql, runId, outcome, output, logs, started, automation.handler);
+  if (settled.status === 'succeeded') {
+    await dispatchChainedRuns(
+      sql,
+      env,
+      automation,
+      runId,
+      settled,
+      output,
+      now,
+      report,
+      chainDepth,
+    ).catch((error) => report('chain_dispatch', error, { handler: automation.handler }));
+  }
+  return settled;
 }
 
 /**
@@ -219,6 +317,8 @@ export async function executeRun(sql, env, automation, runId, now, report) {
  *     logs: import('./agent.js').ToolLog[],
  *     plannedActions: import('./tools.js').PlannedAction[],
  *     sampleEvent?: {messageId: string, from: string, subject: string, receivedAt: string} | null,
+ *     sampleChainRun?: {automationName: string, summary: string, finishedAt: string} | null,
+ *     chainedAutomations?: {id: string, name: string}[],
  *   },
  * }>}
  */
@@ -233,6 +333,10 @@ export async function executeDryRun(sql, env, automation, now, report) {
   const plannedActions = [];
   /** @type {{messageId: string, from: string, subject: string, receivedAt: string} | null | undefined} */
   let sampleEvent;
+  /** @type {{automationName: string, summary: string, finishedAt: string} | null | undefined} */
+  let sampleChainRun;
+  /** @type {{id: string, name: string}[]} */
+  let chainedAutomations = [];
 
   try {
     let instruction = String(automation.instruction ?? '').trim();
@@ -249,7 +353,39 @@ export async function executeDryRun(sql, env, automation, now, report) {
       throw new RunError('Its schedule could not be read. Set it again in its settings.');
     }
 
-    if (isEventTrigger(normalized)) {
+    if (isChainTrigger(normalized)) {
+      const source = await findSampleChainRun(
+        sql,
+        automation.userId,
+        normalized.sourceAutomationId,
+      );
+      if (!source) {
+        throw new RunError('The automation that triggers this one could not be found.');
+      }
+      if (source.lastRun) {
+        sampleChainRun = {
+          automationName: source.automationName,
+          summary: source.lastRun.summary,
+          finishedAt: source.lastRun.finishedAt,
+        };
+        instruction = buildChainInstruction(instruction, {
+          automationName: source.automationName,
+          summary: source.lastRun.summary,
+          output: source.lastRun.output,
+        });
+      } else {
+        sampleChainRun = {
+          automationName: source.automationName,
+          summary: '',
+          finishedAt: '',
+        };
+        instruction = buildChainInstruction(instruction, {
+          automationName: source.automationName,
+          summary: 'No previous successful run yet (dry-run preview).',
+          output: '',
+        });
+      }
+    } else if (isEventTrigger(normalized)) {
       const sample = await findSampleEventEmail(sql, automation.userId, normalized, now);
       if (!sample) {
         return {
@@ -301,6 +437,13 @@ export async function executeDryRun(sql, env, automation, now, report) {
     });
     outcome = { status: answer.succeeded ? 'succeeded' : 'failed', summary: answer.summary };
     output = answer.output;
+    if (outcome.status === 'succeeded' && automation.id && automation.id !== 'draft') {
+      const next = await listChainedAutomations(sql, automation.userId, automation.id);
+      chainedAutomations = next.map((row) => ({
+        id: String(row.id),
+        name: String(row.name ?? ''),
+      }));
+    }
   } catch (error) {
     if (!(error instanceof RunError)) report('dry_run', error, { handler: automation.handler });
     outcome = {
@@ -328,6 +471,8 @@ export async function executeDryRun(sql, env, automation, now, report) {
       logs,
       plannedActions,
       ...(sampleEvent !== undefined ? { sampleEvent } : {}),
+      ...(sampleChainRun !== undefined ? { sampleChainRun } : {}),
+      ...(chainedAutomations.length ? { chainedAutomations } : {}),
     },
   };
 }
@@ -346,7 +491,7 @@ async function claimNext(sql, now, report) {
   /** @type {any} */
   const claim = await sql.begin(async (tx) => {
     const [row] = await tx`
-      SELECT a.id, a.user_id AS "userId", lower(u.email) AS email, a.handler, a.instruction,
+      SELECT a.id, a.name, a.user_id AS "userId", lower(u.email) AS email, a.handler, a.instruction,
              a.next_run_at AS "dueAt", a.trigger, a.mcp_servers AS "mcpServers",
              COALESCE((to_jsonb(a)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
       FROM automations a JOIN users u ON u.id = a.user_id

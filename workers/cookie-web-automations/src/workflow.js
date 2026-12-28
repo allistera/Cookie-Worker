@@ -14,7 +14,7 @@ import { resolveSecrets } from '../../../shared/secrets.js';
 import { isInterrupted, runAgent } from './agent.js';
 import { RunError } from './jobTools.js';
 import { loadMcpTools } from './mcpTools.js';
-import { settleRun } from './runner.js';
+import { dispatchChainedRuns, settleRun } from './runner.js';
 import { normalizeTrigger } from './schedule.js';
 import { captureHandledException } from './sentry.js';
 import { callTool, toolDefinitions } from './tools.js';
@@ -50,6 +50,7 @@ export async function executeWorkflowRun(payload, env, step, deps = {}) {
   const openSql = deps.createSql ?? createSql;
   const closeSql = deps.endSql ?? endSql;
   const { automation, runId, scheduledAt } = payload;
+  const chainDepth = Number(payload?.chainDepth ?? 0) || 0;
   const now = new Date(scheduledAt);
   const started = Date.now();
   /** @type {import('./agent.js').ToolLog[]} */
@@ -206,7 +207,29 @@ export async function executeWorkflowRun(payload, env, step, deps = {}) {
   return step.do('record-outcome', DB_STEP_RETRY, async () => {
     const sql = openSql(env.HYPERDRIVE.connectionString);
     try {
-      return await settleRun(sql, runId, outcome, output, logs, started, automation?.handler ?? '');
+      const settled = await settleRun(
+        sql,
+        runId,
+        outcome,
+        output,
+        logs,
+        started,
+        automation?.handler ?? '',
+      );
+      if (settled.status === 'succeeded' && automation?.id) {
+        await dispatchChainedRuns(
+          sql,
+          env,
+          automation,
+          runId,
+          settled,
+          output,
+          now,
+          report,
+          chainDepth,
+        ).catch((error) => report('chain_dispatch', error, { handler: automation?.handler }));
+      }
+      return settled;
     } finally {
       await closeSql(sql);
     }

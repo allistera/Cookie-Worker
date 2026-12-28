@@ -20,7 +20,14 @@
 
 import { MCP_SERVERS } from './mcpServers.js';
 import { executeDryRun, executeRun } from './runner.js';
-import { isEventTrigger, nextRunAt, normalizeTrigger, TriggerError } from './schedule.js';
+import {
+  isChainTrigger,
+  isEventTrigger,
+  MAX_CHAIN_DEPTH,
+  nextRunAt,
+  normalizeTrigger,
+  TriggerError,
+} from './schedule.js';
 import { syncSystemAutomations } from './systemAutomations.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -80,6 +87,67 @@ async function setEventCursor(tx, id, userId, cursor) {
     UPDATE automations SET event_cursor_at = ${cursor}
     WHERE id = ${id} AND user_id = ${userId}
   `;
+}
+
+/**
+ * Verifies that a chained automation's source belongs to the same user, does
+ * not create a cycle (including self-chaining), and stays within MAX_CHAIN_DEPTH.
+ *
+ * @param {import('postgres').TransactionSql} tx
+ * @param {string} userId
+ * @param {string | null} selfId
+ * @param {string} sourceAutomationId
+ */
+async function validateChainTarget(tx, userId, selfId, sourceAutomationId) {
+  if (selfId && sourceAutomationId === selfId) {
+    throw new TriggerError('An automation cannot trigger itself');
+  }
+  const rows = await tx`
+    SELECT id, trigger FROM automations WHERE user_id = ${userId}
+  `;
+  /** @type {Map<string, any>} */
+  const byId = new Map(rows.map((row) => [String(row.id), row.trigger]));
+  if (!byId.has(sourceAutomationId)) {
+    throw new TriggerError('The selected automation could not be found');
+  }
+  // Walk upstream from sourceAutomationId to detect loops and excess depth.
+  const visited = new Set(selfId ? [selfId] : []);
+  /** @type {string | null} */
+  let current = sourceAutomationId;
+  let upstreamDepth = 0;
+  while (current) {
+    if (visited.has(current)) {
+      throw new TriggerError('That would create a loop between automations');
+    }
+    visited.add(current);
+    upstreamDepth += 1;
+    if (upstreamDepth > MAX_CHAIN_DEPTH) {
+      throw new TriggerError(`Automations can be chained at most ${MAX_CHAIN_DEPTH} steps deep`);
+    }
+    const trigger = byId.get(current);
+    current =
+      isChainTrigger(trigger) && typeof trigger.sourceAutomationId === 'string'
+        ? trigger.sourceAutomationId
+        : null;
+  }
+  // Also ensure existing downstream chains from selfId won't push total depth over the limit.
+  if (selfId) {
+    /** @param {string} id @param {number} depth @returns {number} */
+    const maxDownstream = (id, depth) => {
+      if (depth > MAX_CHAIN_DEPTH) return depth;
+      let deepest = depth;
+      for (const [candidateId, trigger] of byId.entries()) {
+        if (isChainTrigger(trigger) && trigger.sourceAutomationId === id) {
+          deepest = Math.max(deepest, maxDownstream(candidateId, depth + 1));
+        }
+      }
+      return deepest;
+    };
+    const downstreamDepth = maxDownstream(selfId, 0);
+    if (upstreamDepth + downstreamDepth > MAX_CHAIN_DEPTH) {
+      throw new TriggerError(`Automations can be chained at most ${MAX_CHAIN_DEPTH} steps deep`);
+    }
+  }
 }
 
 /** @param {import('postgres').TransactionSql} tx @param {string} id @param {string} userId @param {boolean} enabled */
@@ -162,14 +230,20 @@ export async function createAutomation(sql, userId, body, now) {
   // the account: two saves at once cannot both see room for the last one.
   // (Seeds 1 and 2 of this per-user lock belong to cookie-web-tasks.)
   /** @type {any} */
-  const automation = await sql.begin(async (tx) => {
-    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 3))`;
-    const [{ count }] = await tx`
+  let automation;
+  try {
+    automation = await sql.begin(async (tx) => {
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 3))`;
+      if (isChainTrigger(trigger)) {
+        await validateChainTarget(tx, userId, null, trigger.sourceAutomationId);
+      }
+      const [{ count }] = await tx`
     SELECT count(*)::int AS count FROM automations WHERE user_id = ${userId} AND NOT system
   `;
-    if (count >= MAX_AUTOMATIONS) return null;
-    const isEvent = isEventTrigger(trigger);
-    const [created] = await tx`
+      if (count >= MAX_AUTOMATIONS) return null;
+      const isEvent = isEventTrigger(trigger);
+      const isEmailEvent = isEvent && trigger.event === 'email_received';
+      const [created] = await tx`
     INSERT INTO automations (user_id, name, handler, instruction, trigger, next_run_at,
                              mcp_servers)
     VALUES (${userId}, ${name}, 'agent', ${instruction}, ${sql.json(trigger)},
@@ -179,13 +253,17 @@ export async function createAutomation(sql, userId, body, now) {
          mcp_servers AS "mcpServers",
          COALESCE((to_jsonb(automations)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
   `;
-    if (isEvent) await setEventCursor(tx, String(created.id), userId, now);
-    if (body.useCookieMcp === false) {
-      await setCookieAccess(tx, String(created.id), userId, false);
-      return { ...created, useCookieMcp: false };
-    }
-    return created;
-  });
+      if (isEmailEvent) await setEventCursor(tx, String(created.id), userId, now);
+      if (body.useCookieMcp === false) {
+        await setCookieAccess(tx, String(created.id), userId, false);
+        return { ...created, useCookieMcp: false };
+      }
+      return created;
+    });
+  } catch (error) {
+    if (error instanceof TriggerError) return refuse(error.message);
+    throw error;
+  }
   if (!automation) return refuse(`An account can have ${MAX_AUTOMATIONS} automations`, 409);
   return Response.json({ automation: present(automation) }, { status: 201 });
 }
@@ -247,22 +325,28 @@ export async function updateAutomation(sql, userId, body, now) {
         FOR UPDATE
       `;
       if (!existing) return null;
+      if (requested && isChainTrigger(requested)) {
+        await validateChainTarget(tx, userId, id, requested.sourceAutomationId);
+      }
       const enabled = hasEnabled ? body.enabled : Boolean(existing.enabled);
-      const wasEvent = isEventTrigger(existing.trigger);
-      const effectiveIsEvent = requested ? isEventTrigger(requested) : wasEvent;
+      const wasEmailEvent =
+        isEventTrigger(existing.trigger) && existing.trigger.event === 'email_received';
+      const effectiveTrigger = requested ?? existing.trigger;
+      const effectiveIsEvent = isEventTrigger(effectiveTrigger);
+      const effectiveIsEmailEvent = effectiveIsEvent && effectiveTrigger.event === 'email_received';
       // The next run is worked out afresh only when the schedule changes or
       // the automation is switched back on: from now, never from a time in
       // the past that the next tick would run at once. Event triggers keep
-      // next_run_at NULL and advance event_cursor_at to now on trigger change
-      // or re-enable so they never backfill old mail.
+      // next_run_at NULL and email triggers advance event_cursor_at to now on
+      // trigger change or re-enable so they never backfill old mail.
       let next = enabled && !effectiveIsEvent ? existing.nextRunAt : null;
       if (enabled && !effectiveIsEvent && (requested || !existing.enabled)) {
         next = nextRunAt(requested ?? normalizeTrigger(existing.trigger), now);
       }
       if (hasUseCookieMcp) await setCookieAccess(tx, id, userId, body.useCookieMcp);
-      if (effectiveIsEvent && (requested || !existing.enabled || !wasEvent)) {
+      if (effectiveIsEmailEvent && (requested || !existing.enabled || !wasEmailEvent)) {
         await setEventCursor(tx, id, userId, now);
-      } else if (!effectiveIsEvent && wasEvent) {
+      } else if (!effectiveIsEmailEvent && wasEmailEvent) {
         await setEventCursor(tx, id, userId, null);
       }
       const [updated] = await tx`
