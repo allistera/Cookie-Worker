@@ -4,6 +4,7 @@ import { createRouter } from '../../../shared/router.js';
 import {
   createAutomation,
   deleteAutomation,
+  dryRunAutomation,
   getRun,
   listAutomations,
   listRuns,
@@ -103,6 +104,9 @@ const router = createRouter(
     ),
     'POST /automations/run': withObject(({ sql, userId, env, report }, body, now) =>
       runAutomationNow(sql, userId, body, runnerEnv(env), now, report),
+    ),
+    'POST /automations/dry-run': withObject(({ sql, userId, env, report }, body, now) =>
+      dryRunAutomation(sql, userId, body, runnerEnv(env), now, report),
     ),
   }),
   { strict: true },

@@ -20,6 +20,7 @@ const MAX_DESCRIPTION_LENGTH = 1000;
  *   name: string,
  *   description: string,
  *   parameters: Record<string, unknown>,
+ *   readOnly?: boolean,
  *   call(args: unknown): Promise<{text: string, isError: boolean}>,
  * }} McpRunTool
  */
@@ -80,6 +81,7 @@ export async function loadMcpTools(sql, userId, serverIds, key, now, request) {
           schema && typeof schema === 'object' && !Array.isArray(schema)
             ? schema
             : { type: 'object', properties: {} },
+        readOnly: tool.annotations?.readOnlyHint === true,
         call: (args) => open.call(tool.name, args),
       });
     }

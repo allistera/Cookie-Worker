@@ -276,4 +276,66 @@ describe('runAgent', () => {
     expect(api.requests).toHaveLength(1);
     expect(tasks.calls).toEqual([]);
   });
+
+  test('runs in dryRun mode with preview instructions, simulated logs, and planned actions', async () => {
+    const api = createResponsesApi([
+      {
+        status: 'completed',
+        output: [
+          modelToolCall('call_1', 'cookie_list_projects'),
+          modelToolCall('call_2', 'cookie_create_task', {
+            content: 'Approve invoice',
+            priority: 2,
+          }),
+        ],
+      },
+      modelAnswer({
+        succeeded: true,
+        summary: 'Would create 1 high-priority task.',
+        output: 'Task: Approve invoice',
+      }),
+    ]);
+    const tasks = createTasksService(() => ({
+      status: 200,
+      body: { projects: [{ id: 'p-1', name: 'Finance' }] },
+    }));
+    /** @type {any[]} */
+    const logs = [];
+    /** @type {any[]} */
+    const plannedActions = [];
+
+    const outcome = await runAgent({
+      instruction: 'Check projects and create a task to approve invoice.',
+      context: {
+        sql: createMockSql(),
+        services: { TASKS: tasks },
+        identity,
+        timeZone: 'Europe/London',
+        now: NOW,
+        dryRun: true,
+      },
+      apiKey: 'test-key',
+      report: vi.fn(),
+      fetchImpl: api.fetchImpl,
+      logTool: (entry) => logs.push(entry),
+      onPlannedAction: (action) => plannedActions.push(action),
+    });
+
+    expect(outcome).toEqual({
+      succeeded: true,
+      summary: 'Would create 1 high-priority task.',
+      output: 'Task: Approve invoice',
+    });
+    expect(api.requests[0].body.input[0].content).toContain('DRY RUN');
+    // Only the read-only list call hit the Tasks service; create was simulated.
+    expect(tasks.calls).toHaveLength(1);
+    expect(tasks.calls[0].call).toEqual({ method: 'GET', path: '/projects', body: undefined });
+    expect(logs).toEqual([
+      { tool: 'cookie_list_projects', failed: false },
+      { tool: 'cookie_create_task', failed: false, simulated: true },
+    ]);
+    expect(plannedActions).toEqual([
+      { tool: 'cookie_create_task', arguments: { content: 'Approve invoice', priority: 2 } },
+    ]);
+  });
 });

@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from 'vitest';
 import {
   createAutomation,
   deleteAutomation,
+  dryRunAutomation,
   listAutomations,
   listRuns,
   runAutomationNow,
@@ -641,6 +642,227 @@ describe('runAutomationNow', () => {
     expect(response.status).toBe(404);
     expect(sql.calls).toHaveLength(1);
     expect(model.requests).toEqual([]);
+  });
+});
+
+describe('dryRunAutomation', () => {
+  test('previews a saved automation without writing to automation_runs or mutating tasks', async () => {
+    const sql = createMockSql([
+      [
+        {
+          id: ID,
+          name: 'Clean slate',
+          userId: 'user-1',
+          email: 'owner@example.com',
+          handler: 'agent',
+          instruction: INSTRUCTION,
+          trigger: TRIGGER,
+        },
+      ],
+      // Read-only count query from cookie_reschedule_overdue_tasks dryRunPreview
+      [{ mirrored: 0, own: 2 }],
+    ]);
+    const tasks = createTasksService();
+    const model = createResponsesApi([
+      { status: 'completed', output: [modelToolCall('call_1', 'cookie_reschedule_overdue_tasks')] },
+      modelAnswer({ succeeded: true, summary: 'Would move 2 overdue tasks to today.' }),
+    ]);
+
+    const response = await dryRunAutomation(
+      sql,
+      'user-1',
+      { id: ID },
+      { TASKS: tasks, OPENAI_API_KEY: 'test-key', fetchImpl: model.fetchImpl },
+      NOW,
+      vi.fn(),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toMatchObject({
+      run: {
+        dryRun: true,
+        automationId: ID,
+        automationName: 'Clean slate',
+        trigger: 'dry_run',
+        status: 'succeeded',
+        summary: 'Would move 2 overdue tasks to today.',
+        details: {
+          output: '',
+          logs: [{ tool: 'cookie_reschedule_overdue_tasks', failed: false, simulated: true }],
+          plannedActions: [
+            {
+              tool: 'cookie_reschedule_overdue_tasks',
+              arguments: {},
+              preview: 'Would move 2 overdue tasks to today (2026-11-28).',
+            },
+          ],
+        },
+      },
+    });
+    expect(tasks.calls).toEqual([]);
+    // Only the SELECT for the automation and the read-only overdue count ran.
+    expect(sql.calls).toHaveLength(2);
+    expect(sql.calls.every((q) => !/INSERT|UPDATE|DELETE/i.test(q.text))).toBe(true);
+  });
+
+  test('previews an unsaved draft without creating an automation', async () => {
+    const sql = createMockSql([[{ email: 'owner@example.com' }]]);
+    const tasks = createTasksService();
+    const model = createResponsesApi([
+      {
+        status: 'completed',
+        output: [modelToolCall('call_1', 'cookie_create_task', { content: 'Check invoice' })],
+      },
+      modelAnswer({ succeeded: true, summary: 'Would create 1 task: Check invoice.' }),
+    ]);
+
+    const response = await dryRunAutomation(
+      sql,
+      'user-1',
+      {
+        name: 'Invoice watcher',
+        instruction: 'Create a task to check the invoice.',
+        trigger: TRIGGER,
+      },
+      { TASKS: tasks, OPENAI_API_KEY: 'test-key', fetchImpl: model.fetchImpl },
+      NOW,
+      vi.fn(),
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      run: {
+        dryRun: true,
+        automationId: null,
+        automationName: 'Invoice watcher',
+        status: 'succeeded',
+        summary: 'Would create 1 task: Check invoice.',
+        details: {
+          plannedActions: [{ tool: 'cookie_create_task', arguments: { content: 'Check invoice' } }],
+        },
+      },
+    });
+    expect(tasks.calls).toEqual([]);
+    expect(sql.calls).toHaveLength(1);
+  });
+
+  test('tests an event-triggered automation against the most recent matching email', async () => {
+    const eventTrigger = {
+      type: 'event',
+      event: 'email_received',
+      from: 'billing@acme.test',
+      timeZone: 'Europe/London',
+    };
+    const sql = createMockSql([
+      [{ email: 'owner@example.com' }],
+      [
+        {
+          id: 'msg-42',
+          fromName: 'Acme Billing',
+          fromAddress: 'billing@acme.test',
+          subject: 'Invoice #99 for £750',
+          receivedAt: '2026-11-28T10:00:00.000Z',
+        },
+      ],
+    ]);
+    const model = createResponsesApi([
+      {
+        status: 'completed',
+        output: [
+          modelToolCall('call_1', 'cookie_create_task', {
+            content: 'Approve Acme Invoice #99 (£750)',
+            priority: 2,
+          }),
+        ],
+      },
+      modelAnswer({
+        succeeded: true,
+        summary: 'Would create a high-priority task for Invoice #99.',
+      }),
+    ]);
+
+    const response = await dryRunAutomation(
+      sql,
+      'user-1',
+      {
+        name: 'Supplier invoices',
+        instruction: 'If the invoice exceeds £500, create a high-priority task.',
+        trigger: eventTrigger,
+      },
+      { TASKS: createTasksService(), OPENAI_API_KEY: 'test-key', fetchImpl: model.fetchImpl },
+      NOW,
+      vi.fn(),
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      run: {
+        dryRun: true,
+        status: 'succeeded',
+        summary: 'Would create a high-priority task for Invoice #99.',
+        details: {
+          sampleEvent: {
+            messageId: 'msg-42',
+            from: 'Acme Billing <billing@acme.test>',
+            subject: 'Invoice #99 for £750',
+          },
+          plannedActions: [
+            {
+              tool: 'cookie_create_task',
+              arguments: { content: 'Approve Acme Invoice #99 (£750)', priority: 2 },
+            },
+          ],
+        },
+      },
+    });
+    expect(model.requests[0].body.input[1].content).toContain('Invoice #99 for £750');
+  });
+
+  test('reports when no recent email matches an event trigger without calling the model', async () => {
+    const sql = createMockSql([[{ email: 'owner@example.com' }], []]);
+    const model = createResponsesApi();
+
+    const response = await dryRunAutomation(
+      sql,
+      'user-1',
+      {
+        instruction: 'Extract the invoice.',
+        trigger: {
+          type: 'event',
+          event: 'email_received',
+          from: 'nobody@example.test',
+          timeZone: 'Europe/London',
+        },
+      },
+      { TASKS: createTasksService(), OPENAI_API_KEY: 'test-key', fetchImpl: model.fetchImpl },
+      NOW,
+      vi.fn(),
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      run: {
+        dryRun: true,
+        status: 'succeeded',
+        summary: 'No recent emails match this trigger filter, so nothing would run.',
+        details: { plannedActions: [], sampleEvent: null },
+      },
+    });
+    expect(model.requests).toEqual([]);
+  });
+
+  test('answers 404 when the requested automation does not exist', async () => {
+    const sql = createMockSql([[]]);
+    const response = await dryRunAutomation(
+      sql,
+      'user-1',
+      { id: ID },
+      { TASKS: createTasksService(), OPENAI_API_KEY: 'test-key' },
+      NOW,
+      vi.fn(),
+    );
+    expect(response.status).toBe(404);
   });
 });
 

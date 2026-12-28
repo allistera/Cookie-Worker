@@ -9,6 +9,8 @@
 //                                useCookieMcp?, mcpServers? }
 //   DELETE /automations        { id }
 //   POST   /automations/run    { id } — run it now and answer with the run
+//   POST   /automations/dry-run { id } | { name?, instruction, trigger, useCookieMcp?, mcpServers? }
+//                              — preview what it would do without changing anything
 //   GET    /automation-runs    the caller's latest runs, newest first
 //   GET    /automation-runs?id=…   the output and tool log of one owned run
 //
@@ -17,7 +19,7 @@
 // instead.
 
 import { MCP_SERVERS } from './mcpServers.js';
-import { executeRun } from './runner.js';
+import { executeDryRun, executeRun } from './runner.js';
 import { isEventTrigger, nextRunAt, normalizeTrigger, TriggerError } from './schedule.js';
 import { syncSystemAutomations } from './systemAutomations.js';
 
@@ -357,6 +359,86 @@ export async function runAutomationNow(sql, userId, body, env, now, report) {
       ...outcome,
     },
   });
+}
+
+/**
+ * Previews what an automation (either a saved one by `id`, or an unsaved draft
+ * payload from the Create/Settings form) would do without modifying any data
+ * or recording a run row.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {any} body
+ * @param {import('./runner.js').RunnerEnv} env
+ * @param {Date} now
+ * @param {import('./runner.js').Report} report
+ */
+export async function dryRunAutomation(sql, userId, body, env, now, report) {
+  /** @type {import('./runner.js').RunnableAutomation & {name: string}} */
+  let automation;
+  /** @type {string | null} */
+  let automationId = null;
+
+  if (Object.hasOwn(body, 'id') && body.id !== null && body.id !== undefined && body.id !== '') {
+    const id = typeof body.id === 'string' && UUID.test(body.id) ? body.id : null;
+    if (!id) return refuse('A valid automation id is required');
+    const [row] = await sql`
+      SELECT a.id, a.name, a.user_id AS "userId", lower(u.email) AS email, a.handler,
+             a.instruction, a.trigger, a.mcp_servers AS "mcpServers",
+             COALESCE((to_jsonb(a)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
+      FROM automations a JOIN users u ON u.id = a.user_id
+      WHERE a.id = ${id} AND a.user_id = ${userId}
+    `;
+    if (!row) return refuse('Automation not found', 404);
+    automationId = id;
+    automation = /** @type {any} */ (row);
+  } else {
+    const instruction = cleanInstruction(body.instruction);
+    if (!instruction) return refuse(INSTRUCTION_RULE);
+    const mcpServers = Object.hasOwn(body, 'mcpServers') ? cleanMcpServers(body.mcpServers) : [];
+    if (!mcpServers) return refuse(MCP_SERVERS_RULE);
+    if (Object.hasOwn(body, 'useCookieMcp') && typeof body.useCookieMcp !== 'boolean') {
+      return refuse(COOKIE_MCP_RULE);
+    }
+    let trigger;
+    try {
+      trigger = normalizeTrigger(body.trigger);
+    } catch (error) {
+      if (error instanceof TriggerError) return refuse(error.message);
+      throw error;
+    }
+    const [user] = await sql`
+      SELECT lower(email) AS email FROM users WHERE id = ${userId}
+    `;
+    if (!user) return refuse('User not found', 404);
+    automation = {
+      id: 'draft',
+      name: cleanName(body.name) || 'Draft automation',
+      userId,
+      email: String(user.email),
+      handler: 'agent',
+      instruction,
+      trigger,
+      mcpServers,
+      useCookieMcp: body.useCookieMcp ?? true,
+    };
+  }
+
+  const startedAt = now.toISOString();
+  const outcome = await executeDryRun(sql, env, automation, now, report);
+  return Response.json(
+    {
+      run: {
+        dryRun: true,
+        automationId,
+        automationName: automation.name,
+        trigger: 'dry_run',
+        startedAt,
+        ...outcome,
+      },
+    },
+    { headers: { 'Cache-Control': 'no-store' } },
+  );
 }
 
 /** @param {import('postgres').Sql} sql @param {string} userId */
