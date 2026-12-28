@@ -1,4 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
+import { createInternalEntrypoint } from '../../../shared/internal-entrypoint.js';
 import { InboxHubCore, pushInboxLocal } from './inboxHub.js';
 import worker from './worker.js';
 
@@ -55,11 +56,13 @@ export class InboxHub extends DurableObject {
 export class InboxInternal extends WorkerEntrypoint {
   /**
    * @param {string} userId
-   * @param {{ op: 'INSERT' | 'UPDATE' | 'DELETE' | 'REMINDER', event_id?: string | null }} payload
+   * @param {{ op: 'INSERT' | 'UPDATE' | 'DELETE' | 'REMINDER' | 'PUSH', event_id?: string | null }} payload
    */
   async push(userId, payload) {
     return pushInboxLocal(this.env, userId, payload);
   }
 }
+
+export const Internal = createInternalEntrypoint(worker);
 
 export default worker;

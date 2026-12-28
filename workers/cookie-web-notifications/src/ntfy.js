@@ -174,7 +174,7 @@ export function encodeHeaderValue(value) {
 }
 
 /**
- * @param {{topic: string, messageId: string, reminderPath?: string, subject?: string | null, bodyText?: string | null, title?: string | null, accessToken?: string | null}} notification
+ * @param {{topic: string, messageId: string, reminderPath?: string, clickPath?: string, tags?: string, subject?: string | null, bodyText?: string | null, title?: string | null, accessToken?: string | null}} notification
  * @param {{baseUrl?: string, fetchImpl?: typeof fetch, maxAttempts?: number, sleepImpl?: (milliseconds: number) => Promise<void>, canPublish?: () => Promise<boolean>}} [options]
  */
 export async function publishNtfy(notification, options = {}) {
@@ -216,13 +216,18 @@ export async function publishNtfy(notification, options = {}) {
                   ? 'white_check_mark'
                   : 'calendar',
               }
-            : {
-                'X-Click': `${COOKIE_ORIGIN}/inbox?open=${encodeURIComponent(notification.messageId)}`,
-                // Tapping the notification opens the web inbox (works for every ntfy
-                // client); this button opens the same email in the iOS app instead.
-                'X-Actions': `view, Open in Cookie app, ${IOS_APP_SCHEME}://inbox?open=${encodeURIComponent(notification.messageId)}, clear=true`,
-                'X-Tags': 'email',
-              }),
+            : notification.clickPath
+              ? {
+                  'X-Click': COOKIE_ORIGIN + notification.clickPath,
+                  'X-Tags': notification.tags || 'bell',
+                }
+              : {
+                  'X-Click': `${COOKIE_ORIGIN}/inbox?open=${encodeURIComponent(notification.messageId)}`,
+                  // Tapping the notification opens the web inbox (works for every ntfy
+                  // client); this button opens the same email in the iOS app instead.
+                  'X-Actions': `view, Open in Cookie app, ${IOS_APP_SCHEME}://inbox?open=${encodeURIComponent(notification.messageId)}, clear=true`,
+                  'X-Tags': 'email',
+                }),
           'X-Priority': 'default',
         },
         body,

@@ -39,6 +39,14 @@ const tasksCall = vi.fn(
 );
 const emailsCall = vi.fn(async () => ({ status: 200, body: { emails: [], nextCursor: null } }));
 const calendarCall = vi.fn(async () => ({ status: 200, body: { calendars: [] } }));
+const notificationsCall = vi.fn(async () => ({
+  status: 200,
+  body: {
+    sent: true,
+    ntfy: { attempted: true, sent: true },
+    browser: { queued: true, deliveredTabs: 1, eventId: 'ev-1' },
+  },
+}));
 const env = /** @type {any} */ ({
   HYPERDRIVE: { connectionString: 'postgres://stub' },
   AUTH0_DOMAIN: 'tenant.example.auth0.com',
@@ -47,6 +55,7 @@ const env = /** @type {any} */ ({
   TASKS: { call: tasksCall },
   EMAILS: { call: emailsCall },
   CALENDAR: { call: calendarCall },
+  NOTIFICATIONS: { call: notificationsCall },
   OPENAI_API_KEY: 'test-key',
 });
 const ID = '11111111-1111-4111-8111-111111111111';
@@ -251,6 +260,43 @@ describe('routing', () => {
       },
       { type: 'function_call_output', call_id: 'call_2', output: '{"calendars":[]}' },
     ]);
+  });
+
+  test('sends a push notification through the NOTIFICATIONS service binding during a run', async () => {
+    const model = createResponsesApi([
+      {
+        status: 'completed',
+        output: [
+          modelToolCall('call_1', 'cookie_send_push_notification', {
+            title: 'Eye break',
+            message: 'Look at something 20 feet away for 20 seconds.',
+          }),
+        ],
+      },
+      modelAnswer({ succeeded: true, summary: 'Sent an eye break push notification.' }),
+    ]);
+    vi.stubGlobal('fetch', model.fetchImpl);
+    mockQuery
+      .mockResolvedValueOnce([{ ...AUTOMATION, mcpServers: [] }])
+      .mockResolvedValueOnce([{ id: 'run-1', startedAt: '2026-11-28T15:00:00.000Z' }]);
+
+    const response = await send(request('/automations/run', { method: 'POST', json: { id: ID } }));
+
+    expect((await response.json()).run).toMatchObject({
+      status: 'succeeded',
+      summary: 'Sent an eye break push notification.',
+    });
+    expect(notificationsCall).toHaveBeenCalledWith(
+      { userId: 'user-1', email: 'owner@example.com' },
+      {
+        method: 'POST',
+        path: '/push',
+        body: {
+          title: 'Eye break',
+          body: 'Look at something 20 feet away for 20 seconds.',
+        },
+      },
+    );
   });
 
   test('keeps Cookie MCP tools unavailable when the automation turned Cookie off', async () => {

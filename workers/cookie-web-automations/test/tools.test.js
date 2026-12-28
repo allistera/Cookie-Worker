@@ -47,6 +47,7 @@ describe('the tools a run is given', () => {
         'cookie_save_draft',
         'cookie_list_scheduled',
         'cookie_create_document',
+        'cookie_send_push_notification',
       ]),
     );
   });
@@ -301,6 +302,30 @@ describe('dryRun mode in callTool', () => {
       dryRun: true,
       simulated: true,
       tool: 'cookie_create_task',
+    });
+  });
+
+  test('simulates cookie_send_push_notification without sending a push during a dry run', async () => {
+    const notifications = createTasksService();
+    const result = await callTool(
+      call('cookie_send_push_notification', {
+        title: 'Eye break',
+        message: 'Look 20 feet away.',
+      }),
+      {
+        ...context(createTasksService()),
+        services: { TASKS: createTasksService(), NOTIFICATIONS: notifications },
+        dryRun: true,
+      },
+      vi.fn(),
+    );
+
+    expect(notifications.calls).toEqual([]);
+    expect(result.failed).toBe(false);
+    expect(result.simulated).toBe(true);
+    expect(result.plannedAction).toEqual({
+      tool: 'cookie_send_push_notification',
+      arguments: { title: 'Eye break', message: 'Look 20 feet away.' },
     });
   });
 

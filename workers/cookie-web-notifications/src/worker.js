@@ -3,6 +3,7 @@ import { isAllowedOrigin } from '../../../shared/cors.js';
 import { createSql, endSql } from '../../../shared/db.js';
 import { createRouter } from '../../../shared/router.js';
 import { generateWsTicket, isValidWsTicket, isValidWsUserId } from './inboxHub.js';
+import { deliverAutomationPushes, handlePushEvent, sendPushNotification } from './push.js';
 import { browserReminder, deliverReminders, reminderSettings } from './reminders.js';
 import { handleNotificationEvent } from './notificationEvents.js';
 import {
@@ -104,6 +105,9 @@ const router = createRouter(
     },
     'POST /notification-event': async ({ sql, userId, body }) =>
       handleNotificationEvent(sql, userId, await body()),
+    'POST /push': async ({ sql, userId, ntfy, env, body }) =>
+      sendPushNotification(sql, userId, await body(), { ntfy, env }),
+    'POST /push-event': async ({ sql, userId, body }) => handlePushEvent(sql, userId, await body()),
   }),
   { strict: true },
 );
@@ -159,6 +163,7 @@ const { worker } = createApiWorker({
       ctx.waitUntil(
         Promise.allSettled([
           deliverReminders(sql, { tokenKey: env.NTFY_TOKEN_ENCRYPTION_KEY, env }),
+          deliverAutomationPushes(sql, env),
           deliverPendingNtfy(sql, {
             baseUrl: env.NTFY_BASE_URL || DEFAULT_BASE_URL,
             tokenKey: env.NTFY_TOKEN_ENCRYPTION_KEY,

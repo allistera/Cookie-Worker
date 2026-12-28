@@ -91,6 +91,7 @@ const EXPECTED_TOOLS = [
   'cookie_search_mail',
   'cookie_search_tasks',
   'cookie_send_email',
+  'cookie_send_push_notification',
   'cookie_update_document',
   'cookie_update_event',
   'cookie_update_label',

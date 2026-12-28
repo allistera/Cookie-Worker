@@ -46,11 +46,41 @@ export function safeCloseCode(code) {
 
 /**
  * Best-effort push directly to the local `INBOX_HUB` Durable Object binding
+ * inside `cookie-web-notifications`, returning how many connected sockets
+ * received the ping. Never throws.
+ *
+ * @param {any} env
+ * @param {string | null | undefined} userId
+ * @param {{ op: 'INSERT' | 'UPDATE' | 'DELETE' | 'REMINDER' | 'PUSH', event_id?: string | null }} payload
+ * @returns {Promise<number>}
+ */
+export async function pushInboxLocalCount(env, userId, payload) {
+  if (!env?.INBOX_HUB || !validId(userId)) return 0;
+  const normalized = normalizeInboxPayload(payload);
+  if (!normalized) return 0;
+  try {
+    const stub = env.INBOX_HUB.getByName(userId);
+    const delivered = await stub.broadcast(normalized);
+    return Number(delivered ?? 0);
+  } catch (err) {
+    console.log(
+      JSON.stringify({
+        event: 'inbox_local_push_failed',
+        op: normalized.op,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    return 0;
+  }
+}
+
+/**
+ * Best-effort push directly to the local `INBOX_HUB` Durable Object binding
  * inside `cookie-web-notifications`. Never throws.
  *
  * @param {any} env
  * @param {string | null | undefined} userId
- * @param {{ op: 'INSERT' | 'UPDATE' | 'DELETE' | 'REMINDER', event_id?: string | null }} payload
+ * @param {{ op: 'INSERT' | 'UPDATE' | 'DELETE' | 'REMINDER' | 'PUSH', event_id?: string | null }} payload
  * @returns {Promise<boolean>}
  */
 export async function pushInboxLocal(env, userId, payload) {
