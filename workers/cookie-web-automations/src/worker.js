@@ -13,7 +13,9 @@ import {
   updateAutomation,
 } from './automations.js';
 import {
+  createCustomServer,
   deleteConnection,
+  deleteCustomServer,
   finishOauth,
   getConnection,
   listConnections,
@@ -81,6 +83,12 @@ const router = createRouter(
     ),
     'DELETE /mcp-connections': withObject(({ sql, userId }, body) =>
       deleteConnection(sql, userId, body),
+    ),
+    'POST /mcp-connections/custom': withObject(({ sql, userId, env }, body, now) =>
+      createCustomServer(sql, userId, body, env, now),
+    ),
+    'DELETE /mcp-connections/custom': withObject(({ sql, userId }, body) =>
+      deleteCustomServer(sql, userId, body),
     ),
     'POST /mcp-connections/oauth/start': withObject(({ sql, userId, env, report }, body, now) =>
       startOauth(sql, userId, body, env, now, report),

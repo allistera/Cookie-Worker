@@ -65,6 +65,8 @@ export async function executeWorkflowRun(payload, env, step, deps = {}) {
   let usedModel = resolveModel(env.OPENAI_AUTOMATION_MODEL);
   /** @type {string | undefined} */
   let timeZone;
+  /** @type {string[]} */
+  let serverNames = [];
 
   try {
     configureOpenAi(env);
@@ -124,6 +126,7 @@ export async function executeWorkflowRun(payload, env, step, deps = {}) {
       outcome = { status: 'failed', summary: prepared.summary };
     } else {
       timeZone = prepared.timeZone;
+      serverNames = prepared.servers;
       const answer = await runAgent({
         instruction: prepared.instruction,
         context: {
@@ -209,7 +212,7 @@ export async function executeWorkflowRun(payload, env, step, deps = {}) {
     };
   }
 
-  const runInputs = buildRunInputs(automation ?? { instruction: '' }, { timeZone });
+  const runInputs = buildRunInputs(automation ?? { instruction: '' }, { timeZone, serverNames });
 
   return step.do('record-outcome', DB_STEP_RETRY, async () => {
     const sql = openSql(env.HYPERDRIVE.connectionString);

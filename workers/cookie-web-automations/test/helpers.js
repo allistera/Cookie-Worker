@@ -157,10 +157,12 @@ export const OAUTH_ENDPOINTS = {
 
 /**
  * An MCP server that wants an OAuth sign-in, with its authorization server:
- * it lists `tools` to a request carrying `token` and turns the rest away.
+ * it lists `tools` to a request carrying `token` (or any request when `token`
+ * is `null`) and turns the rest away.
  *
  * @param {{
- *   token?: string,
+ *   url?: string,
+ *   token?: string | null,
  *   tools?: unknown[],
  *   metadata?: Record<string, unknown> | null,
  *   tokens?: () => {status?: number, json?: unknown},
@@ -169,6 +171,7 @@ export const OAUTH_ENDPOINTS = {
  */
 export function createMcpServer(options = {}) {
   const {
+    url: serverUrl = MCP_URL,
     token = 'access-1',
     tools = [
       { name: 'find-tasks', description: 'Finds tasks.', annotations: { readOnlyHint: true } },
@@ -180,8 +183,8 @@ export function createMcpServer(options = {}) {
     call = ({ name }) => ({ content: [{ type: 'text', text: `${name} ran` }] }),
   } = options;
   return createPublicRequest(({ url, headers, body }) => {
-    if (url === MCP_URL) {
-      if (headers.Authorization !== `Bearer ${token}`) {
+    if (url === serverUrl) {
+      if (token !== null && headers.Authorization !== `Bearer ${token}`) {
         return {
           status: 401,
           headers: {

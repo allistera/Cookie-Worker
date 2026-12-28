@@ -1085,3 +1085,46 @@ describe('listAutomationRuns', () => {
     expect(sql.calls).toEqual([]);
   });
 });
+
+describe('custom MCP servers on automations', () => {
+  test('accepts owned custom MCP server ids and refuses unknown custom ids', async () => {
+    const customId = 'mcp_a1b2c3d4';
+    const created = {
+      id: ID,
+      name: 'Linear triage',
+      handler: 'agent',
+      instruction: INSTRUCTION,
+      trigger: TRIGGER,
+      enabled: true,
+      nextRunAt: NOW.toISOString(),
+      createdAt: NOW.toISOString(),
+      system: false,
+      mcpServers: [customId],
+      useCookieMcp: true,
+    };
+    const okSql = createMockSql([
+      [{ id: customId }], // verifyCustomMcpServers
+      [], // advisory lock
+      [{ count: 0 }], // count
+      [created], // insert
+    ]);
+
+    const okResp = await createAutomation(
+      okSql,
+      'user-1',
+      { name: 'Linear triage', instruction: INSTRUCTION, trigger: TRIGGER, mcpServers: [customId] },
+      NOW,
+    );
+    expect(okResp.status).toBe(201);
+    expect((await okResp.json()).automation.mcpServers).toEqual([customId]);
+
+    const badSql = createMockSql([[]]); // custom id not owned
+    const badResp = await createAutomation(
+      badSql,
+      'user-1',
+      { name: 'Linear triage', instruction: INSTRUCTION, trigger: TRIGGER, mcpServers: [customId] },
+      NOW,
+    );
+    expect(badResp.status).toBe(400);
+  });
+});

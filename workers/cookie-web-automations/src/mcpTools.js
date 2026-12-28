@@ -4,8 +4,7 @@
 // another or for Cookie's.
 
 import { RunError } from './jobTools.js';
-import { ConnectionError, openConnection } from './mcpConnections.js';
-import { MCP_SERVERS } from './mcpServers.js';
+import { ConnectionError, openConnection, resolveServer } from './mcpConnections.js';
 
 // How many tools the servers may add to one run. Every tool is described to
 // the model on every step, so this bounds what a connection adds to a run's
@@ -45,17 +44,19 @@ export async function loadMcpTools(sql, userId, serverIds, key, now, request) {
   /** @type {string[]} */
   const servers = [];
   for (const id of Array.isArray(serverIds) ? serverIds : []) {
-    const server =
-      typeof id === 'string' && Object.hasOwn(MCP_SERVERS, id) ? MCP_SERVERS[id] : null;
-    // A server that has left the directory is no longer one a run can use.
+    const server = await resolveServer(sql, userId, id);
+    // A server that has left the directory or been removed is no longer usable.
     if (!server) continue;
     let session;
     let offered;
     try {
-      const [row] = await sql`
-        SELECT credentials FROM mcp_connections
-        WHERE user_id = ${userId} AND server = ${server.id}
-      `;
+      const [row] =
+        server.authMode === 'none'
+          ? [null]
+          : await sql`
+              SELECT credentials FROM mcp_connections
+              WHERE user_id = ${userId} AND server = ${server.id}
+            `;
       session = await openConnection(sql, userId, server, row?.credentials, key, now, request);
       offered = await session.tools();
     } catch (error) {
