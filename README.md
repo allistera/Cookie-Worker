@@ -134,6 +134,20 @@ use all of it, leaving an incomplete response with no draft.
 
 The `data-enricher` triage policy adapts Eric Porres's MIT-licensed [Email Triage Skill](https://github.com/ericporres/email-triage-plugin): **Reply Needed** and **Review** messages are shown individually, while **Noise** is summarized by category and omitted from AI Inbox rows. Cookie applies the policy to its own Postgres mailbox through the OpenAI Responses API; it does not embed the Claude plugin or depend on Gmail MCP at runtime.
 
+## Spaces
+
+Apply `0163_spaces.sql` before deploying `cookie-web-search` and then Cookie-Web.
+`GET /spaces` lists the account's Spaces. `POST /spaces` accepts a title, icon
+and up to 200 ordered, distinct `{kind, id}` references. `GET /spaces/:id`
+resolves current display metadata. Send the returned revision with replacements
+(`PUT`), deletion (`DELETE`) and questions (`POST /spaces/:id/ask`, with
+`question`). A stale revision returns 409. Deletion leaves source records intact.
+
+Space questions use the existing ask model and AI quota. Only live owned
+members are eligible. The excerpt budget is 60,000 characters in total and
+6,000 per item. Files contribute one ranked indexed chunk where available.
+No new bindings or search reindex are required.
+
 ## Search inside files
 
 Apply `0148_file_search.sql` before deploying `file-indexer`, `cookie-web-search`,

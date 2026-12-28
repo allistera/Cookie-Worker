@@ -18,12 +18,12 @@ import { openAiUrl } from '../../../shared/openai.js';
 import { isTransientMeiliError } from '../../../shared/meiliErrors.js';
 import { setSpanAttributes } from '../../../shared/tracing.js';
 import { captureHandledException } from './sentry.js';
-const DEFAULT_CHAT_MODEL = 'gpt-6-luna';
+export const DEFAULT_CHAT_MODEL = 'gpt-6-luna';
 const MAX_QUESTION_CHARS = 500;
 const CONTEXT_MESSAGES = 6;
 const CONTEXT_BODY_CHARS = 1500;
 const MAX_ANSWER_TOKENS = 400;
-const RATE_LIMIT = { limit: 10, windowMs: 60_000 }; // per user; each ask is 2 OpenAI calls
+export const RATE_LIMIT = { limit: 10, windowMs: 60_000 }; // per user; each ask is 2 OpenAI calls
 
 const SYSTEM_PROMPT =
   'You are the assistant inside a personal mail app. Answer the question using ' +
@@ -56,12 +56,12 @@ function contextEmails(rows) {
 }
 
 /**
- * @param {string} question
- * @param {any[]} rows
+ * @param {string} system
+ * @param {object} context
  * @param {string} apiKey
  * @param {string} model
  */
-async function chatCompletion(question, rows, apiKey, model) {
+export async function chatCompletion(system, context, apiKey, model) {
   const response = await fetch(openAiUrl('chat/completions'), {
     method: 'POST',
     headers: {
@@ -71,18 +71,15 @@ async function chatCompletion(question, rows, apiKey, model) {
     signal: AbortSignal.timeout(15_000),
     body: JSON.stringify({
       model,
-      // The answer is read off the retrieved emails, so no reasoning pass:
+      // The answer is read off the retrieved items, so no reasoning pass:
       // it would add latency and spend the token budget before the answer.
       reasoning_effort: 'none',
       max_completion_tokens: MAX_ANSWER_TOKENS,
       messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'system', content: system },
         {
           role: 'user',
-          content: JSON.stringify({
-            retrieved_emails: contextEmails(rows),
-            question,
-          }),
+          content: JSON.stringify(context),
         },
       ],
     }),
@@ -210,7 +207,12 @@ export async function handleAsk(sql, userId, body, env, deps = DEFAULT_DEPS) {
       subject: m.subject,
       from_name: m.from_name || m.from_address,
     }));
-    const answer = await chatCompletion(question, ordered, apiKey, model);
+    const answer = await chatCompletion(
+      SYSTEM_PROMPT,
+      { retrieved_emails: contextEmails(ordered), question },
+      apiKey,
+      model,
+    );
 
     return Response.json({
       answer,
