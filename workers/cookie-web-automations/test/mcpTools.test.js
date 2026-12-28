@@ -72,4 +72,31 @@ describe('loadMcpTools', () => {
     expect(unreachable).toBeInstanceOf(RunError);
     expect(unreachable.message).toBe("Todoist's MCP server could not be reached. Try again.");
   });
+
+  test('loads tools from a custom unauthenticated MCP server without reading mcp_connections', async () => {
+    const customUrl = 'https://docs.example.com/mcp';
+    const { request } = createMcpServer({
+      url: customUrl,
+      token: null,
+      tools: [{ name: 'search-docs', description: 'Searches docs.' }],
+    });
+    const sql = createMockSql([
+      [{ id: 'mcp_a1b2c3d4', name: 'Docs', url: customUrl, authMode: 'none' }],
+    ]);
+
+    const { tools, servers } = await loadMcpTools(
+      sql,
+      'user-1',
+      ['mcp_a1b2c3d4'],
+      KEY,
+      NOW,
+      request,
+    );
+
+    expect(servers).toEqual(['Docs']);
+    expect(tools).toMatchObject([
+      { name: 'mcp_a1b2c3d4__search-docs', description: 'Docs: Searches docs.' },
+    ]);
+    expect(sql.calls).toHaveLength(1);
+  });
 });

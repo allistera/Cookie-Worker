@@ -1,7 +1,9 @@
 import { describe, expect, test, vi } from 'vitest';
 import { decryptToken, encryptToken } from '../../../shared/token-crypto.js';
 import {
+  createCustomServer,
   deleteConnection,
+  deleteCustomServer,
   finishOauth,
   getConnection,
   listConnections,
@@ -398,5 +400,188 @@ describe('listConnections', () => {
       ],
     });
     expect(sql.calls[0].text).toContain('credentials IS NOT NULL');
+  });
+
+  test('includes user-added custom MCP servers with their connection status', async () => {
+    const sql = createMockSql([
+      [{ server: 'mcp_11112222' }],
+      [
+        {
+          id: 'mcp_11112222',
+          name: 'Linear',
+          url: 'https://mcp.linear.example/mcp',
+          authMode: 'token',
+        },
+        {
+          id: 'mcp_33334444',
+          name: 'Public Docs',
+          url: 'https://docs.example/mcp',
+          authMode: 'none',
+        },
+        {
+          id: 'mcp_55556666',
+          name: 'Notion',
+          url: 'https://mcp.notion.example/mcp',
+          authMode: 'oauth',
+        },
+      ],
+    ]);
+
+    const response = await listConnections(sql, USER);
+    expect(await response.json()).toEqual({
+      connections: [
+        { server: 'cookie', name: 'Cookie', connected: true },
+        { server: 'todoist', name: 'Todoist', connected: false },
+        {
+          server: 'mcp_11112222',
+          name: 'Linear',
+          url: 'https://mcp.linear.example/mcp',
+          custom: true,
+          auth: 'token',
+          connected: true,
+        },
+        {
+          server: 'mcp_33334444',
+          name: 'Public Docs',
+          url: 'https://docs.example/mcp',
+          custom: true,
+          auth: 'none',
+          connected: true,
+        },
+        {
+          server: 'mcp_55556666',
+          name: 'Notion',
+          url: 'https://mcp.notion.example/mcp',
+          custom: true,
+          auth: 'oauth',
+          connected: false,
+        },
+      ],
+    });
+  });
+});
+
+describe('custom MCP servers', () => {
+  const CUSTOM_URL = 'https://mcp.linear.example/mcp';
+
+  test('adds an OAuth-protected custom MCP server and derives its name from the host when omitted', async () => {
+    const { request } = createMcpServer({ url: CUSTOM_URL });
+    const sql = createMockSql([
+      [{ allowed: true }],
+      [],
+      [{ id: 'mcp_aabbccdd', name: 'linear.example', url: CUSTOM_URL, authMode: 'oauth' }],
+    ]);
+
+    const response = await createCustomServer(
+      sql,
+      USER,
+      { url: `  ${CUSTOM_URL}#section ` },
+      ENV,
+      NOW,
+      request,
+    );
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({
+      connection: {
+        server: 'mcp_aabbccdd',
+        name: 'linear.example',
+        url: CUSTOM_URL,
+        custom: true,
+        configured: true,
+        auth: 'oauth',
+        connected: false,
+        connectedAt: null,
+        tools: null,
+        toolsError: null,
+      },
+    });
+  });
+
+  test('adds a public unauthenticated custom MCP server and verifies its tools', async () => {
+    const { request } = createMcpServer({ url: CUSTOM_URL, token: null });
+    const sql = createMockSql([
+      [{ allowed: true }],
+      [],
+      [{ id: 'mcp_12345678', name: 'Public MCP', url: CUSTOM_URL, authMode: 'none' }],
+    ]);
+
+    const response = await createCustomServer(
+      sql,
+      USER,
+      { name: 'Public MCP', url: CUSTOM_URL },
+      ENV,
+      NOW,
+      request,
+    );
+
+    expect(response.status).toBe(201);
+    expect((await response.json()).connection).toMatchObject({
+      server: 'mcp_12345678',
+      name: 'Public MCP',
+      url: CUSTOM_URL,
+      custom: true,
+      auth: 'none',
+      connected: true,
+      tools: TOOLS,
+    });
+  });
+
+  test('rejects non-MCP 200 HTML pages, non-public URLs, duplicates, and unreachable endpoints', async () => {
+    for (const badUrl of [
+      '',
+      'http://mcp.example.com/mcp',
+      'https://localhost/mcp',
+      'https://127.0.0.1/mcp',
+      'https://user:pass@mcp.example.com/mcp',
+      'https://internal.local/mcp',
+    ]) {
+      const resp = await createCustomServer(createMockSql(), USER, { url: badUrl }, ENV, NOW);
+      expect(resp.status).toBe(400);
+    }
+
+    const htmlPage = createPublicRequest(() => ({ status: 200, body: '<html>hi</html>' }));
+    const notMcp = await createCustomServer(
+      createMockSql([[{ allowed: true }], []]),
+      USER,
+      { url: CUSTOM_URL },
+      ENV,
+      NOW,
+      htmlPage.request,
+    );
+    expect(notMcp.status).toBe(400);
+    expect((await notMcp.json()).error).toBe('That address did not respond as an MCP server.');
+
+    const duplicate = await createCustomServer(
+      createMockSql([[{ allowed: true }], [{ id: 'mcp_11111111', url: CUSTOM_URL }]]),
+      USER,
+      { url: CUSTOM_URL },
+      ENV,
+      NOW,
+    );
+    expect(duplicate.status).toBe(409);
+
+    const unreachable = createPublicRequest(() => ({ status: 500, json: {} }));
+    const down = await createCustomServer(
+      createMockSql([[{ allowed: true }], []]),
+      USER,
+      { url: CUSTOM_URL },
+      ENV,
+      NOW,
+      unreachable.request,
+    );
+    expect(down.status).toBe(502);
+  });
+
+  test('removes a custom server together with its saved credentials, and refuses built-in ids', async () => {
+    const builtIn = await deleteCustomServer(createMockSql(), USER, { server: 'todoist' });
+    expect(builtIn.status).toBe(404);
+
+    const sql = createMockSql([[], [{ id: 'mcp_12345678' }]]);
+    const removed = await deleteCustomServer(sql, USER, { server: 'mcp_12345678' });
+    expect(removed.status).toBe(200);
+    expect(await removed.json()).toEqual({ ok: true });
+    expect(sql.calls[0].text).toContain('DELETE FROM mcp_connections');
+    expect(sql.calls[1].text).toContain('DELETE FROM custom_mcp_servers');
   });
 });

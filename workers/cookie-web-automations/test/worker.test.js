@@ -448,6 +448,21 @@ describe('routing', () => {
     );
     expect(await forgotten.json()).toEqual({ ok: true });
     expect(mockQuery.mock.calls.at(-1)?.[0].join('?')).toContain('DELETE FROM mcp_connections');
+
+    const invalidCustom = await send(
+      request('/mcp-connections/custom', { method: 'POST', json: { url: 'http://localhost/mcp' } }),
+    );
+    expect(invalidCustom.status).toBe(400);
+
+    mockQuery.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'mcp_12345678' }]);
+    const deletedCustom = await send(
+      request('/mcp-connections/custom', {
+        method: 'DELETE',
+        json: { server: 'mcp_12345678' },
+      }),
+    );
+    expect(deletedCustom.status).toBe(200);
+    expect(await deletedCustom.json()).toEqual({ ok: true });
   });
 
   test('refuses a sign-in until the encryption key is set, and a method a path does not take', async () => {

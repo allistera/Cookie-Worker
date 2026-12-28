@@ -79,6 +79,7 @@ const MAX_INPUT_INSTRUCTION_LENGTH = 4000;
  *   timeZone?: string,
  *   instruction?: string,
  *   event?: Record<string, unknown> | null,
+ *   serverNames?: string[],
  * }} [options]
  * @returns {RunInputs}
  */
@@ -95,10 +96,14 @@ export function buildRunInputs(automation, options = {}) {
   /** @type {string[]} */
   const connections = [];
   if (automation.useCookieMcp !== false) connections.push('Cookie');
-  for (const id of serverIds) {
-    if (typeof id !== 'string') continue;
-    const server = /** @type {Record<string, {name?: string}>} */ (MCP_SERVERS)[id];
-    connections.push(server?.name ?? id);
+  if (Array.isArray(options.serverNames) && options.serverNames.length) {
+    connections.push(...options.serverNames);
+  } else {
+    for (const id of serverIds) {
+      if (typeof id !== 'string') continue;
+      const server = /** @type {Record<string, {name?: string}>} */ (MCP_SERVERS)[id];
+      connections.push(server?.name ?? id);
+    }
   }
   const event = options.event ?? automation.triggerInput;
   return {
@@ -297,6 +302,8 @@ export async function executeRun(sql, env, automation, runId, now, report, chain
   let usedModel = resolveModel(env.OPENAI_AUTOMATION_MODEL);
   /** @type {string | undefined} */
   let timeZone;
+  /** @type {string[]} */
+  let serverNames = [];
   /** @type {import('./agent.js').ToolLog[]} */
   const logs = [];
   try {
@@ -322,6 +329,7 @@ export async function executeRun(sql, env, automation, runId, now, report, chain
       now,
       env.publicRequest,
     );
+    serverNames = mcp.servers;
     const answer = await runAgent({
       instruction,
       context: {
@@ -350,7 +358,7 @@ export async function executeRun(sql, env, automation, runId, now, report, chain
       summary: error instanceof RunError ? error.message : 'The run failed.',
     };
   }
-  const runInputs = buildRunInputs(automation, { timeZone });
+  const runInputs = buildRunInputs(automation, { timeZone, serverNames });
   const settled = await settleRun(sql, runId, outcome, output, logs, started, automation.handler, {
     model: usedModel,
     inputs: runInputs,
@@ -407,6 +415,8 @@ export async function executeDryRun(sql, env, automation, now, report) {
   let effectiveInstruction = String(automation.instruction ?? '').trim();
   /** @type {string | undefined} */
   let timeZone;
+  /** @type {string[]} */
+  let serverNames = [];
   /** @type {import('./agent.js').ToolLog[]} */
   const logs = [];
   /** @type {import('./tools.js').PlannedAction[]} */
@@ -511,6 +521,7 @@ export async function executeDryRun(sql, env, automation, now, report) {
       now,
       env.publicRequest,
     );
+    serverNames = mcp.servers;
     const answer = await runAgent({
       instruction,
       context: {
@@ -560,6 +571,7 @@ export async function executeDryRun(sql, env, automation, now, report) {
     timeZone,
     instruction: effectiveInstruction,
     event: dryRunEvent,
+    serverNames,
   });
   console.log(
     JSON.stringify({

@@ -19,7 +19,7 @@
 // Cookie sets it up itself, so deleting one is refused: it is switched off
 // instead.
 
-import { MCP_SERVERS } from './mcpServers.js';
+import { isCustomServerId, MCP_SERVERS } from './mcpServers.js';
 import { executeDryRun, executeRun } from './runner.js';
 import {
   isChainTrigger,
@@ -68,16 +68,37 @@ function cleanInstruction(value) {
 const INSTRUCTION_RULE = `instruction must be 1 to ${MAX_INSTRUCTION_LENGTH} characters`;
 
 /**
- * The MCP connections a request gives an automation: server ids from the
- * directory, each once. Null when it is anything else.
+ * The MCP connections a request gives an automation: built-in directory ids or
+ * custom server ids (`mcp_<hex>`), each once. Null when it is anything else.
  *
  * @param {unknown} value
  * @returns {string[] | null}
  */
 function cleanMcpServers(value) {
   if (!Array.isArray(value)) return null;
-  const known = value.every((id) => typeof id === 'string' && Object.hasOwn(MCP_SERVERS, id));
+  const known = value.every(
+    (id) => typeof id === 'string' && (Object.hasOwn(MCP_SERVERS, id) || isCustomServerId(id)),
+  );
   return known ? [...new Set(/** @type {string[]} */ (value))] : null;
+}
+
+/**
+ * Ensures any custom server ids referenced by an automation actually belong to
+ * `userId`. Avoids querying the database when only built-in servers are named.
+ *
+ * @param {import('postgres').Sql | import('postgres').TransactionSql} sql
+ * @param {string} userId
+ * @param {string[]} mcpServers
+ * @returns {Promise<boolean>}
+ */
+async function verifyCustomMcpServers(sql, userId, mcpServers) {
+  const customIds = mcpServers.filter(isCustomServerId);
+  if (!customIds.length) return true;
+  const rows = await sql`
+    SELECT id FROM custom_mcp_servers
+    WHERE user_id = ${userId} AND id = ANY(${customIds})
+  `;
+  return rows.length === customIds.length;
 }
 
 const MCP_SERVERS_RULE = 'mcpServers must be a list of servers from Connections';
@@ -218,6 +239,7 @@ export async function createAutomation(sql, userId, body, now) {
   if (!instruction) return refuse(INSTRUCTION_RULE);
   const mcpServers = Object.hasOwn(body, 'mcpServers') ? cleanMcpServers(body.mcpServers) : [];
   if (!mcpServers) return refuse(MCP_SERVERS_RULE);
+  if (!(await verifyCustomMcpServers(sql, userId, mcpServers))) return refuse(MCP_SERVERS_RULE);
   if (Object.hasOwn(body, 'useCookieMcp') && typeof body.useCookieMcp !== 'boolean') {
     return refuse(COOKIE_MCP_RULE);
   }
@@ -297,6 +319,9 @@ export async function updateAutomation(sql, userId, body, now) {
   }
   const mcpServers = hasMcpServers ? cleanMcpServers(body.mcpServers) : null;
   if (hasMcpServers && !mcpServers) return refuse(MCP_SERVERS_RULE);
+  if (hasMcpServers && mcpServers && !(await verifyCustomMcpServers(sql, userId, mcpServers))) {
+    return refuse(MCP_SERVERS_RULE);
+  }
   if (hasName && !cleanName(body.name)) return refuse('name cannot be empty');
   const instruction = hasInstruction ? cleanInstruction(body.instruction) : null;
   if (hasInstruction && !instruction) return refuse(INSTRUCTION_RULE);
@@ -485,6 +510,7 @@ export async function dryRunAutomation(sql, userId, body, env, now, report) {
     if (!instruction) return refuse(INSTRUCTION_RULE);
     const mcpServers = Object.hasOwn(body, 'mcpServers') ? cleanMcpServers(body.mcpServers) : [];
     if (!mcpServers) return refuse(MCP_SERVERS_RULE);
+    if (!(await verifyCustomMcpServers(sql, userId, mcpServers))) return refuse(MCP_SERVERS_RULE);
     if (Object.hasOwn(body, 'useCookieMcp') && typeof body.useCookieMcp !== 'boolean') {
       return refuse(COOKIE_MCP_RULE);
     }

@@ -1,10 +1,15 @@
-// A person's connections to the MCP servers in the directory (mcpServers.js).
+// A person's connections to the MCP servers in the directory (mcpServers.js)
+// as well as any custom MCP servers they added by address (custom_mcp_servers).
 //
 //   GET    /mcp-connections                 which servers the caller is
-//                                           connected to
+//                                           connected to (built-in + custom)
 //   GET    /mcp-connections?server=<id>     how the server is signed in to,
 //                                           whether the caller is, and the
 //                                           tools it offers
+//   POST   /mcp-connections/custom          { name?, url } — add a custom MCP
+//                                           server by its public HTTPS address
+//   DELETE /mcp-connections/custom          { server } — remove a custom MCP
+//                                           server and its stored credentials
 //   POST   /mcp-connections/oauth/start     { server } — answers with the
 //                                           address to sign in at
 //   POST   /mcp-connections/oauth/finish    { state, code } — what that
@@ -30,7 +35,14 @@ import {
   refreshTokens,
   registerClient,
 } from './mcpOauth.js';
-import { COOKIE_CONNECTION, MCP_SERVERS } from './mcpServers.js';
+import {
+  cleanCustomServerName,
+  COOKIE_CONNECTION,
+  generateCustomServerId,
+  isCustomServerId,
+  MCP_SERVERS,
+  normalizeCustomServerUrl,
+} from './mcpServers.js';
 import { COOKIE_RUN_TOOLS } from './tools.js';
 
 // How long a started sign-in can take to come back.
@@ -39,6 +51,8 @@ const PENDING_TTL_MS = 10 * 60 * 1000;
 const REFRESH_MARGIN_MS = 60 * 1000;
 // Each start registers a client with the server, so starts are rationed.
 const START_POLICY = { limit: 10, windowMs: 10 * 60 * 1000 };
+const ADD_CUSTOM_POLICY = { limit: 20, windowMs: 10 * 60 * 1000 };
+const MAX_CUSTOM_SERVERS = 15;
 const MAX_STATE_LENGTH = 200;
 const MAX_CODE_LENGTH = 2000;
 const TOKEN = /^[\x21-\x7e]{1,500}$/;
@@ -67,9 +81,31 @@ function notConfigured() {
   return refuse('MCP connections are not configured for this deployment', 503);
 }
 
-/** @param {unknown} id */
-function serverFor(id) {
-  return typeof id === 'string' && Object.hasOwn(MCP_SERVERS, id) ? MCP_SERVERS[id] : null;
+/**
+ * Resolves either a built-in directory server or an owned custom MCP server.
+ * Avoids touching the database for built-in servers and non-custom ids.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {unknown} id
+ * @returns {Promise<import('./mcpServers.js').McpServer | null>}
+ */
+export async function resolveServer(sql, userId, id) {
+  if (typeof id === 'string' && Object.hasOwn(MCP_SERVERS, id)) return MCP_SERVERS[id];
+  if (!isCustomServerId(id)) return null;
+  const [row] = await sql`
+    SELECT id, name, url, auth_mode AS "authMode"
+    FROM custom_mcp_servers
+    WHERE user_id = ${userId} AND id = ${id}
+  `;
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    url: String(row.url),
+    custom: true,
+    authMode: row.authMode ?? null,
+  };
 }
 
 /** Where a sign-in comes back to: Cookie-Web's connection page. */
@@ -82,14 +118,16 @@ function redirectUri(env) {
  * @param {import('./mcpServers.js').McpServer} server
  * @param {ConnectionsEnv} env
  * @param {{auth: string, connected: boolean, connectedAt?: unknown, tools?: unknown, toolsError?: string | null}} state
+ * @param {number} [status]
  */
-function present(server, env, state) {
+function present(server, env, state, status = 200) {
   return Response.json(
     {
       connection: {
         server: server.id,
         name: server.name,
         url: server.url,
+        ...(server.custom ? { custom: true } : {}),
         configured: Boolean(env.MCP_TOKEN_ENCRYPTION_KEY),
         auth: state.auth,
         connected: state.connected,
@@ -98,7 +136,7 @@ function present(server, env, state) {
         toolsError: state.toolsError ?? null,
       },
     },
-    { headers: NO_STORE },
+    { status, headers: NO_STORE },
   );
 }
 
@@ -136,6 +174,13 @@ export async function openConnection(
   now,
   request = requestPublicHttps,
 ) {
+  if ((typeof stored !== 'string' || !stored) && server.authMode === 'none') {
+    try {
+      return await openSession(server.url, { request });
+    } catch {
+      throw new ConnectionError(`${server.name}'s MCP server could not be reached. Try again.`);
+    }
+  }
   if (typeof stored !== 'string' || !stored) {
     throw new ConnectionError(`${server.name} is not connected. Connect it in Connections.`);
   }
@@ -232,6 +277,12 @@ export async function listConnections(sql, userId) {
   const rows = await sql`
     SELECT server FROM mcp_connections WHERE user_id = ${userId} AND credentials IS NOT NULL
   `;
+  const customRows = await sql`
+    SELECT id, name, url, auth_mode AS "authMode"
+    FROM custom_mcp_servers
+    WHERE user_id = ${userId}
+    ORDER BY created_at, id
+  `;
   const connected = new Set(rows.map((row) => row.server));
   return Response.json(
     {
@@ -242,10 +293,119 @@ export async function listConnections(sql, userId) {
           name: server.name,
           connected: connected.has(server.id),
         })),
+        ...customRows.map((row) => ({
+          server: String(row.id),
+          name: String(row.name),
+          url: String(row.url),
+          custom: true,
+          auth: row.authMode ?? null,
+          connected: row.authMode === 'none' || connected.has(String(row.id)),
+        })),
       ],
     },
     { headers: NO_STORE },
   );
+}
+
+/**
+ * Adds a custom remote MCP server by its public HTTPS address, probing the
+ * server first to verify it responds and detect how it authenticates.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {any} body
+ * @param {ConnectionsEnv} env
+ * @param {Date} now
+ * @param {PublicRequest} [request]
+ */
+export async function createCustomServer(
+  sql,
+  userId,
+  body,
+  env,
+  now,
+  request = requestPublicHttps,
+) {
+  const url = normalizeCustomServerUrl(body.url);
+  if (!url) return refuse('Enter a valid public https:// MCP server address.');
+  const name = cleanCustomServerName(body.name, url);
+  if (!name) return refuse('Enter a name for this MCP server.');
+  if (!(await allowRequest(sql, userId, 'mcp_custom_add', ADD_CUSTOM_POLICY))) {
+    return refuse('Too many custom servers were added recently. Try again in a few minutes.', 429);
+  }
+  const existing = await sql`
+    SELECT id, url FROM custom_mcp_servers WHERE user_id = ${userId}
+  `;
+  if (existing.some((row) => row.url === url)) {
+    return refuse('This MCP server is already added.', 409);
+  }
+  if (existing.length >= MAX_CUSTOM_SERVERS) {
+    return refuse(`An account can have at most ${MAX_CUSTOM_SERVERS} custom MCP servers.`, 409);
+  }
+  const found = await discoverAuth(url, request);
+  if (!found) {
+    return refuse(
+      'Could not reach an MCP server at that address. Check the URL and try again.',
+      502,
+    );
+  }
+  /** @type {import('./mcpClient.js').McpTool[] | null} */
+  let tools = null;
+  if (found.auth === 'none') {
+    try {
+      tools = await listTools(url, { request });
+    } catch {
+      return refuse('That address did not respond as an MCP server.');
+    }
+  }
+  const id = generateCustomServerId();
+  const [created] = await sql`
+    INSERT INTO custom_mcp_servers (id, user_id, name, url, auth_mode, created_at, updated_at)
+    VALUES (${id}, ${userId}, ${name}, ${url}, ${found.auth}, ${now}, ${now})
+    RETURNING id, name, url, auth_mode AS "authMode"
+  `;
+  const server = {
+    id: String(created?.id ?? id),
+    name: String(created?.name ?? name),
+    url: String(created?.url ?? url),
+    custom: true,
+    authMode: /** @type {'none' | 'oauth' | 'token'} */ (created?.authMode ?? found.auth),
+  };
+  return present(
+    server,
+    env,
+    {
+      auth: server.authMode,
+      connected: server.authMode === 'none',
+      connectedAt: server.authMode === 'none' ? now : null,
+      tools,
+    },
+    201,
+  );
+}
+
+/**
+ * Permanently removes a user-added custom MCP server along with any saved
+ * credentials for it.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {any} body
+ */
+export async function deleteCustomServer(sql, userId, body) {
+  if (!isCustomServerId(body?.server)) return refuse('Unknown server', 404);
+  const deleted = await sql.begin(async (tx) => {
+    await tx`
+      DELETE FROM mcp_connections WHERE user_id = ${userId} AND server = ${body.server}
+    `;
+    return tx`
+      DELETE FROM custom_mcp_servers
+      WHERE user_id = ${userId} AND id = ${body.server}
+      RETURNING id
+    `;
+  });
+  if (!deleted.length) return refuse('Unknown server', 404);
+  return Response.json({ ok: true }, { headers: NO_STORE });
 }
 
 /**
@@ -272,7 +432,7 @@ export async function getConnection(sql, userId, serverId, env, now, request = r
       { headers: NO_STORE },
     );
   }
-  const server = serverFor(serverId);
+  const server = await resolveServer(sql, userId, serverId);
   if (!server) return refuse('Unknown server', 404);
   const [row] = await sql`
     SELECT auth, credentials, connected_at AS "connectedAt"
@@ -305,15 +465,22 @@ export async function getConnection(sql, userId, serverId, env, now, request = r
 
   const found = await discoverAuth(server.url, request);
   if (!found) return refuse(`${server.name}'s MCP server could not be reached. Try again.`, 502);
+  if (server.custom && found.auth !== server.authMode) {
+    await sql`
+      UPDATE custom_mcp_servers SET auth_mode = ${found.auth}, updated_at = ${now}
+      WHERE user_id = ${userId} AND id = ${server.id}
+    `;
+  }
   if (found.auth !== 'none') return present(server, env, { auth: found.auth, connected: false });
   // A server that asks for no sign-in lists its tools to anyone.
+  const openConnected = Boolean(server.custom);
   try {
     const tools = await listTools(server.url, { request });
-    return present(server, env, { auth: 'none', connected: false, tools });
+    return present(server, env, { auth: 'none', connected: openConnected, tools });
   } catch {
     return present(server, env, {
       auth: 'none',
-      connected: false,
+      connected: openConnected,
       toolsError: `${server.name}'s tools could not be listed. Try again.`,
     });
   }
@@ -342,7 +509,7 @@ export async function startOauth(
 ) {
   const key = env.MCP_TOKEN_ENCRYPTION_KEY;
   if (!key) return notConfigured();
-  const server = serverFor(body.server);
+  const server = await resolveServer(sql, userId, body.server);
   if (!server) return refuse('Unknown server', 404);
   if (!(await allowRequest(sql, userId, 'mcp_oauth_start', START_POLICY))) {
     return refuse('Too many sign-ins were started. Try again in a few minutes.', 429);
@@ -433,7 +600,7 @@ export async function finishOauth(
     SELECT server, pending FROM mcp_connections
     WHERE user_id = ${userId} AND pending_state = ${state}
   `;
-  const server = serverFor(row?.server);
+  const server = await resolveServer(sql, userId, row?.server);
   if (!server) {
     return refuse('This sign-in is not one Cookie started, or it was already used. Start again.');
   }
@@ -499,7 +666,7 @@ export async function finishOauth(
 export async function saveToken(sql, userId, body, env, now, request = requestPublicHttps) {
   const key = env.MCP_TOKEN_ENCRYPTION_KEY;
   if (!key) return notConfigured();
-  const server = serverFor(body.server);
+  const server = await resolveServer(sql, userId, body.server);
   if (!server) return refuse('Unknown server', 404);
   const token = typeof body.token === 'string' ? body.token.trim() : '';
   if (!TOKEN.test(token)) return refuse('token must be 1 to 500 characters without spaces');
@@ -535,7 +702,7 @@ export async function saveToken(sql, userId, body, env, now, request = requestPu
  * @param {any} body
  */
 export async function deleteConnection(sql, userId, body) {
-  const server = serverFor(body.server);
+  const server = await resolveServer(sql, userId, body.server);
   if (!server) return refuse('Unknown server', 404);
   await sql`DELETE FROM mcp_connections WHERE user_id = ${userId} AND server = ${server.id}`;
   return Response.json({ ok: true }, { headers: NO_STORE });
