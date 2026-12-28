@@ -328,7 +328,7 @@ Avoid rolling back database migrations during an incident. The AI schema changes
 
 ## postgres.js must stay on v3
 
-The Workers use postgres.js 3 (`"postgres": "^3.4.11"`). Do not move to v4.
+The Workers use postgres.js 3 (`"postgres": "^3.4.12"`). Do not move to v4.
 
 **What happened.** On 2026-12-17 the dependency update to postgres.js 4 (`^4.3.0`, with `infer: true` in `createSql`) was deployed. Database requests then hung inside Cloudflare Workers, and every Worker was rolled back in Cloudflare (see [Rollback](#rollback)). #145 returned `main` to v3 and removed `infer`.
 
