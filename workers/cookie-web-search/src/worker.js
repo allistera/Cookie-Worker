@@ -4,6 +4,7 @@ import { handleSearch } from './search.js';
 import { handleAsk } from './ask.js';
 import { handleChat } from './chat.js';
 import { getSavedViews, putSavedViews } from './savedViews.js';
+import { spaceRoutes } from './spaces.js';
 import { handleTimeline } from './timeline.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
 
@@ -30,6 +31,7 @@ import { configureOpenAi } from '../../../shared/openai.js';
  */
 const router = createRouter(
   /** @type {import('../../../shared/router.js').RouteTable<SearchContext>} */ ({
+    ...spaceRoutes,
     'GET /search': ({ sql, userId, url, env }) => handleSearch(sql, userId, url, env),
     'POST /ask': async ({ sql, userId, env, body }) => handleAsk(sql, userId, await body(), env),
     'POST /chat': async ({ sql, userId, env, body }) => handleChat(sql, userId, await body(), env),
