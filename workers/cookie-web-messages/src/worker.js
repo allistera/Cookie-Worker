@@ -8,6 +8,15 @@ import { getContacts } from './contacts.js';
 import { getContactInsights, patchContactInsights } from './contactInsights.js';
 import { handleCommitments } from './commitments.js';
 import { listReadLater, removeReadLater, saveReadLater } from './readLater.js';
+import {
+  createFeed,
+  deleteFeed,
+  listFeedItems,
+  listFeeds,
+  refreshDueFeeds,
+  updateFeed,
+  updateFeedItem,
+} from './feeds.js';
 import { handlePrivateNotes } from './privateNotes.js';
 import { getSubscriptions } from './subscriptions.js';
 import { getAttachmentLibrary } from './attachmentLibrary.js';
@@ -145,6 +154,15 @@ const router = createRouter(
       saveReadLater(sql, userId, await body()),
     'DELETE /messages/read-later': ({ sql, userId, url }) =>
       removeReadLater(sql, userId, url.searchParams.get('id')),
+    'GET /messages/feeds': ({ sql, userId }) => listFeeds(sql, userId),
+    'POST /messages/feeds': async ({ sql, userId, body }) => createFeed(sql, userId, await body()),
+    'PATCH /messages/feeds': async ({ sql, userId, body }) => updateFeed(sql, userId, await body()),
+    'DELETE /messages/feeds': ({ sql, userId, url }) =>
+      deleteFeed(sql, userId, url.searchParams.get('id')),
+    'GET /messages/feed-items': ({ sql, userId, url }) =>
+      listFeedItems(sql, userId, url.searchParams),
+    'PATCH /messages/feed-items': async ({ sql, userId, body }) =>
+      updateFeedItem(sql, userId, await body()),
     '* /messages/notes': ({ request, sql, userId }) => handlePrivateNotes(request, sql, userId),
     'GET /messages/snooze-tasks': ({ sql, userId, url }) =>
       snoozeTasks(sql, userId, url.searchParams),
@@ -208,7 +226,9 @@ const { worker, Internal } = createApiWorker({
   // connection gets one more go on a fresh client (the PATCH body is replayed
   // from a clone taken up front). POST is not retried since it sends mail and
   // may have landed.
-  retryable: (request) => request.method === 'GET' || request.method === 'PATCH',
+  retryable: (request) =>
+    request.method === 'GET' ||
+    (request.method === 'PATCH' && new URL(request.url).pathname !== '/messages/feeds'),
   route: ({ url, request, env, ctx }) => {
     const replay = request.method === 'PATCH' ? /** @type {Request} */ (request.clone()) : null;
     return (sql, userId, attempt) =>
@@ -220,6 +240,23 @@ const { worker, Internal } = createApiWorker({
         env,
         ctx,
       });
+  },
+  handlers: {
+    /**
+     * Half-hourly cron: refreshes followed RSS/Atom feeds whose last fetch is
+     * older than 30 minutes.
+     *
+     * @param {ScheduledController} _controller
+     * @param {import('./sentry.js').MessagesEnv} env
+     * @param {ExecutionContext} _ctx
+     */
+    async scheduled(_controller, env, _ctx) {
+      try {
+        await refreshDueFeeds(env);
+      } catch (error) {
+        captureHandledException('rss_feed_refresh', error, env);
+      }
+    },
   },
 });
 
