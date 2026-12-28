@@ -22,44 +22,44 @@
   },
   "dependencies": {
     "@hyzyla/pdfium": "^3.0.1",
-    "@modelcontextprotocol/server": "^2.5.0",
-    "@sentry/cloudflare": "^11.27.0",
-    "@sentry/core": "^11.27.0",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "@sentry/cloudflare": "^11.29.0",
+    "@sentry/core": "^11.29.0",
     "@tesseract.js-data/eng": "^1.0.0",
     "hast-util-from-html": "^2.1.0",
     "hast-util-to-mdast": "^10.1.4",
     "jose": "^6.3.1",
     "mdast-util-gfm": "^3.1.0",
     "mdast-util-to-markdown": "^2.2.6",
-    "meilisearch": "^0.64.0",
-    "node-ical": "^0.27.7",
-    "postal-mime": "^4.2.1",
-    "postgres": "^3.4.11",
+    "meilisearch": "^0.64.2",
+    "node-ical": "^0.28.0",
+    "postal-mime": "^4.3.1",
+    "postgres": "^3.4.12",
     "tesseract.js-core": "^6.1.2",
     "word-extractor": "^1.0.4",
-    "yauzl": "^2.10.0",
+    "yauzl": "^3.4.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261214.1",
+    "@cloudflare/workers-types": "^5.20261223.1",
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.12",
     "@types/word-extractor": "^1.0.6",
     "@types/yauzl": "^3.4.0",
     "@vitest/coverage-v8": "5.1.2",
     "eslint": "^10.17.0",
-    "globals": "^17.15.0",
+    "globals": "^17.15.1",
     "jsonc-parser": "^3.3.1",
-    "knip": "^6.56.0",
+    "knip": "^6.59.0",
     "prettier": "3.10.3",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2",
-    "wrangler": "^4.173.1"
+    "wrangler": "^4.177.0"
   },
   "overrides": {
     "miniflare": {
       "undici": "7.30.5"
     },
-    "minimatch": "11.0.13"
+    "minimatch": "11.0.28"
   }
 }
