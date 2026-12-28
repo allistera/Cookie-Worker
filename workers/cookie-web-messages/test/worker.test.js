@@ -179,6 +179,32 @@ describe('Read Later', () => {
   });
 });
 
+describe('RSS feeds routes', () => {
+  test('lists feeds and items for the signed-in owner and rejects bad URLs before querying', async () => {
+    const feeds = await worker.fetch(request('/messages/feeds'), env, ctx);
+    expect(feeds.status).toBe(200);
+    expect(await feeds.json()).toEqual({ feeds: [] });
+    expect(mockQuery.mock.calls.flat()).toContain('user-1');
+
+    const items = await worker.fetch(request('/messages/feed-items'), env, ctx);
+    expect(items.status).toBe(200);
+    expect(await items.json()).toEqual({ items: [] });
+
+    mockQuery.mockClear();
+    const bad = await worker.fetch(
+      request('/messages/feeds', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: 'http://localhost/rss.xml' }),
+      }),
+      env,
+      ctx,
+    );
+    expect(bad.status).toBe(400);
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+});
+
 describe('private notes', () => {
   const path = '/messages/notes';
   const send = (/** @type {string} */ method, /** @type {unknown} */ body) =>

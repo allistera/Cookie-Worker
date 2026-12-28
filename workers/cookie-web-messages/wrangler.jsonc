@@ -12,6 +12,7 @@
   // settings (shared/safe-https.js does the address checks).
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "upload_source_maps": true,
+  "triggers": { "crons": ["*/30 * * * *"] },
   "observability": {
     "enabled": true,
     "head_sampling_rate": 0.2,
