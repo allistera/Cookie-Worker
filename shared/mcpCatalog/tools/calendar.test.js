@@ -520,4 +520,84 @@ describe('calendar tools', () => {
     );
     expect(byName(tools, 'cookie_delete_event').description).toMatch(/series/i);
   });
+
+  test('cookie_get_availability auto-selects Cookie calendars and computes free windows', async () => {
+    const api = fakeApi();
+    api.calendar.get.mockResolvedValue({
+      calendars: [
+        { id: CAL, name: 'Work' },
+        { id: 'google:primary', name: 'Google' },
+      ],
+    });
+    const winStart = Date.parse('2026-10-05T00:00:00Z');
+    const busyStart = Date.parse('2026-10-05T09:00:00Z');
+    const busyEnd = Date.parse('2026-10-05T10:30:00Z');
+    const winEnd = Date.parse('2026-10-06T00:00:00Z');
+    api.calendar.post.mockResolvedValue({
+      complete: true,
+      busy: [{ start: busyStart, end: busyEnd }],
+      sources: [{ id: CAL, complete: true, kind: 'native' }],
+      window: { start: winStart, end: winEnd },
+      checkedAt: '2026-10-05T08:00:00.000Z',
+    });
+
+    const result = await call(
+      'cookie_get_availability',
+      { from: '2026-10-05', to: '2026-10-05', timeZone: 'UTC' },
+      api,
+    );
+
+    expect(api.calendar.post).toHaveBeenCalledWith('/calendar-availability', {
+      calendarIds: [CAL],
+      from: '2026-10-05',
+      to: '2026-10-05',
+      timeZone: 'UTC',
+      interpretationTimeZone: 'UTC',
+      confirmFloatingTimes: true,
+    });
+    expect(result.complete).toBe(true);
+    expect(result.busy).toEqual([
+      {
+        start: '2026-10-05T09:00:00.000Z',
+        end: '2026-10-05T10:30:00.000Z',
+        startLocal: '2026-10-05T09:00:00',
+        endLocal: '2026-10-05T10:30:00',
+      },
+    ]);
+    expect(result.free).toEqual([
+      {
+        start: '2026-10-05T00:00:00.000Z',
+        end: '2026-10-05T09:00:00.000Z',
+        startLocal: '2026-10-05T00:00:00',
+        endLocal: '2026-10-05T09:00:00',
+        durationMinutes: 540,
+      },
+      {
+        start: '2026-10-05T10:30:00.000Z',
+        end: '2026-10-06T00:00:00.000Z',
+        startLocal: '2026-10-05T10:30:00',
+        endLocal: '2026-10-06T00:00:00',
+        durationMinutes: 810,
+      },
+    ]);
+  });
+
+  test('cookie_get_availability rejects ranges longer than 31 days or invalid time zones', async () => {
+    const api = fakeApi();
+    await expect(
+      call(
+        'cookie_get_availability',
+        { from: '2026-10-01', to: '2026-11-15', timeZone: 'UTC', calendarIds: [CAL] },
+        api,
+      ),
+    ).rejects.toThrow(ToolInputError);
+    await expect(
+      call(
+        'cookie_get_availability',
+        { from: '2026-10-01', to: '2026-10-02', timeZone: 'Mars/Olympus', calendarIds: [CAL] },
+        api,
+      ),
+    ).rejects.toThrow(ToolInputError);
+    expect(api.calendar.post).not.toHaveBeenCalled();
+  });
 });

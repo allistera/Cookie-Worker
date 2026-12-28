@@ -31,6 +31,7 @@ export class ApiError extends Error {
  *   get(path: string, query?: Query): Promise<any>,
  *   post(path: string, body?: unknown): Promise<any>,
  *   patch(path: string, body?: unknown): Promise<any>,
+ *   put(path: string, body?: unknown): Promise<any>,
  *   delete(path: string, body?: unknown): Promise<any>,
  * }} ServiceCaller
  * @typedef {Record<keyof typeof BINDINGS, ServiceCaller>} Api
@@ -81,6 +82,7 @@ export function createApi(env, identity) {
       get: (path, query) => request('GET', withQuery(path, query)),
       post: (path, body) => request('POST', path, body),
       patch: (path, body) => request('PATCH', path, body),
+      put: (path, body) => request('PUT', path, body),
       delete: (path, body) => request('DELETE', path, body),
     };
   }

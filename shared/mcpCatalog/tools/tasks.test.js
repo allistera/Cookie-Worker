@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { ApiError } from '../api.js';
 import { ToolInputError } from '../results.js';
 import { tools } from './tasks.js';
 import { byName, fakeApi } from '../../test/mcpCatalog.js';
@@ -279,6 +280,8 @@ describe('tasks tools', () => {
       'cookie_list_tasks_by_date',
       'cookie_search_tasks',
       'cookie_list_task_comments',
+      'cookie_get_task_dependencies',
+      'cookie_search_task_blockers',
     ]);
   });
 
@@ -359,5 +362,162 @@ describe('tasks tools', () => {
     const result = await call('cookie_delete_task', { id: TASK }, api);
     expect(api.tasks.delete).toHaveBeenCalledWith('/task-items', { id: TASK });
     expect(result).toEqual({ deleted: true, id: TASK });
+  });
+
+  test('task comment write tools create, edit, and delete comments', async () => {
+    const api = fakeApi();
+    const comment = {
+      id: PROJECT,
+      taskId: TASK,
+      body: 'Follow up with Alice',
+      attachment: null,
+      mine: true,
+    };
+    api.tasks.post.mockResolvedValue({ comment });
+    const created = await call(
+      'cookie_create_task_comment',
+      { taskId: TASK, body: 'Follow up with Alice' },
+      api,
+    );
+    expect(api.tasks.post).toHaveBeenCalledWith('/task-comments', {
+      task: TASK,
+      body: 'Follow up with Alice',
+    });
+    expect(created).toEqual({ comment });
+
+    api.tasks.patch.mockResolvedValue({ comment: { ...comment, body: 'Updated' } });
+    const updated = await call(
+      'cookie_update_task_comment',
+      { id: PROJECT, body: 'Updated', dropAttachment: true },
+      api,
+    );
+    expect(api.tasks.patch).toHaveBeenCalledWith(`/task-comments/${PROJECT}`, {
+      body: 'Updated',
+      attachment: null,
+    });
+    expect(updated.comment.body).toBe('Updated');
+    await expect(call('cookie_update_task_comment', { id: PROJECT }, api)).rejects.toThrow(
+      ToolInputError,
+    );
+
+    api.tasks.delete.mockResolvedValue(null);
+    const deleted = await call('cookie_delete_task_comment', { id: PROJECT }, api);
+    expect(api.tasks.delete).toHaveBeenCalledWith(`/task-comments/${PROJECT}`);
+    expect(deleted).toEqual({ deleted: true, id: PROJECT });
+  });
+
+  test('task dependency tools read, search blockers, add, and remove links', async () => {
+    const api = fakeApi();
+    const blocker = { id: PROJECT, content: 'Prepare brief', projectId: null, completedAt: null };
+    api.tasks.get
+      .mockResolvedValueOnce({ blockedBy: [blocker], blocking: [] })
+      .mockResolvedValueOnce({ tasks: [blocker] });
+
+    const deps = await call('cookie_get_task_dependencies', { taskId: TASK }, api);
+    expect(api.tasks.get).toHaveBeenNthCalledWith(1, '/task-dependencies', { task: TASK });
+    expect(deps).toEqual({ blockedBy: [blocker], blocking: [] });
+
+    const found = await call('cookie_search_task_blockers', { taskId: TASK, query: 'brief' }, api);
+    expect(api.tasks.get).toHaveBeenNthCalledWith(2, '/task-dependencies', {
+      task: TASK,
+      search: 'brief',
+    });
+    expect(found).toEqual({ tasks: [blocker] });
+
+    api.tasks.post.mockResolvedValue({ ok: true });
+    expect(
+      await call('cookie_add_task_dependency', { taskId: TASK, blockerId: PROJECT }, api),
+    ).toEqual({ added: true, taskId: TASK, blockerId: PROJECT });
+    expect(api.tasks.post).toHaveBeenCalledWith('/task-dependencies', {
+      taskId: TASK,
+      blockerId: PROJECT,
+    });
+
+    api.tasks.delete.mockResolvedValue({ ok: true });
+    expect(
+      await call('cookie_remove_task_dependency', { taskId: TASK, blockerId: PROJECT }, api),
+    ).toEqual({ removed: true, taskId: TASK, blockerId: PROJECT });
+    expect(api.tasks.delete).toHaveBeenCalledWith('/task-dependencies', {
+      taskId: TASK,
+      blockerId: PROJECT,
+    });
+  });
+
+  test('task label write tools create, update, and delete labels', async () => {
+    const api = fakeApi();
+    const row = { id: PROJECT, name: 'urgent', color: '#dc2626', taskCount: 0 };
+    api.tasks.post.mockResolvedValue({ label: row });
+    expect(
+      await call('cookie_create_task_label', { name: 'urgent', color: '#dc2626' }, api),
+    ).toEqual({ label: row });
+    expect(api.tasks.post).toHaveBeenCalledWith('/task-labels', {
+      name: 'urgent',
+      color: '#dc2626',
+    });
+
+    api.tasks.patch.mockResolvedValue({ label: { ...row, name: 'high' } });
+    expect(await call('cookie_update_task_label', { id: PROJECT, name: 'high' }, api)).toEqual({
+      label: { ...row, name: 'high' },
+    });
+    await expect(call('cookie_update_task_label', { id: PROJECT }, api)).rejects.toThrow(
+      ToolInputError,
+    );
+
+    api.tasks.delete.mockResolvedValue({ ok: true });
+    expect(await call('cookie_delete_task_label', { id: PROJECT }, api)).toEqual({
+      deleted: true,
+      id: PROJECT,
+    });
+  });
+
+  test('task filter write tools create, update (with 409 retry), and delete saved filters', async () => {
+    const api = fakeApi();
+    api.tasks.get.mockResolvedValueOnce({ revision: 1, filters: [] });
+    api.tasks.put.mockResolvedValueOnce({ revision: 2, filters: [] });
+
+    const created = await call(
+      'cookie_create_task_filter',
+      { name: 'Focus', query: '(p1 | overdue) & !%waiting' },
+      api,
+    );
+    expect(created.filter).toMatchObject({
+      name: 'Focus',
+      query: '(p1 | overdue) & !%waiting',
+    });
+    const filterId = String(created.filter.id);
+    expect(api.tasks.put).toHaveBeenCalledWith('/task-filters', {
+      revision: 1,
+      filters: [created.filter],
+    });
+
+    // Update retries once on 409 revision conflict.
+    api.tasks.get
+      .mockResolvedValueOnce({ revision: 2, filters: [created.filter] })
+      .mockResolvedValueOnce({ revision: 3, filters: [created.filter] });
+    api.tasks.put
+      .mockRejectedValueOnce(new ApiError('tasks', 409, 'Conflict'))
+      .mockResolvedValueOnce({ revision: 4, filters: [] });
+
+    const updated = await call(
+      'cookie_update_task_filter',
+      { id: filterId, name: 'Urgent Focus', query: 'p1' },
+      api,
+    );
+    expect(updated.filter).toEqual({ id: filterId, name: 'Urgent Focus', query: 'p1' });
+    expect(api.tasks.put).toHaveBeenLastCalledWith('/task-filters', {
+      revision: 3,
+      filters: [{ id: filterId, name: 'Urgent Focus', query: 'p1' }],
+    });
+
+    api.tasks.get.mockResolvedValueOnce({ revision: 4, filters: [updated.filter] });
+    api.tasks.put.mockResolvedValueOnce({ revision: 5, filters: [] });
+    expect(await call('cookie_delete_task_filter', { id: filterId }, api)).toEqual({
+      deleted: true,
+      id: filterId,
+    });
+    expect(api.tasks.put).toHaveBeenLastCalledWith('/task-filters', {
+      revision: 4,
+      filters: [],
+    });
   });
 });
