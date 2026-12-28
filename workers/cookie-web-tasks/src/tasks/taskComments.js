@@ -1,4 +1,4 @@
-import { readFormBody, bodyErrorResponse } from '../../../../shared/read-body.js';
+import { readFormBody, readJsonBody, bodyErrorResponse } from '../../../../shared/read-body.js';
 import { queueObjectCleanup } from '../files/objectCleanup.js';
 // Discussion threads on tasks (migration 0096): one task_comments
 // row per entry, in time order, holding text, an attached file, or both.
@@ -129,28 +129,50 @@ export async function createTaskComment(request, sql, userId, env, deps) {
     return Response.json({ error: 'Too many comments, slow down' }, { status: 429 });
   }
 
-  let form;
-  try {
-    form = await readFormBody(request, {
-      maxBytes: MAX_FILE_BYTES + MULTIPART_OVERHEAD_BYTES,
-      fields: ['task', 'body', 'file'],
-    });
-  } catch (error) {
-    return (
-      bodyErrorResponse(error) ??
-      Response.json({ error: 'Invalid multipart body' }, { status: 400 })
-    );
+  const contentType = (request.headers.get('Content-Type') ?? '').toLowerCase();
+  let taskField;
+  let bodyField;
+  /** @type {File | null} */
+  let file = null;
+  if (contentType.startsWith('application/json')) {
+    let payload;
+    try {
+      payload = await readJsonBody(request);
+    } catch (error) {
+      return (
+        bodyErrorResponse(error) ?? Response.json({ error: 'Invalid JSON body' }, { status: 400 })
+      );
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+    taskField = payload.task;
+    bodyField = payload.body ?? '';
+  } else {
+    let form;
+    try {
+      form = await readFormBody(request, {
+        maxBytes: MAX_FILE_BYTES + MULTIPART_OVERHEAD_BYTES,
+        fields: ['task', 'body', 'file'],
+      });
+    } catch (error) {
+      return (
+        bodyErrorResponse(error) ??
+        Response.json({ error: 'Invalid multipart body' }, { status: 400 })
+      );
+    }
+    taskField = form.get('task');
+    bodyField = form.get('body');
+    const rawFile = form.get('file');
+    if (rawFile !== null && !(rawFile instanceof File)) {
+      return Response.json({ error: 'file must be a file' }, { status: 400 });
+    }
+    file = rawFile;
   }
-  const taskField = form.get('task');
   const taskId = validId(taskField) ? String(taskField) : null;
   if (!taskId) return Response.json({ error: 'A valid task id is required' }, { status: 400 });
-  const bodyField = form.get('body');
   const body = bodyField instanceof File ? null : cleanText(bodyField ?? '', MAX_COMMENT_LENGTH);
   if (body === null) return Response.json({ error: 'body must be text' }, { status: 400 });
-  const file = form.get('file');
-  if (file !== null && !(file instanceof File)) {
-    return Response.json({ error: 'file must be a file' }, { status: 400 });
-  }
   if (!body && !file) return Response.json({ error: NEEDS_CONTENT }, { status: 400 });
   if (file && !env.FILES) {
     return Response.json({ error: 'File storage is not configured' }, { status: 503 });

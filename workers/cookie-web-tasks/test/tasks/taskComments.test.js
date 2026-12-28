@@ -249,6 +249,65 @@ describe('POST /task-comments', () => {
     expect(env.FILES.delete).toHaveBeenCalledWith(env.FILES.put.mock.calls[0][0]);
   });
 
+  it('creates a text-only comment from a JSON body (used by internal MCP callers)', async () => {
+    const sql = createMockSql([[ROW]]);
+    const response = await createTaskComment(
+      new Request('https://cookie-web-tasks.example/task-comments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ task: TASK_ID, body: 'Looks good' }),
+      }),
+      sql,
+      USER,
+      {},
+      allow,
+    );
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ comment: ROW });
+    expect(sql.calls).toHaveLength(1);
+    expect(sql.calls[0].values).toEqual([
+      USER,
+      'Looks good',
+      null,
+      null,
+      null,
+      null,
+      TASK_ID,
+      USER,
+    ]);
+  });
+
+  it('rejects malformed or empty JSON comment bodies', async () => {
+    const sql = createMockSql();
+    const invalidJson = await createTaskComment(
+      new Request('https://cookie-web-tasks.example/task-comments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{not-json',
+      }),
+      sql,
+      USER,
+      {},
+      allow,
+    );
+    expect(invalidJson.status).toBe(400);
+
+    const emptyBody = await createTaskComment(
+      new Request('https://cookie-web-tasks.example/task-comments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ task: TASK_ID, body: '   ' }),
+      }),
+      sql,
+      USER,
+      {},
+      allow,
+    );
+    expect(emptyBody.status).toBe(400);
+    expect(sql.calls).toHaveLength(0);
+  });
+
   it('refuses an entry with neither text nor a file', async () => {
     const env = { FILES: r2() };
     const sql = createMockSql();

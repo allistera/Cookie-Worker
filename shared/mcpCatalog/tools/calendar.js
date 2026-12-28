@@ -1,9 +1,11 @@
+import { validTimeZone, wallClock } from '../../availabilityTime.js';
 import { parseRecurrenceRule } from '../../recurrence.js';
 import * as z from 'zod';
 import { ToolInputError } from '../results.js';
 import { provided, READ_ONLY } from './common.js';
 
 const MAX_SPAN_DAYS = 1095;
+const MAX_AVAILABILITY_SPAN_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Google Calendar ids (cookie-web-calendar/src/googleCalendar.js):
@@ -160,6 +162,64 @@ function assertRange(from, to) {
 // The event rows carry nulls for unset fields; the schemas must accept them.
 const eventOut = z.object({ id: z.string() }).passthrough();
 
+const availabilityInterval = z.object({
+  start: z.string(),
+  end: z.string(),
+  startLocal: z.string(),
+  endLocal: z.string(),
+});
+
+const freeInterval = availabilityInterval.extend({
+  durationMinutes: z.number(),
+});
+
+/**
+ * Formats an epoch-ms interval into ISO UTC and local wall-clock strings.
+ *
+ * @param {{start: number, end: number}} interval
+ * @param {(instant: number) => string} toLocal
+ */
+function formatInterval(interval, toLocal) {
+  return {
+    start: new Date(interval.start).toISOString(),
+    end: new Date(interval.end).toISOString(),
+    startLocal: toLocal(interval.start),
+    endLocal: toLocal(interval.end),
+  };
+}
+
+/**
+ * Computes free intervals as the complement of merged `busy` intervals inside
+ * `window`.
+ *
+ * @param {{start: number, end: number}} window
+ * @param {{start: number, end: number}[]} busy
+ * @param {(instant: number) => string} toLocal
+ */
+function computeFreeIntervals(window, busy, toLocal) {
+  /** @type {Array<{start: string, end: string, startLocal: string, endLocal: string, durationMinutes: number}>} */
+  const free = [];
+  let cursor = window.start;
+  for (const interval of busy) {
+    const start = Math.max(window.start, interval.start);
+    const end = Math.min(window.end, interval.end);
+    if (start > cursor) {
+      free.push({
+        ...formatInterval({ start: cursor, end: start }, toLocal),
+        durationMinutes: Math.floor((start - cursor) / 60_000),
+      });
+    }
+    if (end > cursor) cursor = end;
+  }
+  if (window.end > cursor) {
+    free.push({
+      ...formatInterval({ start: cursor, end: window.end }, toLocal),
+      durationMinutes: Math.floor((window.end - cursor) / 60_000),
+    });
+  }
+  return free;
+}
+
 /** @type {import('./types.js').ToolDefinition[]} */
 export const tools = [
   {
@@ -267,6 +327,95 @@ export const tools = [
           allDay: e.allDay,
         })),
         truncated: Boolean(body.truncated) || all.length > limit,
+      };
+    },
+  },
+  {
+    name: 'cookie_get_availability',
+    title: 'Check calendar availability',
+    description:
+      'Checks free/busy availability across 1–10 Cookie calendars over a date range (at most 31 days), ' +
+      'including prep and travel buffers. Returns merged `busy` intervals and open `free` intervals in ' +
+      'UTC ISO and local wall time when `complete` is true. Omit `calendarIds` to check up to 10 Cookie calendars automatically.',
+    inputSchema: z.object({
+      from: date.describe('First date, YYYY-MM-DD'),
+      to: date.describe('Last date, YYYY-MM-DD (at most 31 days inclusive from `from`)'),
+      timeZone: z
+        .string()
+        .min(1)
+        .max(100)
+        .describe('IANA time zone for the requested window (e.g. Europe/London)'),
+      interpretationTimeZone: z
+        .string()
+        .min(1)
+        .max(100)
+        .optional()
+        .describe('IANA time zone for floating Cookie event times; defaults to `timeZone`'),
+      calendarIds: z
+        .array(z.string().uuid())
+        .min(1)
+        .max(10)
+        .optional()
+        .describe(
+          '1–10 Cookie calendar UUIDs from cookie_list_calendars (omit to use Cookie calendars automatically)',
+        ),
+    }),
+    outputSchema: z.object({
+      complete: z.boolean(),
+      timeZone: z.string(),
+      window: z.object({ start: z.string(), end: z.string() }),
+      busy: z.array(availabilityInterval),
+      free: z.array(freeInterval),
+      sources: z.array(z.record(z.string(), z.unknown())),
+      checkedAt: z.string(),
+      error: z.string().optional(),
+    }),
+    annotations: READ_ONLY,
+    async run({ from, to, timeZone: zone, interpretationTimeZone, calendarIds }, api) {
+      const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS;
+      if (!(days >= 0)) throw new ToolInputError('from must not be after to');
+      if (days > MAX_AVAILABILITY_SPAN_DAYS) {
+        throw new ToolInputError('The availability range must be at most 31 days');
+      }
+      const interpZone = interpretationTimeZone ?? zone;
+      if (!validTimeZone(zone) || !validTimeZone(interpZone)) {
+        throw new ToolInputError('timeZone and interpretationTimeZone must be valid IANA zones');
+      }
+      let ids = calendarIds ? [...new Set(calendarIds)] : [];
+      if (!calendarIds) {
+        const listed = await api.calendar.get('/calendars');
+        ids = (listed.calendars ?? [])
+          .map((/** @type {any} */ c) => String(c.id ?? ''))
+          .filter((/** @type {string} */ cid) => UUID.test(cid))
+          .slice(0, 10);
+        if (!ids.length) {
+          throw new ToolInputError('No Cookie calendars are available to check');
+        }
+      }
+      const body = await api.calendar.post('/calendar-availability', {
+        calendarIds: ids,
+        from,
+        to,
+        timeZone: zone,
+        interpretationTimeZone: interpZone,
+        confirmFloatingTimes: true,
+      });
+      const toLocal = wallClock(zone);
+      const complete = Boolean(body.complete);
+      const rawBusy = Array.isArray(body.busy) ? body.busy : [];
+      const windowObj = body.window ?? { start: 0, end: 0 };
+      return {
+        complete,
+        timeZone: zone,
+        window: {
+          start: new Date(windowObj.start).toISOString(),
+          end: new Date(windowObj.end).toISOString(),
+        },
+        busy: complete ? rawBusy.map((/** @type {any} */ i) => formatInterval(i, toLocal)) : [],
+        free: complete ? computeFreeIntervals(windowObj, rawBusy, toLocal) : [],
+        sources: Array.isArray(body.sources) ? body.sources : [],
+        checkedAt: String(body.checkedAt ?? new Date().toISOString()),
+        ...(typeof body.error === 'string' ? { error: body.error } : {}),
       };
     },
   },
