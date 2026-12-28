@@ -18,7 +18,7 @@
 
 import { MCP_SERVERS } from './mcpServers.js';
 import { executeRun } from './runner.js';
-import { nextRunAt, normalizeTrigger, TriggerError } from './schedule.js';
+import { isEventTrigger, nextRunAt, normalizeTrigger, TriggerError } from './schedule.js';
 import { syncSystemAutomations } from './systemAutomations.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -71,6 +71,14 @@ function cleanMcpServers(value) {
 
 const MCP_SERVERS_RULE = 'mcpServers must be a list of servers from Connections';
 const COOKIE_MCP_RULE = 'useCookieMcp must be a boolean';
+
+/** @param {import('postgres').TransactionSql} tx @param {string} id @param {string} userId @param {Date | null} cursor */
+async function setEventCursor(tx, id, userId, cursor) {
+  await tx`
+    UPDATE automations SET event_cursor_at = ${cursor}
+    WHERE id = ${id} AND user_id = ${userId}
+  `;
+}
 
 /** @param {import('postgres').TransactionSql} tx @param {string} id @param {string} userId @param {boolean} enabled */
 async function setCookieAccess(tx, id, userId, enabled) {
@@ -158,16 +166,18 @@ export async function createAutomation(sql, userId, body, now) {
     SELECT count(*)::int AS count FROM automations WHERE user_id = ${userId} AND NOT system
   `;
     if (count >= MAX_AUTOMATIONS) return null;
+    const isEvent = isEventTrigger(trigger);
     const [created] = await tx`
     INSERT INTO automations (user_id, name, handler, instruction, trigger, next_run_at,
                              mcp_servers)
     VALUES (${userId}, ${name}, 'agent', ${instruction}, ${sql.json(trigger)},
-            ${nextRunAt(trigger, now)}, ${sql.json(mcpServers)})
+            ${isEvent ? null : nextRunAt(trigger, now)}, ${sql.json(mcpServers)})
     RETURNING id, name, handler, instruction, trigger, enabled, next_run_at AS "nextRunAt",
          created_at AS "createdAt", system,
          mcp_servers AS "mcpServers",
          COALESCE((to_jsonb(automations)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
   `;
+    if (isEvent) await setEventCursor(tx, String(created.id), userId, now);
     if (body.useCookieMcp === false) {
       await setCookieAccess(tx, String(created.id), userId, false);
       return { ...created, useCookieMcp: false };
@@ -236,17 +246,23 @@ export async function updateAutomation(sql, userId, body, now) {
       `;
       if (!existing) return null;
       const enabled = hasEnabled ? body.enabled : Boolean(existing.enabled);
+      const wasEvent = isEventTrigger(existing.trigger);
+      const effectiveIsEvent = requested ? isEventTrigger(requested) : wasEvent;
       // The next run is worked out afresh only when the schedule changes or
       // the automation is switched back on: from now, never from a time in
-      // the past that the next tick would run at once. Any other change
-      // leaves it as it is.
-      let next = enabled ? existing.nextRunAt : null;
-      if (enabled && (requested || !existing.enabled)) {
-        // A stored schedule is read again when it is only being switched on,
-        // so one this code can no longer read is refused rather than left due.
+      // the past that the next tick would run at once. Event triggers keep
+      // next_run_at NULL and advance event_cursor_at to now on trigger change
+      // or re-enable so they never backfill old mail.
+      let next = enabled && !effectiveIsEvent ? existing.nextRunAt : null;
+      if (enabled && !effectiveIsEvent && (requested || !existing.enabled)) {
         next = nextRunAt(requested ?? normalizeTrigger(existing.trigger), now);
       }
       if (hasUseCookieMcp) await setCookieAccess(tx, id, userId, body.useCookieMcp);
+      if (effectiveIsEvent && (requested || !existing.enabled || !wasEvent)) {
+        await setEventCursor(tx, id, userId, now);
+      } else if (!effectiveIsEvent && wasEvent) {
+        await setEventCursor(tx, id, userId, null);
+      }
       const [updated] = await tx`
         UPDATE automations SET
           name = CASE WHEN ${hasName}::boolean THEN ${cleanName(body.name)} ELSE name END,

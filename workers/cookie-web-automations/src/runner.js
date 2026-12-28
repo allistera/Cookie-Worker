@@ -12,6 +12,7 @@
 
 import { configureOpenAi } from '../../../shared/openai.js';
 import { runAgent } from './agent.js';
+import { claimNextEventRun, pruneOldEvents } from './eventTriggers.js';
 import { RunError } from './jobTools.js';
 import { loadMcpTools } from './mcpTools.js';
 import { nextRunAt, normalizeTrigger } from './schedule.js';
@@ -264,6 +265,7 @@ export async function runDueAutomations(sql, env, now, report, concurrency = 1) 
   `;
   // An hourly job writes some twenty runs a day; the list shows a handful.
   await sql`DELETE FROM automation_runs WHERE started_at < now() - interval '30 days'`;
+  await pruneOldEvents(sql).catch((error) => report('event_prune', error));
   // The jobs Cookie sets up itself, added or removed before anything is
   // claimed. A failure here must not hold up the automations already due.
   try {
@@ -272,12 +274,17 @@ export async function runDueAutomations(sql, env, now, report, concurrency = 1) 
     report('system_automations', error);
   }
   let claimed = 0;
+  let noMoreSchedule = false;
   /** @type {Set<Promise<void>>} */
   const active = new Set();
   try {
     while (claimed < MAX_RUNS_PER_TICK) {
       if (active.size >= concurrency) await Promise.race(active);
-      const next = await claimNext(sql, now, report);
+      let next = noMoreSchedule ? null : await claimNext(sql, now, report);
+      if (!next) {
+        noMoreSchedule = true;
+        next = await claimNextEventRun(sql, now, report);
+      }
       if (!next) break;
       claimed += 1;
       const { automation, runId } = next;

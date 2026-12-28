@@ -48,7 +48,7 @@ describe('normalizeTrigger', () => {
 
   test.each([
     ['a missing trigger', undefined],
-    ['another type', { type: 'event', expression: '0 9 * * *', timeZone: 'UTC' }],
+    ['another type', { type: 'unknown', expression: '0 9 * * *', timeZone: 'UTC' }],
     ['a cron trigger with no expression', { type: 'cron', timeZone: 'UTC' }],
     ['an expression that is not text', { type: 'cron', expression: 9, timeZone: 'UTC' }],
     ['a blank expression', { type: 'cron', expression: '   ', timeZone: 'UTC' }],
