@@ -1514,8 +1514,10 @@ response for existing clients.
 
 ### AI Task plans
 
-`POST /task-items/generate` accepts `{ text, timeZone, dueDate? }` (text up to
-1000 characters). It uses the existing authenticated AI quota and
+`POST /task-items/generate` accepts `{ text, timeZone, dueDate?, generateSubtasks? }`
+(text up to 1000 characters). The optional boolean `generateSubtasks` defaults
+to true. Set it to false to generate and save only a title and description for
+the parent task. The response then includes `subtasks: []`. It uses the existing authenticated AI quota and
 `OPENAI_API_KEY` to generate a title, description, and zero to eight useful
 subtasks, with `reasoning.effort` set to `low` on a reasoning model, which its
 larger output allowance leaves room for. The parent and children are saved
