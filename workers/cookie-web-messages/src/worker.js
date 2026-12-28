@@ -6,6 +6,14 @@ import { invitationSender } from '../../../shared/calendarInvitation.js';
 import { snoozeTasks } from './smartSnooze.js';
 import { getContacts } from './contacts.js';
 import { getContactInsights, patchContactInsights } from './contactInsights.js';
+import {
+  createContactDate,
+  deleteContactDate,
+  getPersonDetail,
+  listPeople,
+  updateContactDate,
+  updateKeepInTouch,
+} from './people.js';
 import { handleCommitments } from './commitments.js';
 import { listReadLater, removeReadLater, saveReadLater } from './readLater.js';
 import {
@@ -173,6 +181,16 @@ const router = createRouter(
       getContactInsights(sql, userId, url),
     'PATCH /messages/contact-insights': async ({ sql, userId, body }) =>
       patchContactInsights(sql, userId, await body()),
+    'GET /messages/people': ({ sql, userId, url }) => listPeople(sql, userId, url),
+    'GET /messages/people/detail': ({ sql, userId, url }) => getPersonDetail(sql, userId, url),
+    'PATCH /messages/people/keep-in-touch': async ({ sql, userId, body }) =>
+      updateKeepInTouch(sql, userId, await body()),
+    'POST /messages/people/dates': async ({ sql, userId, body }) =>
+      createContactDate(sql, userId, await body()),
+    'PATCH /messages/people/dates': async ({ sql, userId, body }) =>
+      updateContactDate(sql, userId, await body()),
+    'DELETE /messages/people/dates': ({ sql, userId, url }) =>
+      deleteContactDate(sql, userId, url.searchParams.get('id')),
     'GET /messages/attachment-content': ({ sql, userId, url, env }) =>
       getAttachmentContent(sql, userId, url.searchParams.get('id'), blobReader(env)),
     'GET /messages/expiry': ({ sql, userId, url }) =>
@@ -226,9 +244,12 @@ const { worker, Internal } = createApiWorker({
   // connection gets one more go on a fresh client (the PATCH body is replayed
   // from a clone taken up front). POST is not retried since it sends mail and
   // may have landed.
-  retryable: (request) =>
-    request.method === 'GET' ||
-    (request.method === 'PATCH' && new URL(request.url).pathname !== '/messages/feeds'),
+  retryable: (request) => {
+    if (request.method === 'GET') return true;
+    if (request.method !== 'PATCH') return false;
+    const pathname = new URL(request.url).pathname;
+    return pathname !== '/messages/feeds' && pathname !== '/messages/people/keep-in-touch';
+  },
   route: ({ url, request, env, ctx }) => {
     const replay = request.method === 'PATCH' ? /** @type {Request} */ (request.clone()) : null;
     return (sql, userId, attempt) =>
