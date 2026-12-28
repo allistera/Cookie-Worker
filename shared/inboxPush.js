@@ -1,6 +1,6 @@
 import { validId } from './pagination.js';
 
-const INBOX_PING_OPS = new Set(['INSERT', 'UPDATE', 'DELETE', 'REMINDER']);
+const INBOX_PING_OPS = new Set(['INSERT', 'UPDATE', 'DELETE', 'REMINDER', 'PUSH']);
 
 /**
  * Validates and normalizes a content-free inbox ping payload to
@@ -8,7 +8,7 @@ const INBOX_PING_OPS = new Set(['INSERT', 'UPDATE', 'DELETE', 'REMINDER']);
  * Cookie-Web handles both sources identically during cutover.
  *
  * @param {any} payload
- * @returns {{ op: 'INSERT' | 'UPDATE' | 'DELETE' | 'REMINDER', event_id?: string } | null}
+ * @returns {{ op: 'INSERT' | 'UPDATE' | 'DELETE' | 'REMINDER' | 'PUSH', event_id?: string } | null}
  */
 export function normalizeInboxPayload(payload) {
   const op = payload?.op;
@@ -27,7 +27,7 @@ export function normalizeInboxPayload(payload) {
  *
  * @param {any} env
  * @param {string | null | undefined} userId
- * @param {{ op: 'INSERT' | 'UPDATE' | 'DELETE' | 'REMINDER', event_id?: string | null }} payload
+ * @param {{ op: 'INSERT' | 'UPDATE' | 'DELETE' | 'REMINDER' | 'PUSH', event_id?: string | null }} payload
  * @returns {Promise<boolean>}
  */
 export async function pushInboxPing(env, userId, payload) {

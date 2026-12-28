@@ -7,6 +7,7 @@ const BINDINGS = /** @type {const} */ ({
   send: 'SEND',
   calendar: 'CALENDAR',
   tasks: 'TASKS',
+  notifications: 'NOTIFICATIONS',
 });
 
 export class ApiError extends Error {

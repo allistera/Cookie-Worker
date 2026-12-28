@@ -57,6 +57,7 @@
     { "binding": "SEND", "service": "cookie-web-send", "entrypoint": "Internal" },
     { "binding": "CALENDAR", "service": "cookie-web-calendar", "entrypoint": "Internal" },
     { "binding": "TASKS", "service": "cookie-web-tasks", "entrypoint": "Internal" },
+    { "binding": "NOTIFICATIONS", "service": "cookie-web-notifications", "entrypoint": "Internal" },
   ],
   // Analytics Engine: one row per HTTP request (service, method, route,
   // duration, status; shared/responseMetrics.js) and one per database query
