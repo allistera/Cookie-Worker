@@ -326,9 +326,37 @@ describe('routing', () => {
     expect(mockQuery).not.toHaveBeenCalled();
   });
 
+  test('previews an automation via POST /automations/dry-run without mutating tasks', async () => {
+    const model = createResponsesApi([
+      {
+        status: 'completed',
+        output: [modelToolCall('call_1', 'cookie_create_task', { content: 'Dry-run task' })],
+      },
+      modelAnswer({ succeeded: true, summary: 'Would create 1 task.' }),
+    ]);
+    vi.stubGlobal('fetch', model.fetchImpl);
+    mockQuery.mockResolvedValueOnce([AUTOMATION]);
+
+    const response = await send(
+      request('/automations/dry-run', { method: 'POST', json: { id: ID } }),
+    );
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).run).toMatchObject({
+      dryRun: true,
+      status: 'succeeded',
+      summary: 'Would create 1 task.',
+      details: {
+        plannedActions: [{ tool: 'cookie_create_task', arguments: { content: 'Dry-run task' } }],
+      },
+    });
+    expect(tasksCall).not.toHaveBeenCalled();
+  });
+
   test.each([
     ['/automations', 'PUT', 'GET, POST, PATCH, DELETE'],
     ['/automations/run', 'GET', 'POST'],
+    ['/automations/dry-run', 'GET', 'POST'],
     ['/automation-runs', 'POST', 'GET'],
   ])('answers 405 with the allowed methods for %s %s', async (path, method, allow) => {
     const response = await send(request(path, { method }));

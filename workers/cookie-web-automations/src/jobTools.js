@@ -26,6 +26,7 @@ export class RunError extends Error {}
  *   timeZone: string,
  *   now: Date,
  *   useCookieMcp?: boolean,
+ *   dryRun?: boolean,
  *   mcpTools?: import('./mcpTools.js').McpRunTool[],
  *   mcpServers?: string[],
  * }} RunContext
@@ -39,6 +40,62 @@ export const MAX_MOVES_PER_RUN = 100;
 /** @param {number} count @param {string} noun */
 function counted(count, noun) {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
+/**
+ * Counts overdue tasks without mutating anything (shared by real runs and dry runs).
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string} today
+ */
+async function readOverdueCounts(sql, userId, today) {
+  const [counts] = await sql`
+    SELECT count(*) FILTER (WHERE mirrored)::int AS mirrored,
+           count(*) FILTER (WHERE NOT mirrored)::int AS own
+    FROM (
+      SELECT (t.todoist_id IS NOT NULL AND EXISTS (
+                SELECT 1 FROM todoist_connections c
+                WHERE c.user_id = t.user_id AND c.sync_tasks)) AS mirrored
+      FROM task_items t
+      WHERE t.user_id = ${userId} AND t.kind = 'task' AND t.completed_at IS NULL
+        AND t.due_date < ${today}::date
+    ) overdue
+  `;
+  return {
+    mirrored: Number(counts?.mirrored ?? 0),
+    waiting: Number(counts?.own ?? 0),
+  };
+}
+
+/**
+ * Dry-run preview for rescheduling overdue tasks: reads the overdue counts
+ * without calling the Tasks Worker or modifying any task.
+ *
+ * @param {RunContext} context
+ */
+async function previewRescheduleOverdue({ sql, identity, timeZone, now }) {
+  const today = localDate(timeZone, now);
+  const { mirrored, waiting } = await readOverdueCounts(sql, identity.userId, today);
+  const wouldMove = Math.min(waiting, MAX_MOVES_PER_RUN);
+  const notes = [];
+  if (waiting > wouldMove) {
+    notes.push(`${counted(waiting - wouldMove, 'more task')} would move on the next run.`);
+  }
+  if (mirrored) {
+    notes.push(
+      `Would leave ${counted(mirrored, 'Todoist task')} as ${mirrored === 1 ? 'it is' : 'they are'}.`,
+    );
+  }
+  const lead = wouldMove
+    ? `Would move ${counted(wouldMove, 'overdue task')} to today (${today}).`
+    : 'Nothing is overdue, so no tasks would be moved.';
+  return {
+    summary: [lead, ...notes].join(' '),
+    wouldMove,
+    remainingAfterBatch: Math.max(0, waiting - wouldMove),
+    todoistSkipped: mirrored,
+  };
 }
 
 /**
@@ -58,20 +115,7 @@ async function rescheduleOverdue({ sql, services, identity, timeZone, now }) {
   // Counted apart from the rows below, so the tasks this run may move are
   // chosen before any limit applies: a long backlog of Todoist mirrors can
   // never crowd them out.
-  const [counts] = await sql`
-    SELECT count(*) FILTER (WHERE mirrored)::int AS mirrored,
-           count(*) FILTER (WHERE NOT mirrored)::int AS own
-    FROM (
-      SELECT (t.todoist_id IS NOT NULL AND EXISTS (
-                SELECT 1 FROM todoist_connections c
-                WHERE c.user_id = t.user_id AND c.sync_tasks)) AS mirrored
-      FROM task_items t
-      WHERE t.user_id = ${identity.userId} AND t.kind = 'task' AND t.completed_at IS NULL
-        AND t.due_date < ${today}::date
-    ) overdue
-  `;
-  const mirrored = Number(counts?.mirrored ?? 0);
-  const waiting = Number(counts?.own ?? 0);
+  const { mirrored, waiting } = await readOverdueCounts(sql, identity.userId, today);
   const own = waiting
     ? await sql`
         SELECT t.id, to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate"
@@ -190,7 +234,11 @@ const NO_INPUT = z.object({});
 
 /**
  * @typedef {{
- *   name: string, description: string, inputSchema: import('zod').ZodObject<any>,
+ *   name: string,
+ *   description: string,
+ *   inputSchema: import('zod').ZodObject<any>,
+ *   annotations?: {readOnlyHint?: boolean, destructiveHint?: boolean},
+ *   dryRunPreview?: (context: RunContext) => Promise<{summary: string} & Record<string, unknown>>,
  *   run(args: any, api: any, context: RunContext): Promise<Record<string, unknown>>,
  * }} JobTool
  */
@@ -215,6 +263,8 @@ export const JOB_TOOLS = [
       'changes: repeating schedules and times stay. Tasks synced from Todoist are left alone. ' +
       'Prefer this to updating overdue tasks one by one.',
     inputSchema: NO_INPUT,
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    dryRunPreview: previewRescheduleOverdue,
     run: asTool(rescheduleOverdue),
   },
   {
@@ -223,6 +273,7 @@ export const JOB_TOOLS = [
       'Syncs the owner’s Todoist account with Cookie: sends completions made in Cookie to ' +
       'Todoist, then mirrors Todoist’s projects and tasks into Cookie.',
     inputSchema: NO_INPUT,
+    annotations: { readOnlyHint: false, destructiveHint: false },
     run: asTool(syncTodoist),
   },
   {
@@ -231,6 +282,7 @@ export const JOB_TOOLS = [
       'Rebuilds AI Today for the mailbox owner: the mail triage, and the news round-up when ' +
       'today’s has not been built yet. Can take a few minutes.',
     inputSchema: NO_INPUT,
+    annotations: { readOnlyHint: false, destructiveHint: false },
     run: asTool(refreshAiToday),
   },
 ];

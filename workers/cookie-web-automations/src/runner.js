@@ -12,10 +12,15 @@
 
 import { configureOpenAi } from '../../../shared/openai.js';
 import { runAgent } from './agent.js';
-import { claimNextEventRun, pruneOldEvents } from './eventTriggers.js';
+import {
+  buildEventInstruction,
+  claimNextEventRun,
+  findSampleEventEmail,
+  pruneOldEvents,
+} from './eventTriggers.js';
 import { RunError } from './jobTools.js';
 import { loadMcpTools } from './mcpTools.js';
-import { nextRunAt, normalizeTrigger } from './schedule.js';
+import { isEventTrigger, nextRunAt, normalizeTrigger } from './schedule.js';
 import { syncSystemAutomations } from './systemAutomations.js';
 
 // How many automations one tick runs, oldest due first; the rest wait for
@@ -44,6 +49,21 @@ const MAX_OUTPUT_LENGTH = 8000;
  */
 
 /**
+ * Sanitizes summary and output strings the same way persisted runs do.
+ *
+ * @param {string} summary
+ * @param {string} output
+ */
+function formatOutcomeText(summary, output) {
+  const cleanSummary = summary.replaceAll('\0', '').slice(0, MAX_SUMMARY_LENGTH).toWellFormed();
+  let cleanOutput = output.replaceAll('\0', '').toWellFormed();
+  if (cleanOutput.length > MAX_OUTPUT_LENGTH) {
+    cleanOutput = `${cleanOutput.slice(0, MAX_OUTPUT_LENGTH).toWellFormed()}\n\n[Output truncated.]`;
+  }
+  return { cleanSummary, cleanOutput };
+}
+
+/**
  * Truncates and persists one automation run's outcome.
  *
  * @param {import('postgres').Sql} sql
@@ -56,14 +76,7 @@ const MAX_OUTPUT_LENGTH = 8000;
  * @returns {Promise<{status: 'succeeded' | 'failed', summary: string}>}
  */
 export async function settleRun(sql, runId, outcome, output, logs, startedAt, handler) {
-  const cleanSummary = outcome.summary
-    .replaceAll('\0', '')
-    .slice(0, MAX_SUMMARY_LENGTH)
-    .toWellFormed();
-  let cleanOutput = output.replaceAll('\0', '').toWellFormed();
-  if (cleanOutput.length > MAX_OUTPUT_LENGTH) {
-    cleanOutput = `${cleanOutput.slice(0, MAX_OUTPUT_LENGTH).toWellFormed()}\n\n[Output truncated.]`;
-  }
+  const { cleanSummary, cleanOutput } = formatOutcomeText(outcome.summary, output);
   await sql`
     UPDATE automation_runs
     SET status = ${outcome.status}, summary = ${cleanSummary}, finished_at = now(),
@@ -185,6 +198,138 @@ export async function executeRun(sql, env, automation, runId, now, report) {
     };
   }
   return settleRun(sql, runId, outcome, output, logs, started, automation.handler);
+}
+
+/**
+ * Simulates one automation run without writing to the database or executing
+ * any mutating tools. Read-only tools still read the owner's real data so the
+ * preview reflects what would actually happen.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {RunnerEnv} env
+ * @param {RunnableAutomation} automation
+ * @param {Date} now
+ * @param {Report} report
+ * @returns {Promise<{
+ *   status: 'succeeded' | 'failed',
+ *   summary: string,
+ *   finishedAt: string,
+ *   details: {
+ *     output: string,
+ *     logs: import('./agent.js').ToolLog[],
+ *     plannedActions: import('./tools.js').PlannedAction[],
+ *     sampleEvent?: {messageId: string, from: string, subject: string, receivedAt: string} | null,
+ *   },
+ * }>}
+ */
+export async function executeDryRun(sql, env, automation, now, report) {
+  /** @type {{status: 'succeeded' | 'failed', summary: string}} */
+  let outcome;
+  const started = Date.now();
+  let output = '';
+  /** @type {import('./agent.js').ToolLog[]} */
+  const logs = [];
+  /** @type {import('./tools.js').PlannedAction[]} */
+  const plannedActions = [];
+  /** @type {{messageId: string, from: string, subject: string, receivedAt: string} | null | undefined} */
+  let sampleEvent;
+
+  try {
+    let instruction = String(automation.instruction ?? '').trim();
+    if (!instruction) {
+      throw new RunError('This automation has no AI Task. Add one in its settings.');
+    }
+    const apiKey = String(env.OPENAI_API_KEY ?? '').trim();
+    if (!apiKey) throw new Error('OPENAI_API_KEY is not set');
+    configureOpenAi(env);
+    let normalized;
+    try {
+      normalized = normalizeTrigger(automation.trigger);
+    } catch {
+      throw new RunError('Its schedule could not be read. Set it again in its settings.');
+    }
+
+    if (isEventTrigger(normalized)) {
+      const sample = await findSampleEventEmail(sql, automation.userId, normalized, now);
+      if (!sample) {
+        return {
+          status: 'succeeded',
+          summary: 'No recent emails match this trigger filter, so nothing would run.',
+          finishedAt: new Date().toISOString(),
+          details: { output: '', logs: [], plannedActions: [], sampleEvent: null },
+        };
+      }
+      const sender = [sample.fromName?.trim(), sample.fromAddress ? `<${sample.fromAddress}>` : '']
+        .filter(Boolean)
+        .join(' ');
+      sampleEvent = {
+        messageId: sample.id,
+        from: sender || '(unknown sender)',
+        subject: sample.subject?.trim() || '(no subject)',
+        receivedAt: sample.receivedAt ? new Date(sample.receivedAt).toISOString() : '',
+      };
+      instruction = buildEventInstruction(instruction, sample);
+    }
+
+    const mcp = await loadMcpTools(
+      sql,
+      automation.userId,
+      automation.mcpServers,
+      env.MCP_TOKEN_ENCRYPTION_KEY,
+      now,
+      env.publicRequest,
+    );
+    const answer = await runAgent({
+      instruction,
+      context: {
+        sql,
+        services: env,
+        identity: { userId: automation.userId, email: automation.email },
+        timeZone: normalized.timeZone,
+        now,
+        useCookieMcp: automation.useCookieMcp,
+        dryRun: true,
+        mcpTools: mcp.tools,
+        mcpServers: mcp.servers,
+      },
+      apiKey,
+      model: env.OPENAI_AUTOMATION_MODEL,
+      report,
+      fetchImpl: env.fetchImpl,
+      logTool: (entry) => logs.push(entry),
+      onPlannedAction: (action) => plannedActions.push(action),
+    });
+    outcome = { status: answer.succeeded ? 'succeeded' : 'failed', summary: answer.summary };
+    output = answer.output;
+  } catch (error) {
+    if (!(error instanceof RunError)) report('dry_run', error, { handler: automation.handler });
+    outcome = {
+      status: 'failed',
+      summary: error instanceof RunError ? error.message : 'The dry run failed.',
+    };
+  }
+
+  const { cleanSummary, cleanOutput } = formatOutcomeText(outcome.summary, output);
+  console.log(
+    JSON.stringify({
+      event: 'automation_dry_run',
+      durationMs: Date.now() - started,
+      handler: automation.handler,
+      status: outcome.status,
+      plannedActions: plannedActions.length,
+    }),
+  );
+  return {
+    status: outcome.status,
+    summary: cleanSummary,
+    finishedAt: new Date().toISOString(),
+    details: {
+      output: cleanOutput,
+      logs,
+      plannedActions,
+      ...(sampleEvent !== undefined ? { sampleEvent } : {}),
+    },
+  };
 }
 
 /**

@@ -19,7 +19,16 @@ const MAX_RESULT_LENGTH = 20_000;
 /**
  * @typedef {import('./jobTools.js').RunContext} RunContext
  * @typedef {{
- *   name: string, description: string, inputSchema: import('zod').ZodObject<any>,
+ *   tool: string,
+ *   arguments: Record<string, unknown>,
+ *   preview?: string,
+ * }} PlannedAction
+ * @typedef {{
+ *   name: string,
+ *   description: string,
+ *   inputSchema: import('zod').ZodObject<any>,
+ *   annotations?: {readOnlyHint?: boolean, destructiveHint?: boolean},
+ *   dryRunPreview?: (context: RunContext) => Promise<{summary: string} & Record<string, unknown>>,
  *   run(args: any, api: any, context: RunContext): Promise<Record<string, unknown>>,
  * }} Tool
  */
@@ -72,12 +81,45 @@ function failedCall(message) {
 }
 
 /**
+ * @param {string} toolName
+ * @param {Record<string, unknown>} args
+ * @param {Record<string, unknown>} [extra]
+ * @param {string} [preview]
+ * @returns {{output: string, failed: boolean, simulated: true, plannedAction: PlannedAction}}
+ */
+function simulatedCall(toolName, args, extra = {}, preview) {
+  /** @type {PlannedAction} */
+  const plannedAction = {
+    tool: toolName,
+    arguments: args,
+    ...(preview ? { preview } : {}),
+  };
+  return {
+    output: capped(
+      JSON.stringify({
+        dryRun: true,
+        simulated: true,
+        tool: toolName,
+        message: 'Dry run: this action was not executed. No changes were made.',
+        arguments: args,
+        ...extra,
+      }),
+    ),
+    failed: false,
+    simulated: true,
+    plannedAction,
+  };
+}
+
+/**
  * Runs a tool call and returns its outcome and the text to send to the model.
+ * During a dry run (`context.dryRun === true`), read-only tools execute
+ * normally while any tool that can modify state is simulated without running.
  *
  * @param {{name: string, arguments: string}} call
  * @param {RunContext} context
  * @param {(operation: string, error: unknown, extra?: Record<string, unknown>) => void} report
- * @returns {Promise<{output: string, failed: boolean}>}
+ * @returns {Promise<{output: string, failed: boolean, simulated?: boolean, plannedAction?: PlannedAction}>}
  */
 export async function callTool(call, context, report) {
   const tool = availableTools(context.useCookieMcp).find(
@@ -94,6 +136,13 @@ export async function callTool(call, context, report) {
     return failedCall('the arguments were not valid JSON.');
   }
   if (mcpTool) {
+    if (context.dryRun && mcpTool.readOnly !== true) {
+      const args =
+        input && typeof input === 'object' && !Array.isArray(input)
+          ? /** @type {Record<string, unknown>} */ (input)
+          : {};
+      return simulatedCall(mcpTool.name, args);
+    }
     // The server checks what its own tool is given, and says what is wrong.
     try {
       const result = await mcpTool.call(input);
@@ -115,6 +164,21 @@ export async function callTool(call, context, report) {
   if (!tool) return failedCall(`there is no tool named ${call.name}.`);
   const parsed = tool.inputSchema.safeParse(input);
   if (!parsed.success) return failedCall(`invalid input: ${z.prettifyError(parsed.error)}`);
+  if (context.dryRun && tool.annotations?.readOnlyHint !== true) {
+    const args = /** @type {Record<string, unknown>} */ (parsed.data);
+    if (tool.dryRunPreview) {
+      try {
+        const previewData = await tool.dryRunPreview(context);
+        return simulatedCall(tool.name, args, previewData, previewData.summary);
+      } catch (error) {
+        if (error instanceof RunError) return failedCall(error.message);
+        const { content, known } = failureText(error);
+        if (!known) report('tool', error, { tool: call.name });
+        return failedCall(content);
+      }
+    }
+    return simulatedCall(tool.name, args);
+  }
   try {
     const api = createApi(context.services, context.identity);
     return {

@@ -47,6 +47,72 @@ export async function pruneOldEvents(sql) {
   `;
 }
 
+const SAMPLE_EVENT_LOOKBACK_MS = 30 * 86_400_000;
+
+/**
+ * Finds the most recent matching screened-in, non-spam email for an
+ * email_received event trigger without writing anything to the database.
+ * Used to preview an event-triggered automation during a dry run.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {import('./schedule.js').EventTrigger} trigger
+ * @param {Date} now
+ * @returns {Promise<{id: string, fromName: string | null, fromAddress: string | null, subject: string | null, receivedAt: string | Date | null} | null>}
+ */
+export async function findSampleEventEmail(sql, userId, trigger, now) {
+  if (trigger.event !== 'email_received') return null;
+  const since = new Date(now.getTime() - SAMPLE_EVENT_LOOKBACK_MS);
+  const fromPattern = trigger.from ? `%${escapeLike(trigger.from)}%` : null;
+  const subjectPattern = trigger.subject ? `%${escapeLike(trigger.subject)}%` : null;
+  const labelFilter = trigger.label ?? null;
+
+  const [message] = await sql`
+    SELECT m.id, m.from_name AS "fromName", m.from_address AS "fromAddress",
+           m.subject, COALESCE(m.released_at, m.created_at) AS "receivedAt"
+    FROM messages m
+    LEFT JOIN message_ai ai ON ai.message_id = m.id
+    WHERE m.user_id = ${userId}
+      AND NOT m.is_sent
+      AND NOT m.is_deleted
+      AND m.screening_status = 'allowed'
+      AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
+      AND NOT EXISTS (
+        SELECT 1 FROM effective_sender_decision(m.user_id, m.from_address) sender
+        WHERE sender.decision = 'blocked'
+      )
+      AND COALESCE(m.released_at, m.created_at) >= ${since}
+      AND COALESCE(m.released_at, m.created_at) <= ${now}
+      AND (
+        ${fromPattern}::text IS NULL
+        OR m.from_address ILIKE ${fromPattern} ESCAPE '\'
+        OR COALESCE(m.from_name, '') ILIKE ${fromPattern} ESCAPE '\'
+      )
+      AND (
+        ${subjectPattern}::text IS NULL
+        OR COALESCE(m.subject, '') ILIKE ${subjectPattern} ESCAPE '\'
+      )
+      AND (
+        ${labelFilter}::text IS NULL
+        OR EXISTS (
+          SELECT 1 FROM message_labels ml
+          JOIN labels l ON l.id = ml.label_id AND l.user_id = m.user_id
+          WHERE ml.message_id = m.id AND lower(l.name) = lower(${labelFilter})
+        )
+      )
+    ORDER BY COALESCE(m.released_at, m.created_at) DESC, m.id DESC
+    LIMIT 1
+  `;
+  if (!message) return null;
+  return {
+    id: String(message.id),
+    fromName: message.fromName ?? null,
+    fromAddress: message.fromAddress ?? null,
+    subject: message.subject ?? null,
+    receivedAt: message.receivedAt ?? null,
+  };
+}
+
 /**
  * Finds and atomically claims one matching email event across enabled
  * event-triggered automations. Returns null when nothing is waiting.

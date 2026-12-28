@@ -266,3 +266,133 @@ describe('the tools of an MCP connection', () => {
     });
   });
 });
+
+describe('dryRun mode in callTool', () => {
+  test('executes read-only Cookie tools normally during a dry run', async () => {
+    const projects = [{ id: 'project-1', name: 'Work' }];
+    const tasks = createTasksService(() => ({ status: 200, body: { projects } }));
+
+    await expect(
+      callTool(call('cookie_list_projects'), { ...context(tasks), dryRun: true }, vi.fn()),
+    ).resolves.toEqual({
+      output: JSON.stringify({ projects }),
+      failed: false,
+    });
+    expect(tasks.calls).toHaveLength(1);
+  });
+
+  test('simulates mutating Cookie tools without calling any service and records plannedAction', async () => {
+    const tasks = createTasksService();
+
+    const result = await callTool(
+      call('cookie_create_task', { content: 'Review invoice', priority: 2 }),
+      { ...context(tasks), dryRun: true },
+      vi.fn(),
+    );
+
+    expect(tasks.calls).toEqual([]);
+    expect(result.failed).toBe(false);
+    expect(result.simulated).toBe(true);
+    expect(result.plannedAction).toEqual({
+      tool: 'cookie_create_task',
+      arguments: { content: 'Review invoice', priority: 2 },
+    });
+    expect(JSON.parse(result.output)).toMatchObject({
+      dryRun: true,
+      simulated: true,
+      tool: 'cookie_create_task',
+    });
+  });
+
+  test('still validates arguments for mutating tools during a dry run', async () => {
+    const tasks = createTasksService();
+
+    const result = await callTool(
+      call('cookie_create_task', {}),
+      { ...context(tasks), dryRun: true },
+      vi.fn(),
+    );
+
+    expect(result.failed).toBe(true);
+    expect(result.simulated).toBeUndefined();
+    expect(tasks.calls).toEqual([]);
+  });
+
+  test('previews cookie_reschedule_overdue_tasks via read-only count without calling Tasks API', async () => {
+    const sql = createMockSql([[{ mirrored: 1, own: 3 }]]);
+    const tasks = createTasksService();
+
+    const result = await callTool(
+      call('cookie_reschedule_overdue_tasks'),
+      { ...context(tasks), sql, dryRun: true },
+      vi.fn(),
+    );
+
+    expect(tasks.calls).toEqual([]);
+    expect(result.failed).toBe(false);
+    expect(result.simulated).toBe(true);
+    expect(result.plannedAction).toEqual({
+      tool: 'cookie_reschedule_overdue_tasks',
+      arguments: {},
+      preview:
+        'Would move 3 overdue tasks to today (2026-11-28). Left 1 Todoist task as it is.'.replace(
+          'Left 1 Todoist task',
+          'Would leave 1 Todoist task',
+        ),
+    });
+    expect(sql.calls).toHaveLength(1);
+  });
+
+  test('simulates cookie_sync_todoist and cookie_refresh_ai_today without calling Tasks API', async () => {
+    const tasks = createTasksService();
+
+    for (const toolName of ['cookie_sync_todoist', 'cookie_refresh_ai_today']) {
+      const result = await callTool(call(toolName), { ...context(tasks), dryRun: true }, vi.fn());
+      expect(result.failed).toBe(false);
+      expect(result.simulated).toBe(true);
+      expect(result.plannedAction).toEqual({ tool: toolName, arguments: {} });
+    }
+    expect(tasks.calls).toEqual([]);
+  });
+
+  test('runs read-only external MCP tools and simulates non-read-only external MCP tools', async () => {
+    const readTool = {
+      name: 'todoist__find-tasks',
+      description: 'Todoist: Finds tasks.',
+      parameters: { type: 'object', properties: {} },
+      readOnly: true,
+      call: vi.fn(async () => ({ text: '2 tasks', isError: false })),
+    };
+    const writeTool = {
+      name: 'todoist__add-task',
+      description: 'Todoist: Adds a task.',
+      parameters: { type: 'object', properties: { content: { type: 'string' } } },
+      readOnly: false,
+      call: vi.fn(async () => ({ text: 'created', isError: false })),
+    };
+    const run = {
+      ...context(createTasksService()),
+      dryRun: true,
+      mcpTools: [readTool, writeTool],
+    };
+
+    await expect(callTool(call('todoist__find-tasks'), run, vi.fn())).resolves.toEqual({
+      output: '2 tasks',
+      failed: false,
+    });
+    expect(readTool.call).toHaveBeenCalledOnce();
+
+    const simulated = await callTool(
+      call('todoist__add-task', { content: 'Pay invoice' }),
+      run,
+      vi.fn(),
+    );
+    expect(writeTool.call).not.toHaveBeenCalled();
+    expect(simulated.failed).toBe(false);
+    expect(simulated.simulated).toBe(true);
+    expect(simulated.plannedAction).toEqual({
+      tool: 'todoist__add-task',
+      arguments: { content: 'Pay invoice' },
+    });
+  });
+});
