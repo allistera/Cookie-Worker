@@ -1,6 +1,8 @@
 import { addDocuments, failedTasksSince, meiliAvailable } from '../../../shared/meili.js';
+import { isTransientMeiliError } from '../../../shared/meiliErrors.js';
 import { DOCUMENTS_INDEX } from '../../../shared/meili/documents.js';
 import { TASKS_INDEX } from '../../../shared/meili/tasks.js';
+import { retryWithBackoff } from '../../../shared/retry.js';
 import {
   documentsDriftBacklog,
   documentsDriftPage,
@@ -152,6 +154,8 @@ export async function sweepWorkspaceSearchDrift(env, deps = {}) {
   await reportFailedMeiliTasks(env, deps);
 }
 
+const MEILI_TRANSIENT_RETRY_DELAY_MS = 1000;
+
 /**
  * Indexing tasks Meilisearch accepted and then failed over the last tick's
  * interval — a document it cannot index, or an embedder call OpenAI refused.
@@ -159,7 +163,8 @@ export async function sweepWorkspaceSearchDrift(env, deps = {}) {
  * learn of these, and a sweep only sees the row stay unstamped; this is the
  * one place the failure itself is reported. Runs on the workspace tick, which
  * has its own subrequest budget, so the lookup never competes with inbound
- * enrichment. A failing lookup is reported and never fails the cron.
+ * enrichment. A single transient transport/gateway hiccup gets one retry
+ * (Sentry COOKIE-WEB-2E); a failing lookup is reported and never fails the cron.
  *
  * @param {any} env
  * @param {{failedTasks?: typeof failedTasksSince, now?: () => number}} [deps]
@@ -168,8 +173,13 @@ export async function reportFailedMeiliTasks(env, deps = {}) {
   if (!meiliAvailable(env)) return;
   const failedTasks = deps.failedTasks ?? failedTasksSince;
   const now = deps.now ?? Date.now;
+  const since = new Date(now() - WORKSPACE_SWEEP_INTERVAL_MS);
   try {
-    const { total, sample } = await failedTasks(env, new Date(now() - WORKSPACE_SWEEP_INTERVAL_MS));
+    const { total, sample } = await retryWithBackoff(() => failedTasks(env, since), {
+      attempts: 2,
+      baseDelayMs: MEILI_TRANSIENT_RETRY_DELAY_MS,
+      isRetryable: isTransientMeiliError,
+    });
     setSpanAttributes({ 'cookie.search.failed_tasks': total });
     if (!total) return;
     const detail = {

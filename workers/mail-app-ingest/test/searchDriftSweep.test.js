@@ -184,6 +184,7 @@ describe('reportFailedMeiliTasks', () => {
 
   it('reports a failed lookup without failing the cron', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
+    captureHandledException.mockClear();
     const failedTasks = vi.fn().mockRejectedValue(new Error('Request failed with status 530'));
 
     await expect(reportFailedMeiliTasks(ENV, { failedTasks })).resolves.toBeUndefined();
@@ -193,6 +194,55 @@ describe('reportFailedMeiliTasks', () => {
       expect.any(Error),
       [ENV.HYPERDRIVE.connectionString, ENV.OPENAI_API_KEY, ENV.MEILISEARCH_API_KEY],
     );
+  });
+
+  // COOKIE-WEB-2E: a single transient transport/gateway hiccup gets one retry
+  // before alerting Sentry.
+  it('retries a transient Meilisearch request error once before reporting', async () => {
+    vi.useFakeTimers();
+    try {
+      captureHandledException.mockClear();
+      const transient = Object.assign(new Error('Request to https://meili.test/tasks has failed'), {
+        name: 'MeilisearchRequestError',
+      });
+      const failedTasks = vi.fn().mockRejectedValueOnce(transient).mockResolvedValueOnce({
+        total: 0,
+      });
+
+      const run = reportFailedMeiliTasks(ENV, { failedTasks, now: () => 1_000_000_000_000 });
+      await vi.advanceTimersByTimeAsync(1000);
+      await run;
+
+      expect(failedTasks).toHaveBeenCalledTimes(2);
+      expect(captureHandledException).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports when a transient Meilisearch error persists past the retry', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      captureHandledException.mockClear();
+      const transient = Object.assign(new Error('Request to https://meili.test/tasks has failed'), {
+        name: 'MeilisearchRequestError',
+      });
+      const failedTasks = vi.fn().mockRejectedValue(transient);
+
+      const run = reportFailedMeiliTasks(ENV, { failedTasks, now: () => 1_000_000_000_000 });
+      await vi.advanceTimersByTimeAsync(1000);
+      await run;
+
+      expect(failedTasks).toHaveBeenCalledTimes(2);
+      expect(captureHandledException).toHaveBeenCalledExactlyOnceWith(
+        'meili_tasks_check',
+        transient,
+        [ENV.HYPERDRIVE.connectionString, ENV.OPENAI_API_KEY, ENV.MEILISEARCH_API_KEY],
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does nothing when Meilisearch is not configured', async () => {
