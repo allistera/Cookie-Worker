@@ -936,8 +936,48 @@ export async function deleteTaskItem(sql, userId, body, env, deps = {}) {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 1))`;
     const keys = await attachmentKeysOf(/** @type {any} */ (tx), userId);
     const rows = await tx`
-      DELETE FROM task_items WHERE id = ${id} AND user_id = ${userId}
-      RETURNING id, kind, parent_id AS "parentId"
+      WITH RECURSIVE subtree AS (
+        SELECT t.* FROM task_items t WHERE t.id = ${id} AND t.user_id = ${userId}
+        UNION ALL
+        SELECT c.* FROM task_items c JOIN subtree s ON c.parent_id = s.id WHERE c.user_id = ${userId}
+      ),
+      snapshot AS (
+        SELECT
+          root.id,
+          root.user_id,
+          root.kind,
+          root.content,
+          root.project_id,
+          to_jsonb(root) AS task_json,
+          COALESCE(
+            (SELECT jsonb_agg(to_jsonb(sub) ORDER BY sub.position NULLS LAST, sub.created_at)
+             FROM subtree sub WHERE sub.id <> root.id),
+            '[]'::jsonb
+          ) AS subtasks_json
+        FROM subtree root
+        WHERE root.id = ${id}
+      ),
+      removed AS (
+        DELETE FROM task_items WHERE id = ${id} AND user_id = ${userId}
+        RETURNING id, kind, parent_id AS "parentId"
+      ),
+      archived AS (
+        INSERT INTO recycle_bin (user_id, item_type, original_id, title, subtitle, payload)
+        SELECT
+          s.user_id,
+          'task',
+          s.id,
+          COALESCE(NULLIF(btrim(s.content), ''), 'Untitled task'),
+          COALESCE(
+            (SELECT p.name FROM task_projects p WHERE p.id = s.project_id AND p.user_id = s.user_id),
+            'Inbox'
+          ),
+          jsonb_build_object('task', s.task_json, 'subtasks', s.subtasks_json)
+        FROM snapshot s
+        JOIN removed r ON r.id = s.id
+        WHERE s.kind <> 'divider'
+      )
+      SELECT id, kind, "parentId" FROM removed
     `;
     return { attachmentKeys: keys, deleted: rows };
   });

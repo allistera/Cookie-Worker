@@ -658,26 +658,15 @@ describe('updateFile', () => {
 });
 
 describe('deleteFile', () => {
-  it('deletes the row then the object', async () => {
-    const env = { FILES: r2() };
+  it('moves the file metadata into recycle_bin and keeps R2 bytes for restore', async () => {
     const sql = createMockSql([[ROW]]);
-    const response = await deleteFile(sql, USER, FILE_ID, env);
+    const response = await deleteFile(sql, USER, FILE_ID);
     expect(response.status).toBe(204);
     expect(sql.calls[0].text).toContain('DELETE FROM document_files');
-    expect(env.FILES.delete).toHaveBeenCalledWith(ROW.object_key);
-  });
-  it('still answers 204 when the object delete fails, reporting it', async () => {
-    const env = { FILES: r2() };
-    env.FILES.delete.mockRejectedValue(new Error('r2 down'));
-    const report = vi.fn();
-    const response = await deleteFile(createMockSql([[ROW]]), USER, FILE_ID, env, { report });
-    expect(response.status).toBe(204);
-    expect(report).toHaveBeenCalledWith('file_object_delete', expect.any(Error), {
-      file_id: FILE_ID,
-    });
+    expect(sql.calls[0].text).toContain('INSERT INTO recycle_bin');
   });
   it('404s for a missing row', async () => {
-    const response = await deleteFile(createMockSql([[]]), USER, FILE_ID, { FILES: r2() });
+    const response = await deleteFile(createMockSql([[]]), USER, FILE_ID);
     expect(response.status).toBe(404);
   });
 });

@@ -269,15 +269,16 @@ describe('routing — /tasks/todoist', () => {
 describe('scheduled', () => {
   const controller = /** @type {any} */ ({ scheduledTime: Date.parse('2026-12-01T09:00:00Z') });
 
-  test('runs storage cleanup and the file backup, nothing else: the Todoist sync is not scheduled here', async () => {
+  test('runs recycle-bin purge, storage cleanup and the file backup: Todoist sync is not scheduled here', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
+    mockQuery.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
 
     await worker.scheduled(controller, env, ctx);
 
     expect(runObjectCleanup).toHaveBeenCalledTimes(1);
     expect(runFileBackup).toHaveBeenCalledTimes(1);
-    expect(mockQuery).not.toHaveBeenCalled();
+    expect(mockQuery).toHaveBeenCalledTimes(2);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -1067,7 +1068,7 @@ describe('routing — /files', () => {
     expect(response.status).toBe(200);
   });
 
-  test('DELETE /files/:id removes the row and object', async () => {
+  test('DELETE /files/:id moves the file into recycle_bin and keeps R2 bytes intact', async () => {
     mockQuery.mockResolvedValueOnce([{ object_key: 'k' }]);
     const response = await worker.fetch(
       request(`/files/${FILE_ID}`, { method: 'DELETE' }),
@@ -1075,7 +1076,7 @@ describe('routing — /files', () => {
       ctx,
     );
     expect(response.status).toBe(204);
-    expect(env.FILES.delete).toHaveBeenCalledWith('k');
+    expect(env.FILES.delete).not.toHaveBeenCalled();
   });
 
   test('rejects malformed ids and unknown sub-paths', async () => {

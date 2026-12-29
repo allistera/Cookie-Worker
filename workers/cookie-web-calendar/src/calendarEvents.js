@@ -487,9 +487,23 @@ export async function deleteEvent(sql, userId, body, env = /** @type {any} */ ({
     return Response.json({ error: READ_ONLY_ERROR }, { status: 403 });
   }
   const rows = await sql`
-    DELETE FROM calendar_events ce
-    WHERE ce.id = ${id} AND ce.user_id = ${userId}
-    RETURNING ce.id
+    WITH removed AS (
+      DELETE FROM calendar_events ce
+      WHERE ce.id = ${id} AND ce.user_id = ${userId}
+      RETURNING ce.*
+    ),
+    archived AS (
+      INSERT INTO recycle_bin (user_id, item_type, original_id, title, subtitle, payload)
+      SELECT
+        r.user_id,
+        'event',
+        r.id,
+        COALESCE(NULLIF(btrim(r.title), ''), 'Untitled event'),
+        concat_ws(' · ', r.event_date, CASE WHEN r.all_day THEN 'All day' ELSE r.start_time END),
+        to_jsonb(r)
+      FROM removed r
+    )
+    SELECT id FROM removed
   `;
   if (rows.length === 0) {
     return Response.json({ error: 'Event not found' }, { status: 404 });

@@ -1,5 +1,4 @@
 import { allowRequest } from '../../../../shared/rate-limit.js';
-import { reportWith } from '../routeContext.js';
 import { deleteFile, getFile, getFileContent, listFiles, updateFile, uploadFile } from './files.js';
 
 /**
@@ -14,8 +13,7 @@ export const fileRoutes = {
   'GET /files/:id': ({ sql, userId, params }) => getFile(sql, userId, params.id),
   'PATCH /files/:id': async ({ sql, userId, params, body }) =>
     updateFile(sql, userId, params.id, await body()),
-  'DELETE /files/:id': ({ sql, userId, env, params }) =>
-    deleteFile(sql, userId, params.id, env, { report: reportWith(env) }),
+  'DELETE /files/:id': ({ sql, userId, params }) => deleteFile(sql, userId, params.id),
   'GET /files/:id/content': ({ sql, userId, env, params, url }) =>
     getFileContent(sql, userId, params.id, env, url),
 };

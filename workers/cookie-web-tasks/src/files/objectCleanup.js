@@ -111,7 +111,8 @@ async function findReference(tx, job, deliveryLedgerExists) {
   if (job.storage === 'r2') {
     const [row] = await tx`
       SELECT EXISTS (SELECT 1 FROM document_files WHERE object_key = ${job.object_key})
-        OR EXISTS (SELECT 1 FROM task_comments WHERE object_key = ${job.object_key}) AS live
+        OR EXISTS (SELECT 1 FROM task_comments WHERE object_key = ${job.object_key})
+        OR EXISTS (SELECT 1 FROM recycle_bin WHERE object_key = ${job.object_key}) AS live
     `;
     return row?.live ? 'row' : null;
   }
