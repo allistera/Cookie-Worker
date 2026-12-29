@@ -87,6 +87,7 @@ describe('auth and configuration', () => {
   });
 
   test.each([
+    ['/command-plan', 'AI command bar is not configured'],
     ['/compose', 'AI compose is not configured'],
     ['/summarize', 'AI summarization is not configured'],
     ['/document', 'AI documents are not configured'],

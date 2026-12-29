@@ -2,6 +2,7 @@ import { createApiWorker } from '../../../shared/apiWorker.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
 import { createRouter } from '../../../shared/router.js';
 import { RATE_LIMIT } from './openai.js';
+import { handleCommandPlan } from './commandPlan.js';
 import { handleCompose } from './compose.js';
 import { handleDocument } from './document.js';
 import {
@@ -36,6 +37,14 @@ import { configureOpenAi } from '../../../shared/openai.js';
 // Meeting follow-through reads a whole document, as document chat does, and
 // takes the same larger body; its scope is its own.
 const ROUTES = {
+  'command-plan': {
+    handler: handleCommandPlan,
+    scope: 'ai',
+    rateLimit: RATE_LIMIT,
+    notConfigured: 'AI command bar is not configured',
+    unavailable: 'AI command bar is temporarily unavailable',
+    tooMany: 'Too many command requests, slow down',
+  },
   'document-chat': {
     handler: handleDocumentChat,
     scope: 'document-chat',
