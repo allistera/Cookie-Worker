@@ -293,6 +293,47 @@ describe('AI task plans', () => {
     expect(request.text.format.schema.properties.subtasks.maxItems).toBe(8);
   });
 
+  it('requests and saves only the parent when subtask generation is off', async () => {
+    const parent = { id: PROJECT_ID, kind: 'task', projectId: null, content: 'Plan trip' };
+    const sql = createMockSql([[parent]]);
+    const value = {
+      content: 'Plan trip',
+      description: 'Arrange travel',
+      subtasks: [{ content: 'Unexpected', description: '' }],
+    };
+    const fetchMock = vi.fn(async () => Response.json({ output_text: JSON.stringify(value) }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const response = await createAiTask(
+        sql,
+        USER_ID,
+        { text: 'Plan trip', timeZone: 'UTC', generateSubtasks: false },
+        { OPENAI_API_KEY: 'test-key' },
+      );
+      expect(response.status).toBe(201);
+      await expect(response.json()).resolves.toEqual({ item: parent, subtasks: [] });
+      const request = JSON.parse(/** @type {any} */ (fetchMock.mock.calls[0])[1].body);
+      expect(request.text.format.schema.required).not.toContain('subtasks');
+      expect(request.text.format.schema.properties).not.toHaveProperty('subtasks');
+      expect(sql.calls).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rejects non-boolean subtask choices before generation', async () => {
+    const sql = createMockSql([]);
+    const response = await createAiTask(
+      sql,
+      USER_ID,
+      { text: 'Plan trip', timeZone: 'UTC', generateSubtasks: 'false' },
+      { OPENAI_API_KEY: 'test-key' },
+    );
+    expect(response.status).toBe(400);
+    expect(allowRequestMock).not.toHaveBeenCalled();
+    expect(sql.begin).not.toHaveBeenCalled();
+  });
+
   it('saves parent and children in one locked transaction with owned parent links', async () => {
     const parent = { id: PROJECT_ID, kind: 'task', projectId: null, content: 'Plan trip' };
     const child = { id: USER_ID, parentId: PROJECT_ID, content: 'Choose date' };
