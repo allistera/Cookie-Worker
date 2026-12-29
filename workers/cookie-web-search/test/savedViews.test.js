@@ -132,4 +132,37 @@ describe('saved-view persistence', () => {
     );
     expect(queries).toEqual([]);
   });
+
+  test('persists pinned searches for all search scopes alongside mail views', async () => {
+    const { sql } = database();
+    const pinnedAll = {
+      id: '22222222-2222-4222-8222-222222222222',
+      name: 'Dentist',
+      query: 'dentist after:2026-01-01',
+      scope: 'events',
+    };
+    const pinnedDocs = {
+      id: '33333333-3333-4333-8333-333333333333',
+      name: 'Specs',
+      query: 're:architecture tag:work',
+      scope: 'all',
+    };
+    const mailWithScope = { ...view, scope: 'mail' };
+
+    const response = await putSavedViews(sql, A, {
+      revision: 0,
+      views: [mailWithScope, pinnedAll, pinnedDocs],
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).views).toEqual([view, pinnedAll, pinnedDocs]);
+    expect(savedQueryError('re:meeting in:inbox', 'all')).toBeNull();
+    expect(savedQueryError('"delivery window"', 'files')).toBeNull();
+    expect(savedQueryError('after:2026-02-30', 'events')).toContain('real date');
+    expect(
+      savedViewsError({
+        revision: 0,
+        views: [{ ...pinnedAll, scope: 'contacts' }],
+      }),
+    ).toContain('supported scope');
+  });
 });

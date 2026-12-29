@@ -872,9 +872,26 @@ export async function deleteDocument(sql, userId, body, env = {}) {
           RETURNING t.id
         `
         : await sql`
-          DELETE FROM documents d
-          WHERE d.id = ${body.id} AND d.user_id = ${userId}
-          RETURNING d.id
+          WITH removed AS (
+            DELETE FROM documents d
+            WHERE d.id = ${body.id} AND d.user_id = ${userId}
+            RETURNING d.*
+          ),
+          archived AS (
+            INSERT INTO recycle_bin (user_id, item_type, original_id, title, subtitle, payload)
+            SELECT
+              r.user_id,
+              'document',
+              r.id,
+              COALESCE(NULLIF(btrim(r.title), ''), 'Untitled document'),
+              COALESCE(
+                (SELECT f.title FROM document_folders f WHERE f.id = r.folder_id AND f.user_id = r.user_id),
+                'Documents'
+              ),
+              to_jsonb(r)
+            FROM removed r
+          )
+          SELECT id FROM removed
         `;
   if (!result.length) {
     const subject =

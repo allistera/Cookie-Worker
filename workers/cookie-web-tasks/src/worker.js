@@ -1,5 +1,5 @@
 import { createApiWorker } from '../../../shared/apiWorker.js';
-import { createSql } from '../../../shared/db.js';
+import { createSql, endSql } from '../../../shared/db.js';
 import { configureOpenAi } from '../../../shared/openai.js';
 import { validId } from '../../../shared/pagination.js';
 import { createRouter } from '../../../shared/router.js';
@@ -9,6 +9,7 @@ import { fileRoutes } from './files/routes.js';
 import { runFileBackup } from './files/fileBackup.js';
 import { runObjectCleanup } from './files/objectCleanup.js';
 import { getInterests, putInterests } from './interests.js';
+import { purgeExpiredRecycleBin, recycleBinRoutes } from './recycleBin.js';
 import { postRefresh } from './refresh.js';
 import { captureHandledException, createSentryOptions, tagTrigger } from './sentry.js';
 import { taskRoutes } from './tasks/routes.js';
@@ -67,6 +68,7 @@ const router = createRouter(
     ...fileRoutes,
     ...documentRoutes,
     ...todoistRoutes,
+    ...recycleBinRoutes,
     // The enricher rebuilds state for the fixed OWNER_EMAIL mailbox, so only
     // that owner may trigger it — any other provisioned account would be
     // spending the owner's AI budget and racing the owner's generated state.
@@ -182,6 +184,16 @@ const { worker, Internal } = createApiWorker({
      */
     async scheduled(_controller, env, _ctx) {
       tagTrigger('scheduled');
+      try {
+        const sql = createSql(env.HYPERDRIVE.connectionString);
+        try {
+          await purgeExpiredRecycleBin(sql, env);
+        } finally {
+          await endSql(sql);
+        }
+      } catch (error) {
+        captureHandledException('recycle_bin_purge', error, env);
+      }
       try {
         await runObjectCleanup(env, (error) =>
           captureHandledException('object_cleanup', error, env),

@@ -1,0 +1,748 @@
+// Unified Recycle Bin API on cookie-web-tasks: lists, restores, permanently
+// deletes, empties, and auto-purges (after 30 days) deleted emails, documents,
+// uploaded files, tasks (with sub-tasks), and calendar events.
+
+import { validId } from '../../../shared/pagination.js';
+import { syncDocumentToMeili } from './documents/documentMeiliSync.js';
+import { syncTaskItemToMeili } from './tasks/taskItemMeiliSync.js';
+
+const NO_STORE = { 'Cache-Control': 'private, no-store' };
+const ITEM_TYPES = new Set(['email', 'document', 'file', 'task', 'event']);
+const SNAPSHOT_TYPES = new Set(['document', 'file', 'task', 'event']);
+const DEFAULT_LIMIT = 50;
+const MAX_LIMIT = 200;
+const PURGE_BATCH_LIMIT = 200;
+export const RECYCLE_BIN_RETENTION_DAYS = 30;
+
+/** @param {string} message @param {number} [status] */
+function fail(message, status = 400) {
+  return Response.json({ error: message }, { status, headers: NO_STORE });
+}
+
+/** @param {URL} url */
+function parseLimit(url) {
+  const raw = Number(url.searchParams.get('limit'));
+  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_LIMIT;
+  return Math.min(Math.floor(raw), MAX_LIMIT);
+}
+
+/** @param {unknown} value */
+function isoTimestamp(value) {
+  if (!value) return new Date().toISOString();
+  const date = value instanceof Date ? value : new Date(String(value));
+  return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
+}
+
+/** @param {any} row */
+function emailSubtitle(row) {
+  const sender = row.isSent
+    ? 'Sent'
+    : String(row.fromName || row.fromAddress || 'Unknown sender').trim();
+  const origin = row.expiredAt
+    ? 'Expired'
+    : row.isSent
+      ? 'Sent'
+      : row.isArchived
+        ? 'Done'
+        : row.scheduledFor
+          ? 'Snoozed'
+          : 'Inbox';
+  return row.isSent ? origin : `${sender} · ${origin}`;
+}
+
+/**
+ * GET /recycle-bin?type=all|email|document|file|task|event&limit=50
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {URL} url
+ */
+export async function listRecycleBin(sql, userId, url) {
+  const rawType = url.searchParams.get('type') || 'all';
+  if (rawType !== 'all' && !ITEM_TYPES.has(rawType)) {
+    return fail('type must be one of: all, email, document, file, task, event');
+  }
+  const limit = parseLimit(url);
+  const wantsEmail = rawType === 'all' || rawType === 'email';
+  const wantsSnapshot = rawType === 'all' || SNAPSHOT_TYPES.has(rawType);
+
+  const [emailCountRows, snapshotCountRows, emailRows, snapshotRows] = await Promise.all([
+    sql`
+      SELECT count(*)::int AS count
+      FROM messages
+      WHERE user_id = ${userId} AND is_deleted
+    `,
+    sql`
+      SELECT item_type AS type, count(*)::int AS count
+      FROM recycle_bin
+      WHERE user_id = ${userId}
+      GROUP BY item_type
+    `,
+    wantsEmail
+      ? sql`
+          SELECT
+            id,
+            subject,
+            from_name AS "fromName",
+            from_address AS "fromAddress",
+            is_sent AS "isSent",
+            is_archived AS "isArchived",
+            scheduled_for AS "scheduledFor",
+            expired_at AS "expiredAt",
+            COALESCE(deleted_at, expired_at, sent_at, now()) AS "deletedAt",
+            COALESCE(deleted_at, expired_at, sent_at, now()) + interval '30 days' AS "expiresAt"
+          FROM messages
+          WHERE user_id = ${userId} AND is_deleted
+          ORDER BY COALESCE(deleted_at, expired_at, sent_at) DESC
+          LIMIT ${limit}
+        `
+      : Promise.resolve([]),
+    wantsSnapshot
+      ? rawType === 'all'
+        ? sql`
+            SELECT
+              id,
+              item_type AS type,
+              original_id AS "originalId",
+              title,
+              subtitle,
+              deleted_at AS "deletedAt",
+              expires_at AS "expiresAt"
+            FROM recycle_bin
+            WHERE user_id = ${userId}
+            ORDER BY deleted_at DESC
+            LIMIT ${limit}
+          `
+        : sql`
+            SELECT
+              id,
+              item_type AS type,
+              original_id AS "originalId",
+              title,
+              subtitle,
+              deleted_at AS "deletedAt",
+              expires_at AS "expiresAt"
+            FROM recycle_bin
+            WHERE user_id = ${userId} AND item_type = ${rawType}
+            ORDER BY deleted_at DESC
+            LIMIT ${limit}
+          `
+      : Promise.resolve([]),
+  ]);
+
+  const counts = { all: 0, email: 0, document: 0, file: 0, task: 0, event: 0 };
+  counts.email = Number(emailCountRows[0]?.count ?? 0);
+  for (const row of snapshotCountRows) {
+    if (SNAPSHOT_TYPES.has(row.type)) {
+      counts[/** @type {'document' | 'file' | 'task' | 'event'} */ (row.type)] = Number(
+        row.count ?? 0,
+      );
+    }
+  }
+  counts.all = counts.email + counts.document + counts.file + counts.task + counts.event;
+
+  const emails = emailRows.map((row) => ({
+    id: String(row.id),
+    type: 'email',
+    title: String(row.subject || '').trim() || '(No subject)',
+    subtitle: emailSubtitle(row),
+    deletedAt: isoTimestamp(row.deletedAt),
+    expiresAt: isoTimestamp(row.expiresAt),
+  }));
+  const snapshots = snapshotRows.map((row) => ({
+    id: String(row.id),
+    type: String(row.type),
+    title: String(row.title || '').trim() || 'Untitled',
+    subtitle: String(row.subtitle || ''),
+    deletedAt: isoTimestamp(row.deletedAt),
+    expiresAt: isoTimestamp(row.expiresAt),
+  }));
+
+  const items = [...emails, ...snapshots]
+    .sort((a, b) => Date.parse(b.deletedAt) - Date.parse(a.deletedAt))
+    .slice(0, limit);
+
+  return Response.json(
+    { items, counts, retentionDays: RECYCLE_BIN_RETENTION_DAYS },
+    { headers: NO_STORE },
+  );
+}
+
+/**
+ * @param {import('postgres').TransactionSql} tx
+ * @param {string} userId
+ * @param {string} candidateId
+ * @param {'documents' | 'document_files' | 'task_items' | 'calendar_events'} table
+ */
+async function availableId(tx, userId, candidateId, table) {
+  if (!validId(candidateId)) return crypto.randomUUID();
+  const [exists] =
+    table === 'documents'
+      ? await tx`SELECT 1 FROM documents WHERE id = ${candidateId}`
+      : table === 'document_files'
+        ? await tx`SELECT 1 FROM document_files WHERE id = ${candidateId}`
+        : table === 'task_items'
+          ? await tx`SELECT 1 FROM task_items WHERE id = ${candidateId}`
+          : await tx`SELECT 1 FROM calendar_events WHERE id = ${candidateId}`;
+  return exists ? crypto.randomUUID() : candidateId;
+}
+
+/**
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string} id
+ */
+async function restoreEmail(sql, userId, id) {
+  const [row] = await sql`
+    UPDATE messages
+    SET is_deleted = false, search_indexed_at = NULL
+    WHERE id = ${id} AND user_id = ${userId} AND is_deleted
+    RETURNING id, subject, is_archived AS "isArchived", is_sent AS "isSent"
+  `;
+  if (!row) return fail('Email not found in recycle bin', 404);
+  const destination = row.isSent
+    ? `/inbox?filter=sent&open=${encodeURIComponent(row.id)}`
+    : row.isArchived
+      ? `/inbox?filter=done&open=${encodeURIComponent(row.id)}`
+      : `/inbox?open=${encodeURIComponent(row.id)}`;
+  return Response.json(
+    {
+      restored: {
+        id: String(row.id),
+        type: 'email',
+        title: String(row.subject || '').trim() || '(No subject)',
+        destination,
+        fallback: null,
+      },
+    },
+    { headers: NO_STORE },
+  );
+}
+
+/**
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string} id
+ * @param {any} env
+ */
+async function restoreDocument(sql, userId, id, env) {
+  const result = await sql.begin(async (tx) => {
+    const [entry] = await tx`
+      SELECT id, original_id AS "originalId", title, payload
+      FROM recycle_bin
+      WHERE id = ${id} AND user_id = ${userId} AND item_type = 'document'
+      FOR UPDATE
+    `;
+    if (!entry) return null;
+    const doc = entry.payload ?? {};
+    let folderId = validId(doc.folder_id) ? String(doc.folder_id) : null;
+    /** @type {string | null} */
+    let fallback = null;
+    if (folderId) {
+      const [folder] = await tx`
+        SELECT id FROM document_folders WHERE id = ${folderId} AND user_id = ${userId}
+      `;
+      if (!folder) {
+        folderId = null;
+        fallback = 'Restored to Documents root because its original folder was deleted.';
+      }
+    }
+    const restoredId = await availableId(tx, userId, String(entry.originalId), 'documents');
+    await tx`
+      INSERT INTO documents (
+        id, user_id, folder_id, title, emoji, starred, blocks, tags, color, properties,
+        created_at, updated_at, content_updated_at, search_indexed_at
+      ) VALUES (
+        ${restoredId},
+        ${userId},
+        ${folderId},
+        ${String(doc.title ?? '')},
+        ${String(doc.emoji || '🔹')},
+        ${Boolean(doc.starred)},
+        ${tx.json(Array.isArray(doc.blocks) ? doc.blocks : [])},
+        ${Array.isArray(doc.tags) ? doc.tags : []},
+        ${doc.color ?? null},
+        ${tx.json(Array.isArray(doc.properties) ? doc.properties : [])},
+        ${isoTimestamp(doc.created_at)},
+        now(),
+        now(),
+        NULL
+      )
+    `;
+    await tx`DELETE FROM recycle_bin WHERE id = ${entry.id} AND user_id = ${userId}`;
+    return {
+      id: restoredId,
+      type: 'document',
+      title: String(entry.title),
+      destination: `/documents/${restoredId}`,
+      fallback,
+    };
+  });
+  if (!result) return fail('Document not found in recycle bin', 404);
+  await syncDocumentToMeili(sql, env, result.id);
+  return Response.json({ restored: result }, { headers: NO_STORE });
+}
+
+/**
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string} id
+ */
+async function restoreFile(sql, userId, id) {
+  const result = await sql.begin(async (tx) => {
+    const [entry] = await tx`
+      SELECT id, original_id AS "originalId", title, object_key AS "objectKey", payload
+      FROM recycle_bin
+      WHERE id = ${id} AND user_id = ${userId} AND item_type = 'file'
+      FOR UPDATE
+    `;
+    if (!entry) return null;
+    const file = entry.payload ?? {};
+    const objectKey = String(entry.objectKey || file.object_key || '');
+    if (!objectKey) return { error: 'File contents are no longer available.', status: 409 };
+
+    let folderId = validId(file.folder_id) ? String(file.folder_id) : null;
+    /** @type {string | null} */
+    let fallback = null;
+    if (folderId) {
+      const [folder] = await tx`
+        SELECT id FROM document_folders WHERE id = ${folderId} AND user_id = ${userId}
+      `;
+      if (!folder) {
+        folderId = null;
+        fallback = 'Restored to Documents root because its original folder was deleted.';
+      }
+    }
+    let sourceMessageId = validId(file.source_message_id) ? String(file.source_message_id) : null;
+    if (sourceMessageId) {
+      const [msg] = await tx`
+        SELECT id FROM messages WHERE id = ${sourceMessageId} AND user_id = ${userId}
+      `;
+      if (!msg) sourceMessageId = null;
+    }
+    const restoredId = await availableId(tx, userId, String(entry.originalId), 'document_files');
+    await tx`
+      INSERT INTO document_files (
+        id, user_id, folder_id, name, mime_type, size_bytes, object_key,
+        source_attachment_id, source_message_id, created_at, updated_at
+      ) VALUES (
+        ${restoredId},
+        ${userId},
+        ${folderId},
+        ${String(file.name || entry.title || 'Restored file')},
+        ${String(file.mime_type || 'application/octet-stream')},
+        ${Math.max(0, Number(file.size_bytes) || 0)},
+        ${objectKey},
+        ${validId(file.source_attachment_id) ? String(file.source_attachment_id) : null},
+        ${sourceMessageId},
+        ${isoTimestamp(file.created_at)},
+        now()
+      )
+    `;
+    await tx`DELETE FROM recycle_bin WHERE id = ${entry.id} AND user_id = ${userId}`;
+    return {
+      restored: {
+        id: restoredId,
+        type: 'file',
+        title: String(entry.title),
+        destination: folderId ? `/documents?folder=${encodeURIComponent(folderId)}` : '/documents',
+        fallback,
+      },
+    };
+  });
+  if (!result) return fail('File not found in recycle bin', 404);
+  if ('error' in result) return fail(String(result.error), result.status);
+  return Response.json({ restored: result.restored }, { headers: NO_STORE });
+}
+
+/**
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string} id
+ * @param {any} env
+ */
+async function restoreTask(sql, userId, id, env) {
+  const result = await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 1))`;
+    const [entry] = await tx`
+      SELECT id, original_id AS "originalId", title, payload
+      FROM recycle_bin
+      WHERE id = ${id} AND user_id = ${userId} AND item_type = 'task'
+      FOR UPDATE
+    `;
+    if (!entry) return null;
+    const payload = entry.payload ?? {};
+    const root = payload.task ?? payload;
+    const subtasks = Array.isArray(payload.subtasks) ? payload.subtasks : [];
+
+    let projectId = validId(root.project_id) ? String(root.project_id) : null;
+    /** @type {string | null} */
+    let fallback = null;
+    if (projectId) {
+      const [project] = await tx`
+        SELECT id FROM task_projects WHERE id = ${projectId} AND user_id = ${userId}
+      `;
+      if (!project) {
+        projectId = null;
+        fallback = 'Restored to Tasks Inbox because its original project was deleted.';
+      }
+    }
+    let parentId = validId(root.parent_id) ? String(root.parent_id) : null;
+    if (parentId) {
+      const [parent] = await tx`
+        SELECT id, project_id AS "projectId" FROM task_items
+        WHERE id = ${parentId} AND user_id = ${userId}
+      `;
+      if (!parent) {
+        parentId = null;
+      } else {
+        projectId = parent.projectId ? String(parent.projectId) : null;
+      }
+    }
+
+    /** @param {any} row @param {string | null} resolvedParentId */
+    const insertTask = async (row, resolvedParentId) => {
+      const restoredId = await availableId(tx, userId, String(row.id ?? ''), 'task_items');
+      let sourceDocId = validId(row.source_document_id) ? String(row.source_document_id) : null;
+      if (sourceDocId) {
+        const [doc] = await tx`
+          SELECT id FROM documents WHERE id = ${sourceDocId} AND user_id = ${userId}
+        `;
+        if (!doc) sourceDocId = null;
+      }
+      let sourceCommitmentId = validId(row.source_commitment_id)
+        ? String(row.source_commitment_id)
+        : null;
+      if (sourceCommitmentId) {
+        const [commitment] = await tx`
+          SELECT id FROM commitments WHERE id = ${sourceCommitmentId} AND user_id = ${userId}
+        `;
+        if (!commitment) sourceCommitmentId = null;
+      }
+      await tx`
+        INSERT INTO task_items (
+          id, user_id, project_id, parent_id, kind, content, description,
+          due_date, due_time, time_zone, duration_minutes, priority,
+          labels, recurrence, position, today_position,
+          completed_at, last_occurrence_completed_at,
+          source_document_id, source_commitment_id,
+          created_at, updated_at, search_indexed_at
+        ) VALUES (
+          ${restoredId},
+          ${userId},
+          ${projectId},
+          ${resolvedParentId},
+          ${row.kind === 'divider' ? 'divider' : 'task'},
+          ${String(row.content ?? '')},
+          ${row.description ?? null},
+          ${row.due_date ?? null},
+          ${row.due_time ?? null},
+          ${row.time_zone ?? null},
+          ${row.duration_minutes ?? null},
+          ${Number.isInteger(row.priority) ? row.priority : 4},
+          ${Array.isArray(row.labels) ? row.labels : []},
+          ${row.recurrence ?? null},
+          ${row.position ?? null},
+          ${row.today_position ?? null},
+          ${row.completed_at ?? null},
+          ${row.last_occurrence_completed_at ?? null},
+          ${sourceDocId},
+          ${sourceCommitmentId},
+          ${isoTimestamp(row.created_at)},
+          now(),
+          NULL
+        )
+      `;
+      return restoredId;
+    };
+
+    const idMap = new Map();
+    const restoredRootId = await insertTask(root, parentId);
+    if (root.id) idMap.set(String(root.id), restoredRootId);
+
+    // Insert captured descendant sub-tasks top-down so parent FKs resolve cleanly.
+    const remaining = [...subtasks];
+    let progressed = true;
+    while (remaining.length && progressed) {
+      progressed = false;
+      for (let i = 0; i < remaining.length;) {
+        const child = remaining[i];
+        const mappedParent = idMap.get(String(child.parent_id ?? ''));
+        if (mappedParent) {
+          const childId = await insertTask(child, mappedParent);
+          if (child.id) idMap.set(String(child.id), childId);
+          remaining.splice(i, 1);
+          progressed = true;
+        } else {
+          i += 1;
+        }
+      }
+    }
+
+    await tx`DELETE FROM recycle_bin WHERE id = ${entry.id} AND user_id = ${userId}`;
+    return {
+      restored: {
+        id: restoredRootId,
+        type: 'task',
+        title: String(entry.title),
+        destination: `/tasks?project=${encodeURIComponent(projectId ?? 'inbox')}&task=${encodeURIComponent(restoredRootId)}`,
+        fallback,
+      },
+      syncId: parentId ?? restoredRootId,
+    };
+  });
+  if (!result) return fail('Task not found in recycle bin', 404);
+  await syncTaskItemToMeili(sql, env, result.syncId);
+  return Response.json({ restored: result.restored }, { headers: NO_STORE });
+}
+
+/**
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string} id
+ */
+async function restoreEvent(sql, userId, id) {
+  const result = await sql.begin(async (tx) => {
+    const [entry] = await tx`
+      SELECT id, original_id AS "originalId", title, payload
+      FROM recycle_bin
+      WHERE id = ${id} AND user_id = ${userId} AND item_type = 'event'
+      FOR UPDATE
+    `;
+    if (!entry) return null;
+    const ev = entry.payload ?? {};
+
+    let calendarId = ev.calendar ? String(ev.calendar) : null;
+    /** @type {string | null} */
+    let fallback = null;
+    if (calendarId) {
+      const [cal] = await tx`
+        SELECT id FROM calendars
+        WHERE id = ${calendarId} AND user_id = ${userId} AND subscription_url IS NULL
+      `;
+      if (!cal) calendarId = null;
+    }
+    if (!calendarId) {
+      const [primary] = await tx`
+        SELECT id FROM calendars
+        WHERE user_id = ${userId} AND subscription_url IS NULL
+        ORDER BY created_at ASC
+        LIMIT 1
+      `;
+      if (!primary) {
+        return { error: 'Create a calendar before restoring this event.', status: 409 };
+      }
+      calendarId = String(primary.id);
+      fallback = 'Restored to your primary calendar because its original calendar was deleted.';
+    }
+
+    let sourceDocId = validId(ev.source_document_id) ? String(ev.source_document_id) : null;
+    if (sourceDocId) {
+      const [doc] = await tx`
+        SELECT id FROM documents WHERE id = ${sourceDocId} AND user_id = ${userId}
+      `;
+      if (!doc) sourceDocId = null;
+    }
+
+    const restoredId = await availableId(tx, userId, String(entry.originalId), 'calendar_events');
+    const eventDate = String(ev.event_date || new Date().toISOString().slice(0, 10));
+    await tx`
+      INSERT INTO calendar_events (
+        id, user_id, title, description, location, event_date, start_time,
+        duration_minutes, calendar, tone, all_day,
+        recurrence_rule, excluded_dates, is_auto_scheduled,
+        source_document_id, source_block_id,
+        prep_minutes, travel_before_minutes, travel_after_minutes,
+        created_at, updated_at
+      ) VALUES (
+        ${restoredId},
+        ${userId},
+        ${String(ev.title || entry.title || 'Untitled event')},
+        ${ev.description ?? null},
+        ${ev.location ?? null},
+        ${eventDate},
+        ${String(ev.start_time || '09:00')},
+        ${Math.max(1, Number(ev.duration_minutes) || 30)},
+        ${calendarId},
+        ${ev.tone ?? null},
+        ${Boolean(ev.all_day)},
+        ${ev.recurrence_rule ?? null},
+        ${Array.isArray(ev.excluded_dates) ? ev.excluded_dates : []},
+        ${Boolean(ev.is_auto_scheduled)},
+        ${sourceDocId},
+        ${sourceDocId ? (ev.source_block_id ?? null) : null},
+        ${Math.max(0, Number(ev.prep_minutes) || 0)},
+        ${Math.max(0, Number(ev.travel_before_minutes) || 0)},
+        ${Math.max(0, Number(ev.travel_after_minutes) || 0)},
+        ${isoTimestamp(ev.created_at)},
+        now()
+      )
+    `;
+    await tx`DELETE FROM recycle_bin WHERE id = ${entry.id} AND user_id = ${userId}`;
+    return {
+      restored: {
+        id: restoredId,
+        type: 'event',
+        title: String(entry.title),
+        destination: `/calendar?date=${encodeURIComponent(eventDate)}&event=${encodeURIComponent(restoredId)}`,
+        fallback,
+      },
+    };
+  });
+  if (!result) return fail('Event not found in recycle bin', 404);
+  if ('error' in result) return fail(String(result.error), result.status);
+  return Response.json({ restored: result.restored }, { headers: NO_STORE });
+}
+
+/**
+ * POST /recycle-bin/restore — body: { type, id }
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {any} body
+ * @param {any} [env]
+ */
+export async function restoreRecycleBinItem(sql, userId, body, env = {}) {
+  const type = String(body?.type ?? '');
+  const id = validId(body?.id) ? String(body.id) : null;
+  if (!ITEM_TYPES.has(type) || !id) {
+    return fail('A valid item type and id are required');
+  }
+  if (type === 'email') return restoreEmail(sql, userId, id);
+  if (type === 'document') return restoreDocument(sql, userId, id, env);
+  if (type === 'file') return restoreFile(sql, userId, id);
+  if (type === 'task') return restoreTask(sql, userId, id, env);
+  return restoreEvent(sql, userId, id);
+}
+
+/**
+ * DELETE /recycle-bin — permanently deletes one item ({ type, id }) or empties
+ * the bin ({ empty: true, type?: 'all' | itemType }).
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {any} body
+ * @param {{FILES?: R2Bucket}} [env]
+ */
+export async function deleteRecycleBinItems(sql, userId, body, env = {}) {
+  if (body?.empty === true) {
+    const scope = body?.type === undefined ? 'all' : String(body.type);
+    if (scope !== 'all' && !ITEM_TYPES.has(scope)) {
+      return fail('type must be one of: all, email, document, file, task, event');
+    }
+    let deleted = 0;
+    /** @type {string[]} */
+    const objectKeys = [];
+
+    if (scope === 'all' || scope === 'email') {
+      const removedEmails = await sql`
+        DELETE FROM messages
+        WHERE user_id = ${userId} AND is_deleted
+        RETURNING id
+      `;
+      deleted += removedEmails.length;
+    }
+    if (scope === 'all' || SNAPSHOT_TYPES.has(scope)) {
+      const removedSnapshots =
+        scope === 'all'
+          ? await sql`
+              DELETE FROM recycle_bin
+              WHERE user_id = ${userId}
+              RETURNING id, object_key AS "objectKey"
+            `
+          : await sql`
+              DELETE FROM recycle_bin
+              WHERE user_id = ${userId} AND item_type = ${scope}
+              RETURNING id, object_key AS "objectKey"
+            `;
+      deleted += removedSnapshots.length;
+      for (const row of removedSnapshots) {
+        if (row.objectKey) objectKeys.push(String(row.objectKey));
+      }
+    }
+    await Promise.allSettled(objectKeys.map((key) => env.FILES?.delete(key)));
+    return Response.json({ deleted }, { headers: NO_STORE });
+  }
+
+  const type = String(body?.type ?? '');
+  const id = validId(body?.id) ? String(body.id) : null;
+  if (!ITEM_TYPES.has(type) || !id) {
+    return fail('A valid item type and id (or empty: true) are required');
+  }
+
+  if (type === 'email') {
+    const [removed] = await sql`
+      DELETE FROM messages
+      WHERE id = ${id} AND user_id = ${userId} AND is_deleted
+      RETURNING id
+    `;
+    if (!removed) return fail('Email not found in recycle bin', 404);
+    return Response.json({ deleted: 1 }, { headers: NO_STORE });
+  }
+
+  const [removed] = await sql`
+    DELETE FROM recycle_bin
+    WHERE id = ${id} AND user_id = ${userId} AND item_type = ${type}
+    RETURNING id, object_key AS "objectKey"
+  `;
+  if (!removed) return fail('Item not found in recycle bin', 404);
+  if (removed.objectKey) {
+    await env.FILES?.delete(String(removed.objectKey)).catch(() => {});
+  }
+  return Response.json({ deleted: 1 }, { headers: NO_STORE });
+}
+
+/**
+ * Hourly cron sweep: permanently removes recycle_bin rows past expires_at and
+ * soft-deleted messages older than 30 days. Bounded per tick; any R2 objects
+ * whose inline delete fails are still covered by recycle_bin_cleanup trigger
+ * in objectCleanup.js.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {{FILES?: R2Bucket}} [env]
+ */
+export async function purgeExpiredRecycleBin(sql, env = {}) {
+  const removedSnapshots = await sql`
+    DELETE FROM recycle_bin
+    WHERE id IN (
+      SELECT id FROM recycle_bin
+      WHERE expires_at <= now()
+      ORDER BY expires_at ASC
+      LIMIT ${PURGE_BATCH_LIMIT}
+    )
+    RETURNING id, object_key AS "objectKey"
+  `;
+  const removedEmails = await sql`
+    DELETE FROM messages
+    WHERE id IN (
+      SELECT id FROM messages
+      WHERE is_deleted
+        AND COALESCE(deleted_at, expired_at, sent_at) <= now() - interval '30 days'
+      ORDER BY COALESCE(deleted_at, expired_at, sent_at) ASC
+      LIMIT ${PURGE_BATCH_LIMIT}
+    )
+    RETURNING id
+  `;
+  const objectKeys = removedSnapshots
+    .map((row) => row.objectKey)
+    .filter(Boolean)
+    .map(String);
+  await Promise.allSettled(objectKeys.map((key) => env.FILES?.delete(key)));
+  return {
+    snapshots: removedSnapshots.length,
+    emails: removedEmails.length,
+  };
+}
+
+/**
+ * Recycle bin routes mounted on cookie-web-tasks.
+ *
+ * @type {import('./routeContext.js').TasksRouteTable}
+ */
+export const recycleBinRoutes = {
+  'GET /recycle-bin': ({ sql, userId, url }) => listRecycleBin(sql, userId, url),
+  'POST /recycle-bin/restore': async ({ sql, userId, body, env }) =>
+    restoreRecycleBinItem(sql, userId, await body(), env),
+  'DELETE /recycle-bin': async ({ sql, userId, body, env }) =>
+    deleteRecycleBinItems(sql, userId, await body(), env),
+};

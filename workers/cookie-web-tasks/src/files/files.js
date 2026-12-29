@@ -444,25 +444,36 @@ export async function updateFile(sql, userId, id, body) {
 }
 
 /**
- * DELETE /files/:id — row first, then the object. The row is the source of
- * truth; a leaked object is reported, not surfaced.
+ * DELETE /files/:id — moves the metadata row into recycle_bin so the file can
+ * be restored for 30 days. R2 bytes stay live until permanent removal or
+ * expiry (objectCleanup checks recycle_bin before sweeping an object).
  *
  * @param {import('postgres').Sql} sql @param {string} userId @param {string} id
- * @param {{FILES?: R2Bucket}} env
- * @param {{report?: (operation: string, error: unknown, extra: Record<string, unknown>) => void}} [deps]
  */
-export async function deleteFile(sql, userId, id, env, deps = {}) {
+export async function deleteFile(sql, userId, id) {
   const [file] = await sql`
-    DELETE FROM document_files
-    WHERE id = ${id} AND user_id = ${userId}
-    RETURNING object_key
+    WITH removed AS (
+      DELETE FROM document_files
+      WHERE id = ${id} AND user_id = ${userId}
+      RETURNING *
+    ),
+    archived AS (
+      INSERT INTO recycle_bin (user_id, item_type, original_id, title, subtitle, object_key, payload)
+      SELECT
+        r.user_id,
+        'file',
+        r.id,
+        r.name,
+        COALESCE(
+          (SELECT f.title FROM document_folders f WHERE f.id = r.folder_id AND f.user_id = r.user_id),
+          'Documents'
+        ),
+        r.object_key,
+        to_jsonb(r)
+      FROM removed r
+    )
+    SELECT object_key FROM removed
   `;
   if (!file) return Response.json({ error: 'File not found' }, { status: 404 });
-  try {
-    await env.FILES?.delete(file.object_key);
-  } catch (error) {
-    console.log(JSON.stringify({ event: 'file_object_delete_failed', file_id: id }));
-    deps.report?.('file_object_delete', error, { file_id: id });
-  }
   return new Response(null, { status: 204 });
 }
