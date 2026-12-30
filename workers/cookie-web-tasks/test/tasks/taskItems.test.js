@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  batchCompleteTaskItems,
   createTaskItem,
   deleteTaskItem,
   getTaskItems,
@@ -1585,5 +1586,108 @@ describe('a task made from a commitment', () => {
     });
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'This commitment already has a task' });
+  });
+});
+
+describe('Projects tree API additions', () => {
+  const CHILD_ID = '33333333-3333-4333-8333-333333333333';
+
+  it('GET /task-items?view=tree returns all tasks including completed', async () => {
+    const sql = createMockSql([
+      [
+        {
+          id: ITEM_ID,
+          projectId: PROJECT_ID,
+          parentId: null,
+          content: 'Parent',
+          completedAt: null,
+        },
+        {
+          id: CHILD_ID,
+          projectId: PROJECT_ID,
+          parentId: ITEM_ID,
+          content: 'Child',
+          completedAt: '2026-07-14T10:00:00Z',
+        },
+      ],
+    ]);
+
+    const response = await getTaskItems(sql, USER_ID, url('?view=tree'));
+    expect(response.status).toBe(200);
+    expect((await response.json()).items).toHaveLength(2);
+    expect(sql.calls[0].text).toContain("t.kind = 'task'");
+    expect(sql.calls[0].text).not.toContain('completed_at IS NULL');
+  });
+
+  it('PATCH /task-items with cascade=true completes open descendants and reports changedIds', async () => {
+    const sql = createMockSql([
+      [{ id: ITEM_ID, kind: 'task', parentId: null, projectId: PROJECT_ID, completedAt: null }],
+      [
+        {
+          id: ITEM_ID,
+          kind: 'task',
+          parentId: null,
+          projectId: PROJECT_ID,
+          completedAt: '2026-07-14T10:00:00Z',
+        },
+      ],
+      [{ id: CHILD_ID }],
+    ]);
+
+    const response = await updateTaskItem(sql, USER_ID, {
+      id: ITEM_ID,
+      completed: true,
+      cascade: true,
+    });
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).changedIds).toEqual([ITEM_ID, CHILD_ID]);
+  });
+
+  it('PATCH /task-items with cascade=true reopens completed ancestors and reports changedIds', async () => {
+    const sql = createMockSql([
+      [
+        {
+          id: CHILD_ID,
+          kind: 'task',
+          parentId: ITEM_ID,
+          projectId: PROJECT_ID,
+          completedAt: '2026-07-14T10:00:00Z',
+        },
+      ],
+      [{ id: CHILD_ID, kind: 'task', parentId: ITEM_ID, projectId: PROJECT_ID, completedAt: null }],
+      [{ id: ITEM_ID }],
+    ]);
+
+    const response = await updateTaskItem(sql, USER_ID, {
+      id: CHILD_ID,
+      completed: false,
+      cascade: true,
+    });
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).changedIds).toEqual([CHILD_ID, ITEM_ID]);
+  });
+
+  it('POST /task-items/batch-complete updates exact ids atomically', async () => {
+    const sql = createMockSql([
+      [
+        { id: ITEM_ID, completedAt: null },
+        { id: CHILD_ID, completedAt: null },
+      ],
+    ]);
+
+    const response = await batchCompleteTaskItems(sql, USER_ID, {
+      ids: [ITEM_ID, CHILD_ID],
+      completed: false,
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).items).toHaveLength(2);
+    expect((await batchCompleteTaskItems(sql, USER_ID, { ids: [], completed: true })).status).toBe(
+      400,
+    );
+    expect(
+      (await batchCompleteTaskItems(sql, USER_ID, { ids: [ITEM_ID], completed: 'yes' })).status,
+    ).toBe(400);
   });
 });

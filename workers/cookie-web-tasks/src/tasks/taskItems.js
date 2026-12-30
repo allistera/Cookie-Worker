@@ -113,6 +113,7 @@ export async function getTaskItems(sql, userId, url) {
   if (url.searchParams.get('view') === 'page') return getTaskPage(sql, userId, url);
   if (url.searchParams.get('view') === 'detail') return getTaskDetail(sql, userId, url);
   if (url.searchParams.get('view') === 'calendar') return getCalendarTaskItems(sql, userId, url);
+  if (url.searchParams.get('view') === 'tree') return getTreeTaskItems(sql, userId);
   const project = url.searchParams.get('project') ?? 'inbox';
   const inbox = project === 'inbox';
   const today = project === 'today';
@@ -164,6 +165,29 @@ export async function getTaskItems(sql, userId, url) {
     ORDER BY CASE WHEN ${today}::boolean THEN t.due_date END ASC NULLS LAST,
              CASE WHEN ${today}::boolean THEN t.today_position END ASC NULLS LAST,
              t.position ASC, t.created_at ASC
+  `;
+  return Response.json({ items });
+}
+
+/**
+ * GET /task-items?view=tree — every task (open and completed) owned by the
+ * caller across every project and Inbox, for the Plan / Projects tree view.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ */
+async function getTreeTaskItems(sql, userId) {
+  const items = await sql`
+    SELECT t.id, t.kind, t.project_id AS "projectId", t.parent_id AS "parentId", t.content,
+           t.description, t.recurrence, to_char(t.due_time, 'HH24:MI') AS "dueTime",
+           t.duration_minutes AS "durationMinutes", t.time_zone AS "timeZone", t.labels,
+           to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate", t.priority,
+           t.position, t.today_position AS "todayPosition",
+           t.completed_at AS "completedAt", t.created_at AS "createdAt",
+           ${blockedByColumn(sql)}
+    FROM task_items t
+    WHERE t.user_id = ${userId} AND t.kind = 'task'
+    ORDER BY t.position ASC, t.created_at ASC, t.id ASC
   `;
   return Response.json({ items });
 }
@@ -777,6 +801,41 @@ async function updateTaskItemUnlocked(sql, userId, body, env) {
       WHERE id IN (SELECT id FROM descendants) AND user_id = ${userId}
     `;
   }
+  let changedIds;
+  if (body.cascade === true && hasCompleted && !advances) {
+    changedIds = [];
+    if (body.completed === true) {
+      if (!existing.completedAt) changedIds.push(item.id);
+      const cascaded = await sql`
+        WITH RECURSIVE descendants AS (
+          SELECT id, completed_at FROM task_items WHERE parent_id = ${id} AND user_id = ${userId} AND kind = 'task'
+          UNION
+          SELECT child.id, child.completed_at FROM task_items child JOIN descendants d ON child.parent_id = d.id
+          WHERE child.user_id = ${userId} AND child.kind = 'task'
+        )
+        UPDATE task_items SET completed_at = now(), updated_at = now()
+        WHERE id IN (SELECT id FROM descendants WHERE completed_at IS NULL) AND user_id = ${userId}
+        RETURNING id
+      `;
+      for (const row of cascaded) changedIds.push(row.id);
+    } else {
+      if (existing.completedAt) changedIds.push(item.id);
+      if (item.parentId) {
+        const reopened = await sql`
+          WITH RECURSIVE ancestors AS (
+            SELECT id, parent_id, completed_at FROM task_items WHERE id = ${item.parentId} AND user_id = ${userId} AND kind = 'task'
+            UNION
+            SELECT parent.id, parent.parent_id, parent.completed_at FROM task_items parent JOIN ancestors a ON parent.id = a.parent_id
+            WHERE parent.user_id = ${userId} AND parent.kind = 'task'
+          )
+          UPDATE task_items SET completed_at = NULL, updated_at = now()
+          WHERE id IN (SELECT id FROM ancestors WHERE completed_at IS NOT NULL) AND user_id = ${userId}
+          RETURNING id
+        `;
+        for (const row of reopened) changedIds.push(row.id);
+      }
+    }
+  }
   // Best-effort search sync. Reparenting moves the row between search
   // documents (only top-level tasks are indexed, carrying their sub-task
   // titles): a demoted task loses its own document, and an old parent must
@@ -797,7 +856,44 @@ async function updateTaskItemUnlocked(sql, userId, body, env) {
     );
   }
   await syncTaskItemToMeili(sql, env, item.id);
-  return Response.json({ item });
+  return Response.json(changedIds ? { item, changedIds } : { item });
+}
+
+/**
+ * POST /task-items/batch-complete — { ids, completed }: atomically sets or
+ * clears completed_at on the exact list of owned tasks (used for one-click
+ * Undo of cascaded completion or ancestor reopening).
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {any} body
+ */
+export async function batchCompleteTaskItems(sql, userId, body) {
+  const ids = Array.isArray(body?.ids) ? body.ids : null;
+  if (!ids?.length || ids.length > MAX_REORDER_IDS || !ids.every(validId)) {
+    return Response.json(
+      { error: `ids must be a list of 1 to ${MAX_REORDER_IDS} task ids` },
+      { status: 400 },
+    );
+  }
+  if (new Set(ids).size !== ids.length) {
+    return Response.json({ error: 'ids must not repeat' }, { status: 400 });
+  }
+  if (typeof body?.completed !== 'boolean') {
+    return Response.json({ error: 'completed must be a boolean' }, { status: 400 });
+  }
+  const completed = body.completed;
+  const items = await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 1))`;
+    return tx`
+      UPDATE task_items t
+      SET completed_at = CASE WHEN ${completed}::boolean THEN now() ELSE NULL END,
+          updated_at = now()
+      WHERE t.user_id = ${userId} AND t.kind = 'task' AND t.id = ANY(${ids}::uuid[])
+      RETURNING t.id, t.completed_at AS "completedAt"
+    `;
+  });
+  return Response.json({ items });
 }
 
 const MAX_REORDER_IDS = 500;

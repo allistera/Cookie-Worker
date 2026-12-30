@@ -7,6 +7,17 @@ import { attachmentKeysOf, deleteVanishedAttachments } from './taskComments.js';
 import { validId } from '../../../../shared/pagination.js';
 
 const MAX_NAME_LENGTH = 120;
+const MAX_REORDER_IDS = 500;
+const POSITION_TIE_STEP = 0.001;
+
+/** @param {{position: number}[]} rows */
+function dealtPositions(rows) {
+  const slots = rows.map((row) => Number(row.position)).sort((a, b) => a - b);
+  for (let i = 1; i < slots.length; i += 1) {
+    if (slots[i] <= slots[i - 1]) slots[i] = slots[i - 1] + POSITION_TIE_STEP;
+  }
+  return slots;
+}
 
 /** @param {any} value */
 function cleanName(value) {
@@ -30,7 +41,8 @@ function fetchOwnedProject(sql, userId, id) {
  */
 export async function getProjects(sql, userId) {
   const projects = await sql`
-    SELECT p.id, p.parent_id AS "parentId", p.name, p.description, p.is_favorite AS "isFavorite", p.created_at AS "createdAt",
+    SELECT p.id, p.parent_id AS "parentId", p.name, p.description, p.is_favorite AS "isFavorite",
+           p.position, p.created_at AS "createdAt",
            COALESCE(tc.task_count, 0)::int AS "taskCount"
     FROM task_projects p
     LEFT JOIN (
@@ -44,7 +56,7 @@ export async function getProjects(sql, userId) {
       GROUP BY project_id
     ) tc ON tc.project_id = p.id
     WHERE p.user_id = ${userId}
-    ORDER BY p.name ASC
+    ORDER BY p.position ASC, p.name ASC, p.created_at ASC
   `;
   return Response.json({ projects });
 }
@@ -70,7 +82,7 @@ export async function createProject(sql, userId, body) {
   const [project] = await sql`
     INSERT INTO task_projects (user_id, parent_id, name)
     VALUES (${userId}, ${parentId}, ${name})
-    RETURNING id, parent_id AS "parentId", name, description, is_favorite AS "isFavorite", created_at AS "createdAt", 0 AS "taskCount"
+    RETURNING id, parent_id AS "parentId", name, description, is_favorite AS "isFavorite", position, created_at AS "createdAt", 0 AS "taskCount"
   `;
   return Response.json({ project }, { status: 201 });
 }
@@ -151,13 +163,49 @@ async function updateProjectUnlocked(sql, userId, body) {
       description = CASE WHEN ${hasDescription}::boolean THEN ${description} ELSE p.description END,
       is_favorite = CASE WHEN ${hasFavorite}::boolean THEN ${hasFavorite ? body.isFavorite : false}::boolean ELSE p.is_favorite END
     WHERE p.id = ${id} AND p.user_id = ${userId}
-    RETURNING p.id, p.parent_id AS "parentId", p.name, p.description, p.is_favorite AS "isFavorite", p.created_at AS "createdAt",
+    RETURNING p.id, p.parent_id AS "parentId", p.name, p.description, p.is_favorite AS "isFavorite", p.position, p.created_at AS "createdAt",
               (SELECT count(*)::int FROM task_items t
                 WHERE t.user_id = p.user_id AND t.project_id = p.id
                   AND t.kind = 'task' AND t.parent_id IS NULL
                   AND t.completed_at IS NULL) AS "taskCount"
   `;
   return Response.json({ project });
+}
+
+/**
+ * POST /projects/reorder — { ids }: sibling projects in their new order.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {any} body
+ */
+export async function reorderProjects(sql, userId, body) {
+  const ids = Array.isArray(body?.ids) ? body.ids : null;
+  if (!ids?.length || ids.length > MAX_REORDER_IDS || !ids.every(validId)) {
+    return Response.json(
+      { error: `ids must be a list of 1 to ${MAX_REORDER_IDS} project ids` },
+      { status: 400 },
+    );
+  }
+  if (new Set(ids).size !== ids.length) {
+    return Response.json({ error: 'ids must not repeat' }, { status: 400 });
+  }
+  const owned = await sql`
+    SELECT id, position FROM task_projects
+    WHERE user_id = ${userId} AND id = ANY(${ids}::uuid[])
+  `;
+  const current = new Map(owned.map((row) => [String(row.id), row]));
+  const ordered = ids.filter((id) => current.has(id));
+  if (!ordered.length) return Response.json({ projects: [] });
+  const slots = dealtPositions(ordered.map((id) => current.get(id)));
+  const projects = await sql`
+    UPDATE task_projects p
+    SET position = placed.position
+    FROM unnest(${ordered}::uuid[], ${slots}::float8[]) AS placed(id, position)
+    WHERE p.id = placed.id AND p.user_id = ${userId}
+    RETURNING p.id, p.position
+  `;
+  return Response.json({ projects });
 }
 
 /**

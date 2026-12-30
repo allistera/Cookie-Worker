@@ -3,6 +3,7 @@ import {
   createProject,
   deleteProject,
   getProjects,
+  reorderProjects,
   updateProject,
 } from '../../src/tasks/projects.js';
 import { createMockSql } from '../helpers.js';
@@ -230,5 +231,37 @@ describe('project favorites', () => {
     const sql = createMockSql([[]]);
     const response = await updateProject(sql, USER_ID, { id: PROJECT_ID, isFavorite: true });
     expect(response.status).toBe(404);
+  });
+});
+
+describe('POST /projects/reorder', () => {
+  it('deals existing positions in the requested order', async () => {
+    const sql = createMockSql([
+      [
+        { id: PROJECT_ID, position: 1000 },
+        { id: PARENT_ID, position: 2000 },
+      ],
+      [
+        { id: PARENT_ID, position: 1000 },
+        { id: PROJECT_ID, position: 2000 },
+      ],
+    ]);
+
+    const response = await reorderProjects(sql, USER_ID, { ids: [PARENT_ID, PROJECT_ID] });
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).projects).toEqual([
+      { id: PARENT_ID, position: 1000 },
+      { id: PROJECT_ID, position: 2000 },
+    ]);
+  });
+
+  it('rejects duplicate or invalid ids', async () => {
+    const sql = createMockSql([]);
+    expect((await reorderProjects(sql, USER_ID, { ids: [PROJECT_ID, PROJECT_ID] })).status).toBe(
+      400,
+    );
+    expect((await reorderProjects(sql, USER_ID, { ids: [] })).status).toBe(400);
+    expect((await reorderProjects(sql, USER_ID, { ids: ['nope'] })).status).toBe(400);
   });
 });
