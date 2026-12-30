@@ -254,17 +254,18 @@ describe('finishOauth', () => {
     const response = await finishOauth(sql, USER, body, ENV, NOW, report, request);
 
     expect(await response.json()).toEqual({ server: 'todoist' });
-    expect(sql.calls[0].values).toEqual([USER, 'state-1']);
+    expect(sql.calls[0].text).toContain('FOR UPDATE');
+    expect(sql.calls[0].text).toContain('SET pending = NULL, pending_state = NULL');
+    expect(sql.calls[0].values).toEqual([USER, 'state-1', NOW, USER, 'state-1']);
     expect(requests[0].body).toMatchObject({
       grant_type: 'authorization_code',
       code: 'code-1',
       code_verifier: 'verifier-1',
       redirect_uri: REDIRECT,
     });
-    expect(sql.calls[1].text).toContain('pending = NULL');
-    expect(sql.calls[2].text).toContain("auth = 'oauth'");
-    expect(String(sql.calls[2].values[0])).not.toContain('access-1');
-    expect(await open(sql.calls[2].values[0])).toEqual(OAUTH_CREDENTIALS);
+    expect(sql.calls[1].text).toContain("auth = 'oauth'");
+    expect(String(sql.calls[1].values[0])).not.toContain('access-1');
+    expect(await open(sql.calls[1].values[0])).toEqual(OAUTH_CREDENTIALS);
   });
 
   test('refuses a state the caller did not start', async () => {
@@ -281,7 +282,8 @@ describe('finishOauth', () => {
     const response = await finishOauth(sql, USER, body, ENV, NOW, report, request);
 
     expect((await response.json()).error).toBe('This sign-in took too long. Start again.');
-    expect(sql.calls[1].text).toContain('pending = NULL');
+    expect(sql.calls[0].text).toContain('SET pending = NULL, pending_state = NULL');
+    expect(sql.calls).toHaveLength(1);
     expect(requests).toHaveLength(0);
   });
 
@@ -294,7 +296,7 @@ describe('finishOauth', () => {
     const response = await finishOauth(sql, USER, body, ENV, NOW, report, request);
 
     expect(response.status).toBe(502);
-    expect(sql.calls).toHaveLength(2);
+    expect(sql.calls).toHaveLength(1);
     expect(report).toHaveBeenCalledWith('mcp_oauth_exchange', expect.any(Error), {
       server: 'todoist',
     });

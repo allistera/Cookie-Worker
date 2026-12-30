@@ -596,19 +596,31 @@ export async function finishOauth(
   ) {
     return refuse('state and code are required');
   }
+  // Atomically claim and clear the pending sign-in so concurrent callbacks
+  // cannot both exchange the code and an older callback cannot wipe a newer
+  // startOauth flow.
   const [row] = await sql`
-    SELECT server, pending FROM mcp_connections
-    WHERE user_id = ${userId} AND pending_state = ${state}
+    WITH claimed AS (
+      SELECT server, pending
+      FROM mcp_connections
+      WHERE user_id = ${userId} AND pending_state = ${state}
+      FOR UPDATE
+    ),
+    cleared AS (
+      UPDATE mcp_connections m
+      SET pending = NULL, pending_state = NULL, updated_at = ${now}
+      FROM claimed c
+      WHERE m.user_id = ${userId} AND m.server = c.server AND m.pending_state = ${state}
+      RETURNING m.server
+    )
+    SELECT c.server, c.pending
+    FROM claimed c
+    JOIN cleared cl ON cl.server = c.server
   `;
   const server = await resolveServer(sql, userId, row?.server);
   if (!server) {
     return refuse('This sign-in is not one Cookie started, or it was already used. Start again.');
   }
-  // A started sign-in is good for one callback, whatever comes of it.
-  await sql`
-    UPDATE mcp_connections SET pending = NULL, pending_state = NULL, updated_at = ${now}
-    WHERE user_id = ${userId} AND server = ${server.id}
-  `;
   let pending;
   try {
     pending = JSON.parse(await decryptToken(row.pending, key));
