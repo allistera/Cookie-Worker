@@ -1,6 +1,12 @@
 import { allowRequest } from '../../../../shared/rate-limit.js';
 import { reportPlain, reportWith } from '../routeContext.js';
-import { createProject, deleteProject, getProjects, updateProject } from './projects.js';
+import {
+  createProject,
+  deleteProject,
+  getProjects,
+  reorderProjects,
+  updateProject,
+} from './projects.js';
 import { getTaskActivity, getTaskProgress, putTaskGoals } from './taskActivity.js';
 import { createAiTask, interpretTask } from './taskAi.js';
 import {
@@ -18,6 +24,7 @@ import {
 import { getTaskFilters, putTaskFilters } from './taskFilters.js';
 import { deleteHabit, listHabits, saveHabit, setHabitCompletion } from './taskHabits.js';
 import {
+  batchCompleteTaskItems,
   createTaskItem,
   deleteTaskItem,
   getTaskItems,
@@ -60,6 +67,8 @@ export const taskRoutes = {
 
   'POST /task-items/reorder': async ({ sql, userId, body }) =>
     reorderTaskItems(sql, userId, await body()),
+  'POST /task-items/batch-complete': async ({ sql, userId, body }) =>
+    batchCompleteTaskItems(sql, userId, await body()),
   'POST /task-items/generate': async ({ sql, userId, env, body }) =>
     createAiTask(sql, userId, await body(), env, { report: reportPlain(env) }),
   'POST /task-items/interpret': async ({ sql, userId, env, body }) =>
@@ -72,6 +81,8 @@ export const taskRoutes = {
   'DELETE /task-items': async ({ sql, userId, env, body }) =>
     deleteTaskItem(sql, userId, await body(), env, { report: reportWith(env) }),
 
+  'POST /projects/reorder': async ({ sql, userId, body }) =>
+    reorderProjects(sql, userId, await body()),
   'GET /projects': ({ sql, userId }) => getProjects(sql, userId),
   'POST /projects': async ({ sql, userId, body }) => createProject(sql, userId, await body()),
   'PATCH /projects': async ({ sql, userId, body }) => updateProject(sql, userId, await body()),
