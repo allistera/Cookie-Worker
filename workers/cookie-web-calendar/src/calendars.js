@@ -31,7 +31,7 @@ export const DEFAULT_WORKING_HOURS = Object.freeze({
  * @param {unknown} raw
  * @returns {{ days: number[], start: string, end: string } | null}
  */
-export function parseWorkingHours(raw) {
+function parseWorkingHours(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const candidate = /** @type {{ days?: unknown, start?: unknown, end?: unknown }} */ (raw);
   if (!Array.isArray(candidate.days) || candidate.days.length === 0) return null;
