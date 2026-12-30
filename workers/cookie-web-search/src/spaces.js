@@ -1,7 +1,10 @@
 import { validId } from '../../../shared/pagination.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
 import { chatCompletion, DEFAULT_CHAT_MODEL, RATE_LIMIT } from './ask.js';
+import { captureHandledException } from './sentry.js';
 import { references, resolveItems } from './spaceItems.js';
+
+const MAX_SPACES_PER_USER = 100;
 
 /** @typedef {import('../../../shared/router.js').RouteContext<import('./worker.js').SearchContext>} Context */
 
@@ -31,6 +34,13 @@ async function saveSpace(context) {
   const current = params.id ? await findSpace(context) : null;
   if (params.id && !current) return missing();
   if (current && current.revision !== data.revision) return changed();
+  if (!current) {
+    const [{ count }] =
+      await sql`SELECT count(*)::int AS count FROM spaces WHERE user_id=${userId}`;
+    if (count >= MAX_SPACES_PER_USER) {
+      return reply({ error: `You can create up to ${MAX_SPACES_PER_USER} Spaces.` }, 400);
+    }
+  }
   const items = await resolveItems(sql, userId, refs);
   // Keep old broken links removable, but never clear a Bucket on a partial import.
   const previous = new Set(current?.items.map((item) => item.kind + ':' + item.id));
@@ -82,7 +92,12 @@ async function askSpace(context) {
       env.OPENAI_ASK_MODEL || DEFAULT_CHAT_MODEL,
     );
     return reply({ answer, sources: items.map(({ kind, id }) => ({ kind, id })) });
-  } catch {
+  } catch (err) {
+    console.error(
+      'POST /spaces/:id/ask failed:',
+      err instanceof Error ? err.message : String(err ?? 'Unknown error'),
+    );
+    captureHandledException('space_ask_failed', err, env, { spaceId: space.id });
     return reply({ error: 'Assistant is temporarily unavailable.' }, 503);
   }
 }

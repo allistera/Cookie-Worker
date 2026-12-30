@@ -6,6 +6,7 @@ import { validDate } from '../../../shared/availabilityTime.js';
 import { hasMailOnlyFilters, planMailQuery } from './mailQuery.js';
 import {
   MESSAGES_INDEX,
+  escapeFilter,
   hybridSearch as realHybridSearch,
   federatedSearch as realFederatedSearch,
 } from '../../../shared/meili.js';
@@ -386,18 +387,10 @@ export async function handleSearch(sql, userId, url, env, deps = DEFAULT_DEPS) {
   return await searchViaMeili(sql, userId, plan.branches, env, semantic, deps);
 }
 
-// Mirrors cookie-web-tasks/src/documents/documents.js's own (unexported) meiliFilter —
-// documents only ever filter on tags/starred, and duplicating this handful
-// of lines keeps this Worker independent of another Worker's source tree.
-/** @param {string} value */
-function escapeMeiliFilterValue(value) {
-  return value.replace(/[\\']/g, '\\$&');
-}
-
 /** @param {{tag?: string, starred?: true, [key: string]: any}} filters */
 function documentsFilterFor(filters) {
   const parts = [];
-  if (filters.tag) parts.push(`tags = '${escapeMeiliFilterValue(String(filters.tag))}'`);
+  if (filters.tag) parts.push(`tags = '${escapeFilter(String(filters.tag))}'`);
   if (filters.starred) parts.push('starred = true');
   return parts.join(' AND ') || undefined;
 }

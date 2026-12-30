@@ -4,6 +4,7 @@
 
 import { validId } from '../../../shared/pagination.js';
 import { isTransientDbError } from '../../../shared/transient-db.js';
+import { noStore } from './noStore.js';
 
 /**
  * A message's attachments, ordered by filename. The storage
@@ -36,13 +37,6 @@ function fetchOwnedAttachment(sql, id, userId) {
     JOIN messages m ON m.id = a.message_id
     WHERE a.id = ${id} AND m.user_id = ${userId}
   `;
-}
-
-/** @param {Response} response */
-function noStore(response) {
-  const headers = new Headers(response.headers);
-  headers.set('Cache-Control', 'private, no-store');
-  return new Response(response.body, { status: response.status, headers });
 }
 
 /**

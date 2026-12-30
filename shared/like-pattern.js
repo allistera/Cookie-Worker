@@ -13,6 +13,16 @@ export function searchText(value) {
 }
 
 /**
+ * Escapes `%`, `_`, and `\` for PostgreSQL LIKE / ILIKE patterns.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+export function escapeLike(value) {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
+/**
  * The words are matched as typed: `%` and `_` are not wildcards, and the
  * backslash is LIKE's default escape. Null when there is nothing to search
  * for, so a query can treat an absent search as "everything".
@@ -22,5 +32,5 @@ export function searchText(value) {
  */
 export function containsPattern(value) {
   const text = searchText(value);
-  return text ? `%${text.replace(/[\\%_]/g, '\\$&')}%` : null;
+  return text ? `%${escapeLike(text)}%` : null;
 }

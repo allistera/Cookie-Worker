@@ -89,13 +89,26 @@ describe('RSS feeds API', () => {
   });
 
   it('rejects duplicate subscriptions with 409', async () => {
-    const sql = makeSql([[{ count: 1 }], [{ id: FEED_ID }]]);
+    const sql = makeSql([[{ allowed: true }], [{ count: 1 }], [{ id: FEED_ID }]]);
     const res = await createFeed(sql, USER, { url: 'https://blog.example/feed.xml' });
     expect(res.status).toBe(409);
   });
 
+  it('rate-limits feed creation and manual refresh with 429', async () => {
+    const createRes = await createFeed(makeSql([[{ allowed: false }]]), USER, {
+      url: 'https://blog.example/feed.xml',
+    });
+    expect(createRes.status).toBe(429);
+
+    const refreshRes = await updateFeed(makeSql([[{ allowed: false }]]), USER, {
+      id: FEED_ID,
+      action: 'refresh',
+    });
+    expect(refreshRes.status).toBe(429);
+  });
+
   it('rejects non-feed URLs with 400 and does not insert', async () => {
-    const sql = makeSql([[{ count: 0 }], []]);
+    const sql = makeSql([[{ allowed: true }], [{ count: 0 }], []]);
     const res = await createFeed(
       sql,
       USER,
@@ -116,7 +129,7 @@ describe('RSS feeds API', () => {
       last_error: null,
       created_at: '2026-12-28T09:01:00.000Z',
     };
-    const sql = makeSql([[{ count: 0 }], [], [row], [], []]);
+    const sql = makeSql([[{ allowed: true }], [{ count: 0 }], [], [row], [], []]);
     const fetchHttps = fakeFetch(SAMPLE_RSS, { headers: { etag: '"v1"' } });
     const res = await createFeed(
       sql,

@@ -14,6 +14,7 @@ import { trimText } from '../../../../shared/text.js';
 // unchanged: that logic is proven correct, and this is already the largest,
 // highest-risk port in the migration.
 
+import { escapeFilter } from '../../../../shared/meili.js';
 import { DOCUMENTS_INDEX } from '../../../../shared/meili/documents.js';
 import { normalizeDocumentColor, normalizeDocumentProperties } from './documentProperties.js';
 import { normalizeDocumentTags } from './documentTags.js';
@@ -346,7 +347,7 @@ async function respondWithDocuments(sql, userId, ids) {
  */
 function meiliFilter(filters) {
   const parts = [];
-  if (filters.tag) parts.push(`tags = '${filters.tag.replace(/[\\']/g, '\\$&')}'`);
+  if (filters.tag) parts.push(`tags = '${escapeFilter(filters.tag)}'`);
   if (filters.starred) parts.push('starred = true');
   return parts.join(' AND ') || undefined;
 }

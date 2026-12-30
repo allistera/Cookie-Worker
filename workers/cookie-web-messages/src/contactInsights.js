@@ -5,16 +5,11 @@ import {
   validId,
   validTimestamp,
 } from '../../../shared/pagination.js';
+import { noStore } from './noStore.js';
 
 const ADDRESS_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 25;
-
-function noStore(response) {
-  const headers = new Headers(response.headers);
-  headers.set('Cache-Control', 'private, no-store');
-  return new Response(response.body, { status: response.status, headers });
-}
 
 export function normalizeContactAddress(value) {
   const address = String(value ?? '')
