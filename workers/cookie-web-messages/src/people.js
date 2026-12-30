@@ -228,7 +228,12 @@ function safeFullNamePattern(name) {
 // ---------------------------------------------------------------------------
 // GET /messages/people
 
-function fetchPeopleDirectory(sql, userId) {
+/**
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string | null} [queryPattern]
+ */
+function fetchPeopleDirectory(sql, userId, queryPattern = null) {
   return sql`
     WITH mail_history AS (
       SELECT p.address,
@@ -290,6 +295,13 @@ function fetchPeopleDirectory(sql, userId) {
     FROM all_addresses a
     LEFT JOIN mail_stats ms ON ms.address = a.address
     LEFT JOIN contact_insights i ON i.user_id = ${userId} AND i.address = a.address
+    WHERE (
+      ${queryPattern}::text IS NULL
+      OR a.address ILIKE ${queryPattern} ESCAPE '\'
+      OR coalesce(ms.name, '') ILIKE ${queryPattern} ESCAPE '\'
+      OR coalesce(i.company, '') ILIKE ${queryPattern} ESCAPE '\'
+      OR coalesce(i.role, '') ILIKE ${queryPattern} ESCAPE '\'
+    )
     ORDER BY ms.last_contact_at DESC NULLS LAST, ms.name NULLS LAST, a.address ASC
     LIMIT ${MAX_PEOPLE}
   `;
@@ -312,6 +324,12 @@ function fetchWaitingCounts(sql, userId) {
         AND NOT m.is_deleted
         AND m.screening_status = 'allowed'
         AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
+        AND (
+          NOT m.is_archived
+          OR m.is_unread
+          OR m.follow_up_at IS NOT NULL
+          OR m.sent_at >= now() - interval '180 days'
+        )
       ORDER BY m.thread_id, m.sent_at DESC, m.id DESC
     ),
     waiting AS (
@@ -368,9 +386,10 @@ function fetchAllContactDates(sql, userId) {
 export async function listPeople(sql, userId, url) {
   const today = resolveToday(url.searchParams.get('today'));
   const queryText = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+  const queryPattern = queryText ? containsPattern(queryText) : null;
 
   const [rows, waitingRows, commitmentRows, dateRows] = await Promise.all([
-    fetchPeopleDirectory(sql, userId),
+    fetchPeopleDirectory(sql, userId, queryPattern),
     fetchWaitingCounts(sql, userId),
     fetchOpenCommitmentCounts(sql, userId),
     fetchAllContactDates(sql, userId),

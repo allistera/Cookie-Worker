@@ -169,9 +169,12 @@ export async function getTaskItems(sql, userId, url) {
   return Response.json({ items });
 }
 
+const MAX_TREE_TASKS = 5000;
+
 /**
- * GET /task-items?view=tree — every task (open and completed) owned by the
- * caller across every project and Inbox, for the Plan / Projects tree view.
+ * GET /task-items?view=tree — open and completed tasks owned by the caller
+ * across every project and Inbox (bounded so very large archives stay fast),
+ * for the Plan / Projects tree view.
  *
  * @param {import('postgres').Sql} sql
  * @param {string} userId
@@ -187,7 +190,8 @@ async function getTreeTaskItems(sql, userId) {
            ${blockedByColumn(sql)}
     FROM task_items t
     WHERE t.user_id = ${userId} AND t.kind = 'task'
-    ORDER BY t.position ASC, t.created_at ASC, t.id ASC
+    ORDER BY (t.completed_at IS NOT NULL) ASC, t.position ASC, t.created_at ASC, t.id ASC
+    LIMIT ${MAX_TREE_TASKS}
   `;
   return Response.json({ items });
 }
@@ -802,6 +806,10 @@ async function updateTaskItemUnlocked(sql, userId, body, env) {
     `;
   }
   let changedIds;
+  /** @type {string[]} */
+  const cascadedTodoistIds = [];
+  /** @type {string[]} */
+  const cascadedMeiliIds = [];
   if (body.cascade === true && hasCompleted && !advances) {
     changedIds = [];
     if (body.completed === true) {
@@ -813,11 +821,18 @@ async function updateTaskItemUnlocked(sql, userId, body, env) {
           SELECT child.id, child.completed_at FROM task_items child JOIN descendants d ON child.parent_id = d.id
           WHERE child.user_id = ${userId} AND child.kind = 'task'
         )
-        UPDATE task_items SET completed_at = now(), updated_at = now()
+        UPDATE task_items
+        SET completed_at = now(),
+            search_indexed_at = NULL,
+            todoist_pending = CASE WHEN todoist_id IS NOT NULL THEN 'close' ELSE todoist_pending END,
+            updated_at = now()
         WHERE id IN (SELECT id FROM descendants WHERE completed_at IS NULL) AND user_id = ${userId}
-        RETURNING id
+        RETURNING id, (todoist_id IS NOT NULL) AS "hasTodoist"
       `;
-      for (const row of cascaded) changedIds.push(row.id);
+      for (const row of cascaded) {
+        changedIds.push(row.id);
+        if (row.hasTodoist) cascadedTodoistIds.push(row.id);
+      }
     } else {
       if (existing.completedAt) changedIds.push(item.id);
       if (item.parentId) {
@@ -828,11 +843,19 @@ async function updateTaskItemUnlocked(sql, userId, body, env) {
             SELECT parent.id, parent.parent_id, parent.completed_at FROM task_items parent JOIN ancestors a ON parent.id = a.parent_id
             WHERE parent.user_id = ${userId} AND parent.kind = 'task'
           )
-          UPDATE task_items SET completed_at = NULL, updated_at = now()
+          UPDATE task_items
+          SET completed_at = NULL,
+              search_indexed_at = NULL,
+              todoist_pending = CASE WHEN todoist_id IS NOT NULL THEN 'reopen' ELSE todoist_pending END,
+              updated_at = now()
           WHERE id IN (SELECT id FROM ancestors WHERE completed_at IS NOT NULL) AND user_id = ${userId}
-          RETURNING id
+          RETURNING id, parent_id AS "parentId", (todoist_id IS NOT NULL) AS "hasTodoist"
         `;
-        for (const row of reopened) changedIds.push(row.id);
+        for (const row of reopened) {
+          changedIds.push(row.id);
+          if (row.hasTodoist) cascadedTodoistIds.push(row.id);
+          if (!row.parentId && row.id !== item.id) cascadedMeiliIds.push(row.id);
+        }
       }
     }
   }
@@ -855,7 +878,19 @@ async function updateTaskItemUnlocked(sql, userId, body, env) {
       `todoist-push:${item.id}`,
     );
   }
+  if (cascadedTodoistIds.length && env?.deferSearchSync) {
+    for (const cascadedId of cascadedTodoistIds) {
+      env.deferSearchSync(
+        (/** @type {import('postgres').Sql} */ freshSql) =>
+          pushTaskCompletion(freshSql, env, userId, cascadedId),
+        `todoist-push:${cascadedId}`,
+      );
+    }
+  }
   await syncTaskItemToMeili(sql, env, item.id);
+  for (const meiliId of cascadedMeiliIds) {
+    await syncTaskItemToMeili(sql, env, meiliId);
+  }
   return Response.json(changedIds ? { item, changedIds } : { item });
 }
 
@@ -867,8 +902,9 @@ async function updateTaskItemUnlocked(sql, userId, body, env) {
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {any} body
+ * @param {any} [env]
  */
-export async function batchCompleteTaskItems(sql, userId, body) {
+export async function batchCompleteTaskItems(sql, userId, body, env) {
   const ids = Array.isArray(body?.ids) ? body.ids : null;
   if (!ids?.length || ids.length > MAX_REORDER_IDS || !ids.every(validId)) {
     return Response.json(
@@ -883,16 +919,37 @@ export async function batchCompleteTaskItems(sql, userId, body) {
     return Response.json({ error: 'completed must be a boolean' }, { status: 400 });
   }
   const completed = body.completed;
-  const items = await sql.begin(async (tx) => {
+  const todoistAction = completed ? 'close' : 'reopen';
+  const rows = await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 1))`;
     return tx`
       UPDATE task_items t
       SET completed_at = CASE WHEN ${completed}::boolean THEN now() ELSE NULL END,
+          search_indexed_at = NULL,
+          todoist_pending = CASE WHEN t.todoist_id IS NOT NULL THEN ${todoistAction} ELSE t.todoist_pending END,
           updated_at = now()
       WHERE t.user_id = ${userId} AND t.kind = 'task' AND t.id = ANY(${ids}::uuid[])
-      RETURNING t.id, t.completed_at AS "completedAt"
+      RETURNING t.id, t.completed_at AS "completedAt", t.parent_id AS "parentId",
+                (t.todoist_id IS NOT NULL) AS "hasTodoist"
     `;
   });
+  if (env) {
+    const meiliIds = new Set();
+    for (const row of rows) {
+      if (row.hasTodoist && env.deferSearchSync) {
+        env.deferSearchSync(
+          (/** @type {import('postgres').Sql} */ freshSql) =>
+            pushTaskCompletion(freshSql, env, userId, row.id),
+          `todoist-push:${row.id}`,
+        );
+      }
+      meiliIds.add(row.parentId ?? row.id);
+    }
+    for (const meiliId of meiliIds) {
+      await syncTaskItemToMeili(sql, env, meiliId);
+    }
+  }
+  const items = rows.map(({ id, completedAt }) => ({ id, completedAt }));
   return Response.json({ items });
 }
 

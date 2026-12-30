@@ -62,11 +62,39 @@ export function buildChainInstruction(instruction, source) {
  * Used both for dry-run previews and as a cheap pre-check before opening a
  * claim transaction when a run finishes.
  *
- * @param {import('postgres').Sql} sql
+ * @param {import('postgres').Sql | import('postgres').TransactionSql} sql
  * @param {string} userId
  * @param {string} sourceAutomationId
+ * @param {{lock?: boolean}} [options]
  */
-export async function listChainedAutomations(sql, userId, sourceAutomationId) {
+export async function listChainedAutomations(
+  sql,
+  userId,
+  sourceAutomationId,
+  { lock = false } = {},
+) {
+  if (lock) {
+    return sql`
+      SELECT a.id, a.name, a.user_id AS "userId", lower(u.email) AS email, a.handler,
+             a.instruction, a.trigger, a.mcp_servers AS "mcpServers",
+             COALESCE((to_jsonb(a)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
+      FROM automations a
+      JOIN users u ON u.id = a.user_id
+      WHERE a.user_id = ${userId}
+        AND a.enabled
+        AND a.id <> ${sourceAutomationId}
+        AND a.trigger->>'type' = 'event'
+        AND a.trigger->>'event' = 'automation_succeeded'
+        AND a.trigger->>'sourceAutomationId' = ${sourceAutomationId}
+        AND NOT EXISTS (
+          SELECT 1 FROM automation_runs r
+          WHERE r.automation_id = a.id AND r.status = 'running'
+        )
+      ORDER BY a.created_at ASC, a.id ASC
+      LIMIT ${MAX_CHAINED_CHILDREN}
+      FOR UPDATE OF a SKIP LOCKED
+    `;
+  }
   return sql`
     SELECT a.id, a.name, a.user_id AS "userId", lower(u.email) AS email, a.handler,
            a.instruction, a.trigger, a.mcp_servers AS "mcpServers",
@@ -101,19 +129,19 @@ export async function listChainedAutomations(sql, userId, sourceAutomationId) {
  * @returns {Promise<{automation: import('./runner.js').RunnableAutomation, runId: string}[]>}
  */
 export async function claimChainedRuns(sql, parent, parentRunId, outcome, output) {
-  const candidates = await listChainedAutomations(sql, parent.userId, parent.id);
-  if (!candidates.length) return [];
-
   let parentName = String(parent.name ?? '').trim();
-  if (!parentName) {
-    const [row] = await sql`
-      SELECT name FROM automations WHERE id = ${parent.id} AND user_id = ${parent.userId}
-    `;
-    parentName = String(row?.name ?? '').trim() || 'Previous automation';
-  }
   const eventKey = `run:${parentRunId}`;
 
   return sql.begin(async (tx) => {
+    const candidates = await listChainedAutomations(tx, parent.userId, parent.id, { lock: true });
+    if (!candidates.length) return [];
+
+    if (!parentName) {
+      const [row] = await tx`
+        SELECT name FROM automations WHERE id = ${parent.id} AND user_id = ${parent.userId}
+      `;
+      parentName = String(row?.name ?? '').trim() || 'Previous automation';
+    }
     /** @type {{automation: import('./runner.js').RunnableAutomation, runId: string}[]} */
     const claimed = [];
     for (const row of candidates) {
@@ -310,8 +338,8 @@ export async function claimNextEventRun(sql, now, report) {
           SELECT 1 FROM automation_runs r
           WHERE r.automation_id = a.id AND r.status = 'running'
         )
-      ORDER BY a.updated_at ASC, a.id ASC
-      LIMIT 20
+      ORDER BY COALESCE(a.event_cursor_at, a.updated_at) ASC, a.id ASC
+      LIMIT 100
       FOR UPDATE OF a SKIP LOCKED
     `;
 
@@ -377,7 +405,14 @@ export async function claimNextEventRun(sql, now, report) {
         ORDER BY COALESCE(m.released_at, m.created_at) ASC, m.id ASC
         LIMIT 1
       `;
-      if (!message) continue;
+      if (!message) {
+        await tx`
+          UPDATE automations
+          SET event_cursor_at = GREATEST(COALESCE(event_cursor_at, ${now}), ${now})
+          WHERE id = ${row.id}
+        `;
+        continue;
+      }
 
       const [recorded] = await tx`
         INSERT INTO automation_events (automation_id, event_key)
@@ -388,6 +423,11 @@ export async function claimNextEventRun(sql, now, report) {
       if (!recorded) continue;
 
       const [run] = await tx`
+        WITH touch AS (
+          UPDATE automations
+          SET event_cursor_at = GREATEST(COALESCE(event_cursor_at, ${now}), ${now})
+          WHERE id = ${row.id}
+        )
         INSERT INTO automation_runs (automation_id, user_id, trigger)
         VALUES (${row.id}, ${row.userId}, 'event')
         RETURNING id

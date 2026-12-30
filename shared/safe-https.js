@@ -191,10 +191,20 @@ export function hostMatchesSuffixes(hostname, suffixes) {
   return suffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
 }
 
-/** @param {Record<string, string>} headers */
-function withoutContentType(headers) {
+const SENSITIVE_REDIRECT_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
+
+/**
+ * @param {Record<string, string>} headers
+ * @param {boolean} crossOrigin
+ */
+function redirectHeaders(headers, crossOrigin) {
   return Object.fromEntries(
-    Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'content-type'),
+    Object.entries(headers).filter(([name]) => {
+      const lower = name.toLowerCase();
+      if (lower === 'content-type') return false;
+      if (crossOrigin && SENSITIVE_REDIRECT_HEADERS.has(lower)) return false;
+      return true;
+    }),
   );
 }
 
@@ -291,17 +301,26 @@ export async function requestPublicHttps(rawUrl, options = {}) {
       const location =
         response.status >= 300 && response.status < 400 ? response.headers.get('Location') : null;
       if (location && maxRedirects > 0) {
+        await response.body?.cancel().catch(() => undefined);
         if (hop >= maxRedirects) throw new Error('too_many_redirects');
-        current = new URL(location, url);
+        const nextUrl = new URL(location, url);
+        headers = redirectHeaders(headers, nextUrl.origin !== url.origin);
+        current = nextUrl;
         method = 'GET';
-        headers = withoutContentType(headers);
         body = null;
         continue;
       }
-      const read =
-        maxResponseBytes === undefined
-          ? { body: null, truncated: false }
-          : await readCappedBody(response, maxResponseBytes);
+      if (maxResponseBytes === undefined) {
+        await response.body?.cancel().catch(() => undefined);
+        return {
+          status: response.status,
+          headers: response.headers,
+          url: url.href,
+          body: null,
+          truncated: false,
+        };
+      }
+      const read = await readCappedBody(response, maxResponseBytes);
       return { status: response.status, headers: response.headers, url: url.href, ...read };
     }
   } finally {

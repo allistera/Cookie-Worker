@@ -431,25 +431,81 @@ async function restoreTask(sql, userId, id, env) {
       }
     }
 
+    const allRows = [root, ...subtasks];
+    const candidateIds = [
+      ...new Set(allRows.map((row) => String(row.id ?? '')).filter((rowId) => validId(rowId))),
+    ];
+    const takenIds = new Set(
+      candidateIds.length
+        ? (
+            await tx`
+              SELECT id FROM task_items
+              WHERE id = ANY(${candidateIds}::uuid[]) AND user_id = ${userId}
+            `
+          ).map((r) => String(r.id))
+        : [],
+    );
+
+    const candidateDocIds = [
+      ...new Set(
+        allRows
+          .map((row) => (validId(row.source_document_id) ? String(row.source_document_id) : null))
+          .filter(Boolean),
+      ),
+    ];
+    const validDocIds = new Set(
+      candidateDocIds.length
+        ? (
+            await tx`
+              SELECT id FROM documents
+              WHERE id = ANY(${candidateDocIds}::uuid[]) AND user_id = ${userId}
+            `
+          ).map((r) => String(r.id))
+        : [],
+    );
+
+    const candidateCommitmentIds = [
+      ...new Set(
+        allRows
+          .map((row) =>
+            validId(row.source_commitment_id) ? String(row.source_commitment_id) : null,
+          )
+          .filter(Boolean),
+      ),
+    ];
+    const validCommitmentIds = new Set(
+      candidateCommitmentIds.length
+        ? (
+            await tx`
+              SELECT id FROM commitments
+              WHERE id = ANY(${candidateCommitmentIds}::uuid[]) AND user_id = ${userId}
+            `
+          ).map((r) => String(r.id))
+        : [],
+    );
+
+    /** @param {any} row */
+    const resolveRestoredId = (row) => {
+      const original = validId(row.id) ? String(row.id) : null;
+      if (original && !takenIds.has(original)) {
+        takenIds.add(original);
+        return original;
+      }
+      return crypto.randomUUID();
+    };
+
     /** @param {any} row @param {string | null} resolvedParentId */
     const insertTask = async (row, resolvedParentId) => {
-      const restoredId = await availableId(tx, userId, String(row.id ?? ''), 'task_items');
-      let sourceDocId = validId(row.source_document_id) ? String(row.source_document_id) : null;
-      if (sourceDocId) {
-        const [doc] = await tx`
-          SELECT id FROM documents WHERE id = ${sourceDocId} AND user_id = ${userId}
-        `;
-        if (!doc) sourceDocId = null;
-      }
-      let sourceCommitmentId = validId(row.source_commitment_id)
-        ? String(row.source_commitment_id)
-        : null;
-      if (sourceCommitmentId) {
-        const [commitment] = await tx`
-          SELECT id FROM commitments WHERE id = ${sourceCommitmentId} AND user_id = ${userId}
-        `;
-        if (!commitment) sourceCommitmentId = null;
-      }
+      const restoredId = resolveRestoredId(row);
+      const sourceDocId =
+        validId(row.source_document_id) && validDocIds.has(String(row.source_document_id))
+          ? String(row.source_document_id)
+          : null;
+      const sourceCommitmentId =
+        validId(row.source_commitment_id) &&
+        validCommitmentIds.has(String(row.source_commitment_id))
+          ? String(row.source_commitment_id)
+          : null;
       await tx`
         INSERT INTO task_items (
           id, user_id, project_id, parent_id, kind, content, description,

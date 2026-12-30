@@ -1,3 +1,4 @@
+import { validTimestamp } from '../../../shared/pagination.js';
 import { createTimings } from '../../../shared/performance.js';
 import { isTransientDbError } from '../../../shared/transient-db.js';
 // Ported from Cookie-Web's api/emails.js. Behaviorally identical (same
@@ -324,7 +325,7 @@ export async function handleList(sql, userId, url) {
   const before = url.searchParams.get('before');
   if (before) {
     const match = CURSOR_RE.exec(before);
-    if (!match || Number.isNaN(Date.parse(match[1]))) {
+    if (!match || !validTimestamp(match[1])) {
       return Response.json({ error: 'Invalid before cursor' }, { status: 400 });
     }
     cursor = { sentAt: match[1], id: match[2] };

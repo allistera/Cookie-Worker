@@ -3,6 +3,7 @@ import { markdownToBlocks } from './document.js';
 import { DEFAULT_MODEL, clean } from './openai.js';
 import { buildThreadTranscript, fetchThreadMessages } from './summarize.js';
 import { addDays, validDate, validTime, validTimeZone } from '../../../shared/availabilityTime.js';
+import { containsPattern } from '../../../shared/like-pattern.js';
 import { parseOutputJson } from '../../../shared/openai.js';
 import { validId } from '../../../shared/pagination.js';
 import { expandEventsPage } from '../../../shared/recurrence.js';
@@ -562,6 +563,8 @@ async function hydrateMoveTasks(sql, userId, raw, today, projects) {
 
   const project = resolveProject(projects, raw.projectName);
   const textFilter = clean(raw.textFilter, 120).toLowerCase();
+  const textPattern = textFilter ? containsPattern(textFilter) : null;
+  const excludeTargetDate = toDate && validDate(toDate) ? toDate : null;
 
   const rows = await sql`
     SELECT t.id, t.content, to_char(t.due_date, 'YYYY-MM-DD') AS "dueDate",
@@ -585,6 +588,8 @@ async function hydrateMoveTasks(sql, userId, raw, today, projects) {
         )
       )
       AND (${project === null}::boolean OR t.project_id = ${project?.id ?? null}::uuid)
+      AND (${textPattern === null}::boolean OR t.content ILIKE ${textPattern} ESCAPE '\')
+      AND (${excludeTargetDate === null}::boolean OR t.due_date IS DISTINCT FROM ${excludeTargetDate}::date)
     ORDER BY t.due_date ASC NULLS LAST, t.position ASC, t.created_at ASC
     LIMIT ${MAX_PREVIEW_TASKS}
   `;
@@ -653,9 +658,11 @@ async function hydrateFindInvoices(sql, userId, raw) {
     SELECT m.id, m.subject, m.from_name AS "fromName", m.from_address AS "fromAddress",
            m.sent_at AS "sentAt", m.snippet, left(coalesce(m.body_text, ''), 12000) AS "bodyText"
     FROM messages m
+    LEFT JOIN message_ai ai ON ai.message_id = m.id
     WHERE m.user_id = ${userId}
       AND NOT m.is_deleted
       AND m.screening_status = 'allowed'
+      AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
       AND (${after === null}::boolean OR m.sent_at >= ${after ?? '1970-01-01'}::date)
       AND (${before === null}::boolean OR m.sent_at < (${before ?? '2100-01-01'}::date + interval '1 day'))
       AND (
@@ -668,8 +675,8 @@ async function hydrateFindInvoices(sql, userId, raw) {
         OR coalesce(m.subject, '') ILIKE '%receipt%'
         OR coalesce(m.subject, '') ILIKE '%bill%'
         OR coalesce(m.subject, '') ILIKE '%statement%'
-        OR coalesce(m.body_text, '') ILIKE '%invoice%'
-        OR coalesce(m.body_text, '') ILIKE '%receipt%'
+        OR coalesce(m.snippet, '') ILIKE '%invoice%'
+        OR coalesce(m.snippet, '') ILIKE '%receipt%'
       )
     ORDER BY m.sent_at DESC
     LIMIT ${MAX_INVOICE_SCAN}
