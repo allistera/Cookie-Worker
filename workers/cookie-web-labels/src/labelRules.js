@@ -502,14 +502,14 @@ export async function updateRule(sql, userId, body) {
       return UNKNOWN_TARGET;
     const [row] = await tx`
       UPDATE label_rules r
-      SET name = ${hasName ? name : existing.name},
+      SET name = CASE WHEN ${hasName}::boolean THEN ${name} ELSE r.name END,
           label_id = CASE WHEN ${legacy !== null}::boolean
                           THEN ${legacy?.label_id ?? null}::uuid ELSE r.label_id END,
           action = COALESCE(${legacy?.action ?? null}, r.action),
-          kind = ${resultKind},
-          prompt = ${resultPrompt},
-          match_type = ${hasMatchType ? body.match_type : existing.match_type},
-          enabled = ${hasEnabled ? body.enabled : existing.enabled},
+          kind = CASE WHEN ${hasKind}::boolean THEN ${resultKind} ELSE r.kind END,
+          prompt = CASE WHEN ${hasPrompt || hasKind}::boolean THEN ${resultPrompt} ELSE r.prompt END,
+          match_type = CASE WHEN ${hasMatchType}::boolean THEN ${body.match_type ?? null} ELSE r.match_type END,
+          enabled = CASE WHEN ${hasEnabled}::boolean THEN ${Boolean(body.enabled)} ELSE r.enabled END,
           time_zone = COALESCE(${timeZone}, r.time_zone),
           updated_at = now()
       WHERE r.id = ${id} AND r.user_id = ${userId}

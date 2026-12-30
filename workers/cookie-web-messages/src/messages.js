@@ -21,7 +21,7 @@ import {
   updateMessageLabels,
 } from './messageLabels.js';
 import { isTransientDbError } from '../../../shared/transient-db.js';
-import { validId } from '../../../shared/pagination.js';
+import { validId, validTimestamp } from '../../../shared/pagination.js';
 import { ensureSpamLabel } from '../../../shared/spamLabel.js';
 
 // Unsubscribe actions can perform outbound POSTs or send email, so cap the
@@ -722,7 +722,7 @@ export async function patchMessage(sql, userId, body, deps = {}) {
     const scheduledFor =
       hasScheduledChange && body.scheduled_for !== null ? String(body.scheduled_for) : null;
     const scheduledForValid =
-      !hasScheduledChange || scheduledFor === null || Number.isFinite(Date.parse(scheduledFor));
+      !hasScheduledChange || scheduledFor === null || validTimestamp(scheduledFor);
     const hasSearchChange =
       [is_unread, is_starred, is_archived, is_deleted].some((value) => value !== undefined) ||
       hasScheduledChange;

@@ -160,6 +160,7 @@ export async function listFiles(sql, userId, url) {
       truncated: rows.length > FILE_SEARCH_LIMIT,
     });
   }
+  const MAX_FOLDER_FILES = 500;
   const files =
     folder && folder !== 'root'
       ? await sql`
@@ -167,14 +168,16 @@ export async function listFiles(sql, userId, url) {
              source_attachment_id, source_message_id
           FROM document_files
           WHERE user_id = ${userId} AND folder_id = ${folder}
-          ORDER BY created_at DESC
+          ORDER BY created_at DESC, id DESC
+          LIMIT ${MAX_FOLDER_FILES}
         `
       : await sql`
           SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
              source_attachment_id, source_message_id
           FROM document_files
           WHERE user_id = ${userId} AND folder_id IS NULL
-          ORDER BY created_at DESC
+          ORDER BY created_at DESC, id DESC
+          LIMIT ${MAX_FOLDER_FILES}
         `;
   return Response.json({ files: await withSourceEmails(sql, userId, files) });
 }

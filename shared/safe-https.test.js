@@ -251,10 +251,58 @@ describe('requestPublicHttps redirects', () => {
 });
 
 describe('requestPublicHttps bodies', () => {
-  test('does not read the body unless maxResponseBytes is set', async () => {
-    stubPublicTarget(() => new Response('ignored'));
+  test('does not read the body unless maxResponseBytes is set and cancels the stream', async () => {
+    const cancel = vi.fn();
+    stubPublicTarget(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(8).fill(65));
+            },
+            cancel,
+          }),
+        ),
+    );
     const response = await requestPublicHttps('https://x.example/u');
     expect(response).toMatchObject({ status: 200, body: null, truncated: false });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  test('cancels redirect bodies and strips auth headers on cross-origin redirects', async () => {
+    const cancel = vi.fn();
+    /** @type {Array<Record<string, string>>} */
+    const seenHeaders = [];
+    let hop = 0;
+    stubPublicTarget((_url, init) => {
+      seenHeaders.push(/** @type {Record<string, string>} */ (init?.headers ?? {}));
+      hop += 1;
+      if (hop === 1) {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(4).fill(66));
+            },
+            cancel,
+          }),
+          { status: 302, headers: { Location: 'https://other.example/final' } },
+        );
+      }
+      return new Response('ok', { status: 200 });
+    });
+    const response = await requestPublicHttps('https://x.example/start', {
+      maxRedirects: 2,
+      headers: {
+        Authorization: 'Bearer secret',
+        Cookie: 'session=abc',
+        'Proxy-Authorization': 'Basic xyz',
+        Accept: 'application/json',
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(seenHeaders).toHaveLength(2);
+    expect(seenHeaders[1]).toEqual({ Accept: 'application/json' });
   });
 
   test('stops reading at the byte cap and reports the body as truncated', async () => {

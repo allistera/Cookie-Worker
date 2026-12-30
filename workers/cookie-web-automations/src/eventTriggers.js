@@ -132,10 +132,16 @@ export async function claimChainedRuns(sql, parent, parentRunId, outcome, output
       if (!recorded) continue;
 
       const [run] = await tx`
+        WITH locked AS (
+          SELECT id FROM automations
+          WHERE id = ${row.id} AND user_id = ${row.userId} AND enabled
+          FOR UPDATE SKIP LOCKED
+        )
         INSERT INTO automation_runs (automation_id, user_id, trigger)
-        SELECT ${row.id}, ${row.userId}, 'event'
+        SELECT l.id, ${row.userId}, 'event'
+        FROM locked l
         WHERE NOT EXISTS (
-          SELECT 1 FROM automation_runs WHERE automation_id = ${row.id} AND status = 'running'
+          SELECT 1 FROM automation_runs WHERE automation_id = l.id AND status = 'running'
         )
         RETURNING id
       `;
@@ -310,8 +316,8 @@ export async function claimNextEventRun(sql, now, report) {
           SELECT 1 FROM automation_runs r
           WHERE r.automation_id = a.id AND r.status = 'running'
         )
-      ORDER BY a.updated_at ASC, a.id ASC
-      LIMIT 20
+      ORDER BY COALESCE(a.event_cursor_at, a.updated_at) ASC, a.id ASC
+      LIMIT 100
       FOR UPDATE OF a SKIP LOCKED
     `;
 
@@ -377,7 +383,14 @@ export async function claimNextEventRun(sql, now, report) {
         ORDER BY COALESCE(m.released_at, m.created_at) ASC, m.id ASC
         LIMIT 1
       `;
-      if (!message) continue;
+      if (!message) {
+        await tx`
+          UPDATE automations
+          SET event_cursor_at = GREATEST(COALESCE(event_cursor_at, ${now}), ${now})
+          WHERE id = ${row.id}
+        `;
+        continue;
+      }
 
       const [recorded] = await tx`
         INSERT INTO automation_events (automation_id, event_key)
@@ -388,6 +401,11 @@ export async function claimNextEventRun(sql, now, report) {
       if (!recorded) continue;
 
       const [run] = await tx`
+        WITH touch AS (
+          UPDATE automations
+          SET event_cursor_at = GREATEST(COALESCE(event_cursor_at, ${now}), ${now})
+          WHERE id = ${row.id}
+        )
         INSERT INTO automation_runs (automation_id, user_id, trigger)
         VALUES (${row.id}, ${row.userId}, 'event')
         RETURNING id

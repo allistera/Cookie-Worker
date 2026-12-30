@@ -67,8 +67,8 @@ export const taskRoutes = {
 
   'POST /task-items/reorder': async ({ sql, userId, body }) =>
     reorderTaskItems(sql, userId, await body()),
-  'POST /task-items/batch-complete': async ({ sql, userId, body }) =>
-    batchCompleteTaskItems(sql, userId, await body()),
+  'POST /task-items/batch-complete': async ({ sql, userId, body, env }) =>
+    batchCompleteTaskItems(sql, userId, await body(), env),
   'POST /task-items/generate': async ({ sql, userId, env, body }) =>
     createAiTask(sql, userId, await body(), env, { report: reportPlain(env) }),
   'POST /task-items/interpret': async ({ sql, userId, env, body }) =>
