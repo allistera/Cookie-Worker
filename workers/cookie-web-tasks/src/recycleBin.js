@@ -15,6 +15,28 @@ const MAX_LIMIT = 200;
 const PURGE_BATCH_LIMIT = 200;
 export const RECYCLE_BIN_RETENTION_DAYS = 30;
 
+const R2_DELETE_BATCH_SIZE = 1000;
+
+/**
+ * Deletes R2 objects using batch deletes (up to 1,000 keys per call) to avoid
+ * N+1 subrequests when emptying or purging the recycle bin.
+ *
+ * @param {R2Bucket | undefined} bucket
+ * @param {string[]} keys
+ */
+async function deleteR2Objects(bucket, keys) {
+  if (!bucket || !keys.length) return;
+  if (keys.length === 1) {
+    await Promise.allSettled([bucket.delete(keys[0])]);
+    return;
+  }
+  const chunks = [];
+  for (let i = 0; i < keys.length; i += R2_DELETE_BATCH_SIZE) {
+    chunks.push(keys.slice(i, i + R2_DELETE_BATCH_SIZE));
+  }
+  await Promise.allSettled(chunks.map((chunk) => bucket.delete(chunk)));
+}
+
 /** @param {string} message @param {number} [status] */
 function fail(message, status = 400) {
   return Response.json({ error: message }, { status, headers: NO_STORE });
@@ -669,7 +691,7 @@ export async function deleteRecycleBinItems(sql, userId, body, env = {}) {
         if (row.objectKey) objectKeys.push(String(row.objectKey));
       }
     }
-    await Promise.allSettled(objectKeys.map((key) => env.FILES?.delete(key)));
+    await deleteR2Objects(env.FILES, objectKeys);
     return Response.json({ deleted }, { headers: NO_STORE });
   }
 
@@ -736,7 +758,7 @@ export async function purgeExpiredRecycleBin(sql, env = {}) {
     .map((row) => row.objectKey)
     .filter(Boolean)
     .map(String);
-  await Promise.allSettled(objectKeys.map((key) => env.FILES?.delete(key)));
+  await deleteR2Objects(env.FILES, objectKeys);
   return {
     snapshots: removedSnapshots.length,
     emails: removedEmails.length,

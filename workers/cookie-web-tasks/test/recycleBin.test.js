@@ -332,4 +332,21 @@ describe('deleteRecycleBinItems and purgeExpiredRecycleBin', () => {
     expect(result).toEqual({ snapshots: 1, emails: 2 });
     expect(env.FILES.delete).toHaveBeenCalledExactlyOnceWith(`${USER}/expired-file`);
   });
+
+  test('batches R2 object deletes into a single array call when multiple files expire', async () => {
+    const env = { FILES: /** @type {any} */ ({ delete: vi.fn(async () => {}) }) };
+    const sql = createMockSql([
+      [
+        { id: ITEM_ID, objectKey: `${USER}/expired-1` },
+        { id: SUB_ID, objectKey: `${USER}/expired-2` },
+      ],
+      [],
+    ]);
+    const result = await purgeExpiredRecycleBin(sql, env);
+    expect(result).toEqual({ snapshots: 2, emails: 0 });
+    expect(env.FILES.delete).toHaveBeenCalledExactlyOnceWith([
+      `${USER}/expired-1`,
+      `${USER}/expired-2`,
+    ]);
+  });
 });

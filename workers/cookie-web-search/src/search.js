@@ -740,19 +740,21 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
           (error) => /** @type {{ ok: false, error: any }} */ ({ ok: false, error }),
         )
     : null;
-  const events = wantsEvents
-    ? await timing.run('calendar', () =>
-        searchEvents(sql, userId, {
-          text: spec?.text ?? '',
-          now: localNow(url.searchParams.get('timeZone')),
-          after: spec?.filters.after,
-          before: spec?.filters.before,
-        }),
-      )
-    : [];
-  const files = wantsFiles
-    ? await timing.run('files', () => searchFiles(sql, userId, spec?.text ?? ''))
-    : [];
+  const [events, files] = await Promise.all([
+    wantsEvents
+      ? timing.run('calendar', () =>
+          searchEvents(sql, userId, {
+            text: spec?.text ?? '',
+            now: localNow(url.searchParams.get('timeZone')),
+            after: spec?.filters.after,
+            before: spec?.filters.before,
+          }),
+        )
+      : Promise.resolve([]),
+    wantsFiles
+      ? timing.run('files', () => searchFiles(sql, userId, spec?.text ?? ''))
+      : Promise.resolve([]),
+  ]);
   // Alternate local result types so either one can be found on the first page.
   const localRows = [];
   for (let i = 0; i < Math.max(events.length, files.length); i++) {

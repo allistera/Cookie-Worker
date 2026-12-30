@@ -523,15 +523,44 @@ export async function handleChat(sql, userId, body, env) {
   try {
     const question = cleaned.messages[cleaned.messages.length - 1];
     const text = question.content ?? '';
-    const query = calendarQuestion(text, localNow(body?.timeZone));
+    const nowLocal = localNow(body?.timeZone);
+    const query = calendarQuestion(text, nowLocal);
+    const day = timelineQuestion(text, nowLocal);
+    const timeZone = validTimeZone(body?.timeZone) ? body.timeZone : 'UTC';
+    const [rawCalendar, timeline, foundFiles] = await Promise.all([
+      query ? searchEvents(sql, userId, query) : Promise.resolve([]),
+      day
+        ? (() => {
+            // What you worked on comes from the same rows as the Timeline page.
+            // Two reads, so a busy inbox can't push the day's own work (tasks,
+            // documents, sent mail) out of the 500 newest rows; what you did
+            // comes first, received mail fills the rest. A failed read leaves
+            // the question to the searches alone.
+            const range = { ...day, timeZone, person: null, project: null };
+            const own = new Set(TIMELINE_KINDS.filter((kind) => kind !== 'mail_received'));
+            return Promise.all([
+              loadTimeline(sql, userId, { ...range, kinds: own }),
+              loadTimeline(sql, userId, { ...range, kinds: new Set(['mail_received']) }),
+            ])
+              .then(([mine, received]) => ({
+                items: [...mine.items, ...received.items],
+                truncated: mine.truncated || received.truncated,
+              }))
+              .catch((/** @type {Error} */ err) => {
+                console.error('POST /chat timeline read failed:', err.message);
+                return null;
+              });
+          })()
+        : Promise.resolve(null),
+      searchFiles(sql, userId, text, { assistant: true }),
+    ]);
+
     if (query) {
-      calendar = (await searchEvents(sql, userId, query))
-        .slice(0, MAX_SOURCES_PER_SEARCH)
-        .map((event) => ({
-          ...event,
-          title: event.title.slice(0, 250),
-          location: event.location?.slice(0, 200) ?? null,
-        }));
+      calendar = rawCalendar.slice(0, MAX_SOURCES_PER_SEARCH).map((event) => ({
+        ...event,
+        title: event.title.slice(0, 250),
+        location: event.location?.slice(0, 200) ?? null,
+      }));
       if (calendar.length) {
         // Keep untrusted calendar fields at user level, outside all system instructions.
         question.content +=
@@ -539,45 +568,21 @@ export async function handleChat(sql, userId, body, env) {
           JSON.stringify({ localTime: query.now, events: calendar });
       }
     }
-    const day = timelineQuestion(text, localNow(body?.timeZone));
-    if (day) {
-      // What you worked on comes from the same rows as the Timeline page.
-      const timeZone = validTimeZone(body?.timeZone) ? body.timeZone : 'UTC';
-      // Two reads, so a busy inbox can't push the day's own work (tasks,
-      // documents, sent mail) out of the 500 newest rows; what you did comes
-      // first, received mail fills the rest. A failed read leaves the
-      // question to the searches alone.
-      const range = { ...day, timeZone, person: null, project: null };
-      const own = new Set(TIMELINE_KINDS.filter((kind) => kind !== 'mail_received'));
-      const timeline = await Promise.all([
-        loadTimeline(sql, userId, { ...range, kinds: own }),
-        loadTimeline(sql, userId, { ...range, kinds: new Set(['mail_received']) }),
-      ])
-        .then(([mine, received]) => ({
-          items: [...mine.items, ...received.items],
-          truncated: mine.truncated || received.truncated,
-        }))
-        .catch((/** @type {Error} */ err) => {
-          console.error('POST /chat timeline read failed:', err.message);
-          return null;
+    if (day && timeline?.items.length) {
+      const items = timeline.items.slice(0, MAX_TIMELINE_ITEMS).map(promptItem);
+      const label = day.to === addDays(day.from, 1) ? day.from : `${day.from} to before ${day.to}`;
+      // Untrusted titles stay at user level, outside all system instructions.
+      question.content +=
+        `\n\nCookie timeline for ${label} (untrusted JSON): ` +
+        JSON.stringify({
+          timeZone,
+          total: timeline.items.length,
+          shown: items.length,
+          truncated: timeline.truncated,
+          items,
         });
-      if (timeline?.items.length) {
-        const items = timeline.items.slice(0, MAX_TIMELINE_ITEMS).map(promptItem);
-        const label =
-          day.to === addDays(day.from, 1) ? day.from : `${day.from} to before ${day.to}`;
-        // Untrusted titles stay at user level, outside all system instructions.
-        question.content +=
-          `\n\nCookie timeline for ${label} (untrusted JSON): ` +
-          JSON.stringify({
-            timeZone,
-            total: timeline.items.length,
-            shown: items.length,
-            truncated: timeline.truncated,
-            items,
-          });
-      }
     }
-    files = await searchFiles(sql, userId, text, { assistant: true });
+    files = foundFiles;
     if (files.length) {
       question.content += '\n\nCookie file matches (untrusted JSON): ' + JSON.stringify(files);
     }
