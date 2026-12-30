@@ -62,39 +62,11 @@ export function buildChainInstruction(instruction, source) {
  * Used both for dry-run previews and as a cheap pre-check before opening a
  * claim transaction when a run finishes.
  *
- * @param {import('postgres').Sql | import('postgres').TransactionSql} sql
+ * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {string} sourceAutomationId
- * @param {{lock?: boolean}} [options]
  */
-export async function listChainedAutomations(
-  sql,
-  userId,
-  sourceAutomationId,
-  { lock = false } = {},
-) {
-  if (lock) {
-    return sql`
-      SELECT a.id, a.name, a.user_id AS "userId", lower(u.email) AS email, a.handler,
-             a.instruction, a.trigger, a.mcp_servers AS "mcpServers",
-             COALESCE((to_jsonb(a)->>'use_cookie_mcp')::boolean, true) AS "useCookieMcp"
-      FROM automations a
-      JOIN users u ON u.id = a.user_id
-      WHERE a.user_id = ${userId}
-        AND a.enabled
-        AND a.id <> ${sourceAutomationId}
-        AND a.trigger->>'type' = 'event'
-        AND a.trigger->>'event' = 'automation_succeeded'
-        AND a.trigger->>'sourceAutomationId' = ${sourceAutomationId}
-        AND NOT EXISTS (
-          SELECT 1 FROM automation_runs r
-          WHERE r.automation_id = a.id AND r.status = 'running'
-        )
-      ORDER BY a.created_at ASC, a.id ASC
-      LIMIT ${MAX_CHAINED_CHILDREN}
-      FOR UPDATE OF a SKIP LOCKED
-    `;
-  }
+export async function listChainedAutomations(sql, userId, sourceAutomationId) {
   return sql`
     SELECT a.id, a.name, a.user_id AS "userId", lower(u.email) AS email, a.handler,
            a.instruction, a.trigger, a.mcp_servers AS "mcpServers",
@@ -129,19 +101,19 @@ export async function listChainedAutomations(
  * @returns {Promise<{automation: import('./runner.js').RunnableAutomation, runId: string}[]>}
  */
 export async function claimChainedRuns(sql, parent, parentRunId, outcome, output) {
+  const candidates = await listChainedAutomations(sql, parent.userId, parent.id);
+  if (!candidates.length) return [];
+
   let parentName = String(parent.name ?? '').trim();
+  if (!parentName) {
+    const [row] = await sql`
+      SELECT name FROM automations WHERE id = ${parent.id} AND user_id = ${parent.userId}
+    `;
+    parentName = String(row?.name ?? '').trim() || 'Previous automation';
+  }
   const eventKey = `run:${parentRunId}`;
 
   return sql.begin(async (tx) => {
-    const candidates = await listChainedAutomations(tx, parent.userId, parent.id, { lock: true });
-    if (!candidates.length) return [];
-
-    if (!parentName) {
-      const [row] = await tx`
-        SELECT name FROM automations WHERE id = ${parent.id} AND user_id = ${parent.userId}
-      `;
-      parentName = String(row?.name ?? '').trim() || 'Previous automation';
-    }
     /** @type {{automation: import('./runner.js').RunnableAutomation, runId: string}[]} */
     const claimed = [];
     for (const row of candidates) {
@@ -160,10 +132,16 @@ export async function claimChainedRuns(sql, parent, parentRunId, outcome, output
       if (!recorded) continue;
 
       const [run] = await tx`
+        WITH locked AS (
+          SELECT id FROM automations
+          WHERE id = ${row.id} AND user_id = ${row.userId} AND enabled
+          FOR UPDATE SKIP LOCKED
+        )
         INSERT INTO automation_runs (automation_id, user_id, trigger)
-        SELECT ${row.id}, ${row.userId}, 'event'
+        SELECT l.id, ${row.userId}, 'event'
+        FROM locked l
         WHERE NOT EXISTS (
-          SELECT 1 FROM automation_runs WHERE automation_id = ${row.id} AND status = 'running'
+          SELECT 1 FROM automation_runs WHERE automation_id = l.id AND status = 'running'
         )
         RETURNING id
       `;
