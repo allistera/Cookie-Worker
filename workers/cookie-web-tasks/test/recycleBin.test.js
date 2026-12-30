@@ -135,6 +135,58 @@ describe('restoreRecycleBinItem', () => {
     expect(body.restored.fallback).toContain('Documents root');
   });
 
+  test('restores document tabs and rebuilds document_links across all tabs', async () => {
+    const linkedDocId = '77777777-7777-4777-8777-777777777777';
+    const tabs = [
+      {
+        id: 't1',
+        parentId: null,
+        title: 'Overview',
+        blocks: [{ type: 'paragraph', data: { text: 'Main' } }],
+      },
+      {
+        id: 't2',
+        parentId: null,
+        title: 'Notes',
+        blocks: [
+          {
+            type: 'paragraph',
+            data: { text: `See <a href="/documents/${linkedDocId}">linked</a>` },
+          },
+        ],
+      },
+    ];
+    const sql = createMockSql([
+      [
+        {
+          id: ITEM_ID,
+          originalId: ORIG_ID,
+          title: 'Tabbed Plan',
+          payload: {
+            title: 'Tabbed Plan',
+            folder_id: null,
+            blocks: tabs[0].blocks,
+            tabs,
+            tags: [],
+          },
+        },
+      ],
+      [], // availableId check: free
+      [], // INSERT INTO documents
+      [], // INSERT INTO document_links
+      [], // DELETE FROM recycle_bin
+    ]);
+    sql.array = (/** @type {unknown[]} */ values) => ({ __array: values });
+    const response = await restoreRecycleBinItem(sql, USER, { type: 'document', id: ITEM_ID }, {});
+    expect(response.status).toBe(200);
+    const insertDoc = sql.calls.find((c) => c.text.includes('INSERT INTO documents'));
+    expect(insertDoc.text).toContain('blocks, tabs, tags');
+    expect(insertDoc.values).toContainEqual({ __json: tabs });
+    const insertLinks = sql.calls.find((c) => c.text.includes('INSERT INTO document_links'));
+    expect(insertLinks).toBeDefined();
+    expect(insertLinks.values).toContainEqual({ __array: [linkedDocId] });
+  });
+
   test('restores an uploaded file with its intact R2 object_key', async () => {
     const sql = createMockSql([
       [

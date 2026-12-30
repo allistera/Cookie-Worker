@@ -146,14 +146,16 @@ describe('GET /documents/versions', () => {
     expect(one.calls[0].values).toEqual([VERSION_ID, USER_ID]);
   });
 
-  it('returns one version with blocks', async () => {
+  it('returns one version with blocks and tabs', async () => {
     const blocks = [{ type: 'paragraph', data: { text: 'Hi' } }];
-    const sql = createMockSql([[{ ...versionRow, blocks }]]);
+    const tabs = [{ id: 't1', parentId: null, title: 'Tab 1', blocks }];
+    const sql = createMockSql([[{ ...versionRow, blocks, tabs }]]);
     const response = await getDocumentVersions(sql, USER_ID, url(`?id=${VERSION_ID}`));
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.version.blocks).toEqual(blocks);
-    expect(sql.calls[0].text).toContain('v.blocks');
+    expect(body.version.tabs).toEqual(tabs);
+    expect(sql.calls[0].text).toContain('v.blocks, v.tabs');
   });
 
   it('400 for neither, both, or a non-uuid param', async () => {
@@ -197,6 +199,7 @@ describe('POST /documents/versions (name the current state)', () => {
     expect(texts(sql)).toContainEqual(expect.stringContaining('UPDATE document_versions'));
     expect(texts(sql).some((/** @type {string} */ t) => t.includes('INSERT'))).toBe(false);
     expect(sql.calls[1].text).toContain('v.name IS NULL');
+    expect(sql.calls[1].text).toContain('AND v.tabs = d.tabs');
     expect(sql.calls[1].values).toEqual(
       expect.arrayContaining(['Before rewrite', DOC_ID, USER_ID]),
     );

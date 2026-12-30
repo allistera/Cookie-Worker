@@ -254,23 +254,21 @@ function workspaceUrl(env) {
 }
 
 // Once per isolate: a PATCH creates the workspace or updates it in place, and
-// the same settings arriving from another isolate are harmless. A failed push
-// forgets itself so the next request tries again.
-/** @type {Promise<void> | null} */
-let workspaceReady = null;
+// the same settings arriving from another isolate (or concurrent cold-start
+// request) are harmless. Never share an in-flight Promise across requests:
+// Cloudflare Workers forbids awaiting I/O initiated by another request.
+let workspaceConfigured = false;
 
 /** @param {any} env */
-function ensureWorkspace(env) {
-  workspaceReady ??= pushWorkspaceSettings(env).catch((error) => {
-    workspaceReady = null;
-    throw error;
-  });
-  return workspaceReady;
+async function ensureWorkspace(env) {
+  if (workspaceConfigured) return;
+  await pushWorkspaceSettings(env);
+  workspaceConfigured = true;
 }
 
 /** Tests run many isolates' worth of requests in one module. */
 export function forgetWorkspace() {
-  workspaceReady = null;
+  workspaceConfigured = false;
 }
 
 /** @param {any} env */

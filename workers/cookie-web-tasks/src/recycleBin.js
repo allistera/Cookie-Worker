@@ -3,6 +3,7 @@
 // uploaded files, tasks (with sub-tasks), and calendar events.
 
 import { validId } from '../../../shared/pagination.js';
+import { replaceDocumentLinks } from './documents/documentLinkIndex.js';
 import { syncDocumentToMeili } from './documents/documentMeiliSync.js';
 import { syncTaskItemToMeili } from './tasks/taskItemMeiliSync.js';
 
@@ -248,9 +249,15 @@ async function restoreDocument(sql, userId, id, env) {
       }
     }
     const restoredId = await availableId(tx, userId, String(entry.originalId), 'documents');
+    const blocks = Array.isArray(doc.blocks) ? doc.blocks : [];
+    const tabs = Array.isArray(doc.tabs) ? doc.tabs : [];
+    const linkBlocks =
+      tabs.length > 0
+        ? tabs.flatMap((tab) => (Array.isArray(tab?.blocks) ? tab.blocks : []))
+        : blocks;
     await tx`
       INSERT INTO documents (
-        id, user_id, folder_id, title, emoji, starred, blocks, tags, color, properties,
+        id, user_id, folder_id, title, emoji, starred, blocks, tabs, tags, color, properties,
         created_at, updated_at, content_updated_at, search_indexed_at
       ) VALUES (
         ${restoredId},
@@ -259,7 +266,8 @@ async function restoreDocument(sql, userId, id, env) {
         ${String(doc.title ?? '')},
         ${String(doc.emoji || '🔹')},
         ${Boolean(doc.starred)},
-        ${tx.json(Array.isArray(doc.blocks) ? doc.blocks : [])},
+        ${tx.json(blocks)},
+        ${tx.json(tabs)},
         ${Array.isArray(doc.tags) ? doc.tags : []},
         ${doc.color ?? null},
         ${tx.json(Array.isArray(doc.properties) ? doc.properties : [])},
@@ -269,6 +277,7 @@ async function restoreDocument(sql, userId, id, env) {
         NULL
       )
     `;
+    await replaceDocumentLinks(tx, userId, restoredId, linkBlocks, { isNew: true });
     await tx`DELETE FROM recycle_bin WHERE id = ${entry.id} AND user_id = ${userId}`;
     return {
       id: restoredId,

@@ -4,8 +4,10 @@ import { insertUser } from '../../test/database/fixtures.js';
 import { createDatabaseBefore, hasTestDatabase } from '../../test/database/index.js';
 import {
   createDocument,
+  deleteDocument,
   updateDocument,
 } from '../../workers/cookie-web-tasks/src/documents/documents.js';
+import { restoreRecycleBinItem } from '../../workers/cookie-web-tasks/src/recycleBin.js';
 import { runAsInternalCaller } from '../../shared/internal-identity.js';
 import {
   captureDocumentVersion,
@@ -687,5 +689,68 @@ describe.skipIf(!hasTestDatabase())('0139 document versions on PostgreSQL', () =
       expect(await stateOf(doc)).toEqual(before);
       expect(await versionsOf(doc)).toHaveLength(1); // only the one seeded above
     });
+  });
+
+  it('tracks images in secondary document tabs and preserves them + tabs + backlinks through Recycle Bin restore', async () => {
+    const target = await insertDocument({ title: 'Referenced target' });
+    const doc = await insertDocument({ title: 'Tabbed doc' });
+    const tab1Blocks = paragraph('Tab 1 text');
+    const tab2Blocks = [
+      { id: 'l2', type: 'paragraph', data: { text: `See <a href="/documents/${target}">it</a>` } },
+      ...imageBlocks,
+    ];
+    const tabs = [
+      { id: 'tab-1', parentId: null, title: 'Overview', blocks: tab1Blocks },
+      { id: 'tab-2', parentId: null, title: 'Media', blocks: tab2Blocks },
+    ];
+    const patched = await updateDocument(sql, USER, { id: doc, blocks: tab1Blocks, tabs }, deps);
+    expect(patched.status).toBe(200);
+
+    // Image only lives in Tab 2 -> still tracked as referenced by the document.
+    expect(
+      await sql`SELECT source_kind FROM document_image_references WHERE pathname = ${PATH}`,
+    ).toEqual([{ source_kind: 'document' }]);
+    expect(
+      (await sql`SELECT unreferenced_at FROM document_images WHERE pathname = ${PATH}`)[0]
+        .unreferenced_at,
+    ).toBeNull();
+
+    // Moving the document to Recycle Bin transfers the image reference to recycle_bin.
+    const deleted = await deleteDocument(sql, USER, { id: doc }, {});
+    expect(deleted.status).toBe(200);
+    expect(
+      await sql`SELECT source_kind FROM document_image_references WHERE pathname = ${PATH}`,
+    ).toEqual([{ source_kind: 'recycle_bin' }]);
+    expect(
+      (await sql`SELECT unreferenced_at FROM document_images WHERE pathname = ${PATH}`)[0]
+        .unreferenced_at,
+    ).toBeNull();
+
+    // Restoring recovers tabs, backlinks, and document image references cleanly.
+    const [{ id: binId }] = await sql`
+      SELECT id FROM recycle_bin WHERE user_id = ${USER} AND original_id = ${doc}
+    `;
+    const restored = await restoreRecycleBinItem(sql, USER, { type: 'document', id: binId }, {});
+    expect(restored.status).toBe(200);
+    const [restoredDoc] = await sql`SELECT blocks, tabs FROM documents WHERE id = ${doc}`;
+    expect(restoredDoc.blocks).toEqual(tab1Blocks);
+    expect(restoredDoc.tabs).toEqual(tabs);
+    expect(
+      await sql`SELECT target_id FROM document_links WHERE source_document_id = ${doc}`,
+    ).toEqual([{ target_id: target }]);
+    expect(
+      await sql`SELECT source_kind FROM document_image_references WHERE pathname = ${PATH}`,
+    ).toEqual([{ source_kind: 'document' }]);
+
+    // Permanent deletion from Recycle Bin drops the reference and marks unreferenced_at.
+    await deleteDocument(sql, USER, { id: doc }, {});
+    await sql`DELETE FROM recycle_bin WHERE user_id = ${USER} AND original_id = ${doc}`;
+    expect(
+      await sql`SELECT pathname FROM document_image_references WHERE pathname = ${PATH}`,
+    ).toEqual([]);
+    expect(
+      (await sql`SELECT unreferenced_at FROM document_images WHERE pathname = ${PATH}`)[0]
+        .unreferenced_at,
+    ).not.toBeNull();
   });
 });
