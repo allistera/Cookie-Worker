@@ -33,6 +33,7 @@ function makeSql(results) {
   const queue = [...results];
   /** @type {any} */
   const sql = vi.fn(async () => queue.shift() ?? []);
+  sql.json = (/** @type {unknown} */ value) => ({ __json: value });
   sql.begin = vi.fn(async (fn) => fn(sql));
   return sql;
 }

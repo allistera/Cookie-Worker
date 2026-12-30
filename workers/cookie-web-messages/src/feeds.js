@@ -164,7 +164,7 @@ async function upsertFeedItems(sql, userId, feedId, items) {
           r.content_html,
           r.published_at,
           r.has_date
-        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS r(
+        FROM jsonb_to_recordset(${sql.json(rows)}) AS r(
           guid text,
           url text,
           title text,
