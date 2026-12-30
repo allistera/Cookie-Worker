@@ -30,15 +30,11 @@ function listItemLines(items, lines, depth = 0) {
   }
 }
 
-// Blocks with no representable text (delimiter, date, excalidraw, and any
-// unrecognized future block type) are silently skipped rather than throwing,
-// so an unfamiliar block never breaks a save.
 /**
- * @param {any} title
  * @param {any[] | null | undefined} blocks
+ * @param {string[]} lines
  */
-export function flattenBlocksToText(title, blocks) {
-  const lines = [plainText(title)];
+function appendBlockLines(blocks, lines) {
   for (const block of Array.isArray(blocks) ? blocks : []) {
     switch (block?.type) {
       case 'header':
@@ -81,6 +77,26 @@ export function flattenBlocksToText(title, blocks) {
       default:
         break;
     }
+  }
+}
+
+// Blocks with no representable text (delimiter, date, excalidraw, and any
+// unrecognized future block type) are silently skipped rather than throwing,
+// so an unfamiliar block never breaks a save.
+/**
+ * @param {any} title
+ * @param {any[] | null | undefined} blocks
+ * @param {any[] | null | undefined} [tabs]
+ */
+export function flattenBlocksToText(title, blocks, tabs = []) {
+  const lines = [plainText(title)];
+  if (Array.isArray(tabs) && tabs.length > 0) {
+    for (const tab of tabs) {
+      pushIf(lines, plainText(tab?.title));
+      appendBlockLines(tab?.blocks, lines);
+    }
+  } else {
+    appendBlockLines(blocks, lines);
   }
   return lines.filter(Boolean).join('\n').trim();
 }

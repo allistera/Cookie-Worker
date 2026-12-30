@@ -75,19 +75,19 @@ export async function captureDocumentVersion(
 ) {
   const [version] = await sql`
     INSERT INTO document_versions
-      (user_id, document_id, title, emoji, color, blocks, source, edited_at, name)
-    SELECT d.user_id, d.id, d.title, d.emoji, d.color, d.blocks, d.content_source,
+      (user_id, document_id, title, emoji, color, blocks, tabs, source, edited_at, name)
+    SELECT d.user_id, d.id, d.title, d.emoji, d.color, d.blocks, d.tabs, d.content_source,
            COALESCE(d.content_updated_at, d.updated_at), ${name}::text
     FROM documents d
     WHERE d.id = ${documentId} AND d.user_id = ${userId}
       AND (${force}::boolean OR (
-        NOT (d.blocks = '[]'::jsonb AND (
+        NOT (d.blocks = '[]'::jsonb AND d.tabs = '[]'::jsonb AND (
           d.title = ''
           OR COALESCE(d.content_updated_at, d.updated_at) = d.created_at
         ))
         AND NOT EXISTS (
           SELECT 1 FROM (
-            SELECT v.title, v.emoji, v.color, v.blocks
+            SELECT v.title, v.emoji, v.color, v.blocks, v.tabs
             FROM document_versions v
             WHERE v.document_id = d.id
             ORDER BY v.edited_at DESC, v.id DESC
@@ -96,6 +96,7 @@ export async function captureDocumentVersion(
           WHERE latest.title = d.title AND latest.emoji = d.emoji
             AND latest.color IS NOT DISTINCT FROM d.color
             AND latest.blocks = d.blocks
+            AND latest.tabs = d.tabs
         )
       ))
     RETURNING id, document_id, title, emoji, color, source, name, edited_at
@@ -289,33 +290,39 @@ export async function renameDocumentVersion(sql, userId, body) {
 export async function restoreDocumentVersion(sql, userId, body, deps, env) {
   if (!validId(body?.id)) return fail('A valid id is required', 400);
   const [version] = await sql`
-    SELECT v.document_id, v.title, v.emoji, v.color, v.blocks
+    SELECT v.document_id, v.title, v.emoji, v.color, v.blocks, v.tabs
     FROM document_versions v
     WHERE v.id = ${body.id} AND v.user_id = ${userId}
   `;
   if (!version) return versionNotFound();
   /** @type {any[] | null} */
   let normalizedBlocks = null;
-  const response = await updateDocument(
-    sql,
-    userId,
-    {
-      id: version.document_id,
-      title: version.title,
-      emoji: version.emoji,
-      color: version.color,
-      blocks: version.blocks,
+  /** @type {any[] | null} */
+  let normalizedTabs = null;
+  const patch = {
+    id: version.document_id,
+    title: version.title,
+    emoji: version.emoji,
+    color: version.color,
+    blocks: version.blocks,
+    ...(version.tabs !== undefined ? { tabs: version.tabs } : {}),
+  };
+  const response = await updateDocument(sql, userId, patch, deps, env, {
+    source: 'restore',
+    onNormalizedBlocks: (blocks) => {
+      normalizedBlocks = blocks;
     },
-    deps,
-    env,
-    {
-      source: 'restore',
-      onNormalizedBlocks: (blocks) => {
-        normalizedBlocks = blocks;
-      },
+    onNormalizedTabs: (tabs) => {
+      normalizedTabs = tabs;
     },
-  );
+  });
   if (!response.ok) return response;
   const { document } = await response.json();
-  return Response.json({ document: { ...document, blocks: normalizedBlocks ?? [] } });
+  return Response.json({
+    document: {
+      ...document,
+      blocks: normalizedBlocks ?? [],
+      ...(normalizedTabs !== null ? { tabs: normalizedTabs } : {}),
+    },
+  });
 }

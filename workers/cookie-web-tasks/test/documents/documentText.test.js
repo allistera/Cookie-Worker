@@ -109,4 +109,24 @@ describe('flattenBlocksToText', () => {
     expect(flattenBlocksToText('', [])).toBe('');
     expect(flattenBlocksToText(undefined, undefined)).toBe('');
   });
+
+  it('flattens tab titles and blocks across all tabs and subtabs', () => {
+    const tabs = [
+      {
+        id: 't1',
+        parentId: null,
+        title: 'Overview',
+        blocks: [{ type: 'paragraph', data: { text: 'First tab body' } }],
+      },
+      {
+        id: 't2',
+        parentId: 't1',
+        title: 'Appendix',
+        blocks: [{ type: 'header', data: { text: 'References', level: 2 } }],
+      },
+    ];
+    expect(flattenBlocksToText('Spec', [], tabs)).toBe(
+      'Spec\nOverview\nFirst tab body\nAppendix\nReferences',
+    );
+  });
 });
