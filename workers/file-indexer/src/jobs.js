@@ -98,8 +98,12 @@ export async function processBatch(sql, env, extract) {
       }
     } catch {
       // Never log a private key, file text or an exception from a parser.
-      await sql`UPDATE file_search_items SET lease_token=NULL
-               WHERE id=${job.id} AND lease_token=${job.lease_token}`;
+      try {
+        await sql`UPDATE file_search_items SET lease_token=NULL
+                 WHERE id=${job.id} AND lease_token=${job.lease_token}`;
+      } catch {
+        // Lease expires automatically via next_attempt_at if the DB is unreachable.
+      }
       counts.failed++;
     }
   }

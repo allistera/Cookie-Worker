@@ -5,10 +5,12 @@
 
 import { createSql, endSql } from '../../../shared/db.js';
 import { validId, validTimestamp } from '../../../shared/pagination.js';
+import { allowRequest } from '../../../shared/rate-limit.js';
 import { MAX_FEED_TITLE_LENGTH, parseFeed, validFeedUrl } from '../../../shared/rssFeed.js';
 import { requestPublicHttps } from '../../../shared/safe-https.js';
 
 const MAX_FEEDS_PER_USER = 100;
+const FEED_RATE_LIMIT = { limit: 20, windowMs: 60_000 };
 const MAX_FEED_BYTES = 5 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
 const MAX_REDIRECTS = 5;
@@ -236,6 +238,10 @@ export async function createFeed(sql, userId, input, options = {}) {
   const url = validFeedUrl(input?.url);
   if (!url) return invalid('Enter a valid public https:// RSS or Atom feed URL.');
 
+  if (!(await allowRequest(sql, userId, 'feeds', FEED_RATE_LIMIT))) {
+    return reply({ error: 'Too many feed requests. Please try again shortly.' }, 429);
+  }
+
   const [{ count }] = await sql`
     SELECT count(*)::int AS count FROM rss_feeds WHERE user_id = ${userId}
   `;
@@ -357,6 +363,9 @@ export async function updateFeed(sql, userId, input, options = {}) {
   if (!validId(input?.id)) return invalid('Invalid feed.');
 
   if (input?.action === 'refresh') {
+    if (!(await allowRequest(sql, userId, 'feeds', FEED_RATE_LIMIT))) {
+      return reply({ error: 'Too many feed requests. Please try again shortly.' }, 429);
+    }
     const [row] = await sql`
       SELECT id, user_id, url, title, site_url, etag, last_modified, last_fetched_at, last_error, created_at
       FROM rss_feeds

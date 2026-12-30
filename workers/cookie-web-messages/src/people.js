@@ -2,6 +2,7 @@ import { containsPattern } from '../../../shared/like-pattern.js';
 import { validId } from '../../../shared/pagination.js';
 import { expandEventsPage } from '../../../shared/recurrence.js';
 import { normalizeContactAddress } from './contactInsights.js';
+import { noStore } from './noStore.js';
 
 const DAY_MS = 86_400_000;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -22,13 +23,6 @@ const MAX_SUGGESTIONS = 10;
 const MAX_CONVERSATIONS = 60;
 const MAX_FILES = 100;
 const EVENT_WINDOW_DAYS = 180;
-
-/** @param {Response} response */
-function noStore(response) {
-  const headers = new Headers(response.headers);
-  headers.set('Cache-Control', 'private, no-store');
-  return new Response(response.body, { status: response.status, headers });
-}
 
 /** @param {unknown} value */
 function validIsoDate(value) {

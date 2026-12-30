@@ -3,16 +3,12 @@
 // automation_events so every matching email fires an automation at most once
 // without needing any changes to mail-app-ingest.
 
+import { escapeLike } from '../../../shared/like-pattern.js';
 import { isEventTrigger, normalizeTrigger } from './schedule.js';
 
 const MAX_EVENT_DAYS_RETENTION = 7;
 const MAX_CHAIN_OUTPUT_LENGTH = 2000;
 const MAX_CHAINED_CHILDREN = 10;
-
-/** @param {string} value */
-function escapeLike(value) {
-  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
-}
 
 /**
  * Prepends concise event metadata to the automation's instruction so the agent
