@@ -153,35 +153,44 @@ CREATE TRIGGER recycle_bin_image_references_delete
 
 -- Backfill image references from existing secondary document tabs, version
 -- tabs, and documents currently held in the recycle bin.
-WITH extra_refs AS (
-  SELECT 'document'::text AS source_kind, d.id AS source_id, d.user_id, p.pathname
-  FROM public.documents d
-  CROSS JOIN LATERAL public.document_image_paths(d.tabs, d.user_id) AS p(pathname)
+INSERT INTO public.document_images (pathname, user_id, unreferenced_at)
+SELECT DISTINCT p.pathname, d.user_id, NULL::timestamptz
+FROM (
+  SELECT user_id, tabs AS content FROM public.documents
   UNION ALL
-  SELECT 'version'::text AS source_kind, v.id AS source_id, v.user_id, p.pathname
-  FROM public.document_versions v
-  CROSS JOIN LATERAL public.document_image_paths(v.tabs, v.user_id) AS p(pathname)
+  SELECT user_id, tabs AS content FROM public.document_versions
   UNION ALL
-  SELECT 'recycle_bin'::text AS source_kind, rb.id AS source_id, rb.user_id, p.pathname
-  FROM public.recycle_bin rb
-  CROSS JOIN LATERAL public.document_image_paths(
+  SELECT
+    user_id,
     jsonb_build_array(
-      COALESCE(rb.payload -> 'blocks', '[]'::jsonb),
-      COALESCE(rb.payload -> 'tabs', '[]'::jsonb)
-    ),
-    rb.user_id
-  ) AS p(pathname)
-  WHERE rb.item_type = 'document'
-),
-inserted_images AS (
-  INSERT INTO public.document_images (pathname, user_id, unreferenced_at)
-  SELECT DISTINCT pathname, user_id, NULL
-  FROM extra_refs
-  ON CONFLICT (pathname) DO NOTHING
-)
+      COALESCE(payload -> 'blocks', '[]'::jsonb),
+      COALESCE(payload -> 'tabs', '[]'::jsonb)
+    ) AS content
+  FROM public.recycle_bin
+  WHERE item_type = 'document'
+) d
+CROSS JOIN LATERAL public.document_image_paths(d.content, d.user_id) AS p(pathname)
+ON CONFLICT (pathname) DO NOTHING;
+
 INSERT INTO public.document_image_references (source_kind, source_id, pathname)
-SELECT source_kind, source_id, pathname
-FROM extra_refs
+SELECT 'document', d.id, p.pathname
+FROM public.documents d
+CROSS JOIN LATERAL public.document_image_paths(d.tabs, d.user_id) AS p(pathname)
+UNION ALL
+SELECT 'version', v.id, p.pathname
+FROM public.document_versions v
+CROSS JOIN LATERAL public.document_image_paths(v.tabs, v.user_id) AS p(pathname)
+UNION ALL
+SELECT 'recycle_bin', rb.id, p.pathname
+FROM public.recycle_bin rb
+CROSS JOIN LATERAL public.document_image_paths(
+  jsonb_build_array(
+    COALESCE(rb.payload -> 'blocks', '[]'::jsonb),
+    COALESCE(rb.payload -> 'tabs', '[]'::jsonb)
+  ),
+  rb.user_id
+) AS p(pathname)
+WHERE rb.item_type = 'document'
 ON CONFLICT DO NOTHING;
 
 UPDATE public.document_images i
