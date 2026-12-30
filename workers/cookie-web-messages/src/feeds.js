@@ -132,25 +132,74 @@ async function fetchAndParseFeed(url, validators = {}, fetchHttps = requestPubli
  * @param {import('../../../shared/rssFeed.js').ParsedFeedItem[]} items
  */
 async function upsertFeedItems(sql, userId, feedId, items) {
-  const now = new Date();
-  for (const item of items) {
-    const hasDate = item.publishedAt instanceof Date;
-    const publishedAt = hasDate ? item.publishedAt : now;
+  if (items.length) {
+    const nowIso = new Date().toISOString();
+    // Deduplicate by guid (last entry wins, matching sequential upserts) so a
+    // feed with duplicate guids never triggers Postgres error 21000 in a bulk
+    // INSERT ... ON CONFLICT DO UPDATE statement.
+    /** @type {Map<string, any>} */
+    const byGuid = new Map();
+    for (const item of items) {
+      const publishedAt = item.publishedAt instanceof Date ? item.publishedAt : null;
+      byGuid.set(item.guid, {
+        guid: item.guid,
+        url: item.url,
+        title: item.title,
+        author: item.author ?? null,
+        summary: item.summary ?? null,
+        content_html: item.contentHtml ?? null,
+        published_at: publishedAt ? publishedAt.toISOString() : nowIso,
+        has_date: Boolean(publishedAt),
+      });
+    }
+    const rows = [...byGuid.values()];
     await sql`
+      WITH incoming AS (
+        SELECT
+          r.guid,
+          r.url,
+          r.title,
+          r.author,
+          r.summary,
+          r.content_html,
+          r.published_at,
+          r.has_date
+        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS r(
+          guid text,
+          url text,
+          title text,
+          author text,
+          summary text,
+          content_html text,
+          published_at timestamptz,
+          has_date boolean
+        )
+      )
       INSERT INTO rss_feed_items (
         feed_id, user_id, guid, url, title, author, summary, content_html, published_at
       )
-      VALUES (
-        ${feedId}, ${userId}, ${item.guid}, ${item.url}, ${item.title},
-        ${item.author}, ${item.summary}, ${item.contentHtml}, ${publishedAt}
-      )
+      SELECT
+        ${feedId},
+        ${userId},
+        guid,
+        url,
+        title,
+        author,
+        summary,
+        content_html,
+        published_at
+      FROM incoming
       ON CONFLICT (feed_id, guid) DO UPDATE SET
         url = excluded.url,
         title = excluded.title,
         author = excluded.author,
         summary = excluded.summary,
         content_html = excluded.content_html,
-        published_at = CASE WHEN ${hasDate} THEN excluded.published_at ELSE rss_feed_items.published_at END
+        published_at = CASE
+          WHEN COALESCE((SELECT i.has_date FROM incoming i WHERE i.guid = excluded.guid), false)
+            THEN excluded.published_at
+          ELSE rss_feed_items.published_at
+        END
     `;
   }
   await sql`
