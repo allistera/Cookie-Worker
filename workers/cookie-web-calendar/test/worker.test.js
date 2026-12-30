@@ -184,6 +184,25 @@ describe('GET /calendars', () => {
     expect(mockQuery.mock.calls[1][0].join('?')).toContain('UPDATE users');
   });
 
+  test('PATCH with workingHours saves normalized working hours instead of renaming', async () => {
+    mockQuery.mockResolvedValueOnce([]);
+    const response = await worker.fetch(
+      request('/calendars', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          workingHours: { days: [5, 1, 3, 1], start: '08:00', end: '16:30' },
+        }),
+      }),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      workingHours: { days: [1, 3, 5], start: '08:00', end: '16:30' },
+    });
+    expect(mockQuery.mock.calls[0][0].join('?')).toContain('UPDATE users');
+  });
+
   test('PATCH with a primitive JSON body is still a 400, not a crash', async () => {
     const response = await worker.fetch(
       request('/calendars', { method: 'PATCH', body: JSON.stringify('rename me') }),

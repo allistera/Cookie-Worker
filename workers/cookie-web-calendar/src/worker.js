@@ -15,6 +15,7 @@ import {
   listCalendars,
   updateCalendar,
   setDefaultCalendar,
+  setWorkingHours,
   syncCalendar,
 } from './calendars.js';
 import { captureHandledException, createSentryOptions } from './sentry.js';
@@ -90,10 +91,11 @@ const router = createRouter(
       const body = await readBody();
       // A JSON primitive body has no keys to look in; updateCalendar's own
       // validation turns it into a 400 like before.
-      const setsDefault = body !== null && typeof body === 'object' && 'defaultCalendarId' in body;
-      return setsDefault
-        ? setDefaultCalendar(sql, userId, body, env)
-        : updateCalendar(sql, userId, body);
+      if (body !== null && typeof body === 'object') {
+        if ('defaultCalendarId' in body) return setDefaultCalendar(sql, userId, body, env);
+        if ('workingHours' in body) return setWorkingHours(sql, userId, body);
+      }
+      return updateCalendar(sql, userId, body);
     },
     'DELETE /calendars': async ({ sql, userId, body }) => deleteCalendar(sql, userId, await body()),
 
