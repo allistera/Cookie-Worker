@@ -34,6 +34,9 @@ import { isTransientMeiliError } from '../../../../shared/meiliErrors.js';
 import { setSpanAttributes } from '../../../../shared/tracing.js';
 
 const MAX_TITLE_LENGTH = 300;
+const MAX_TAB_TITLE_LENGTH = 120;
+const MAX_TAB_ID_LENGTH = 64;
+const MAX_TABS = 50;
 const MAX_EMOJI_LENGTH = 16;
 // Documents can also use a Material Symbols icon, stored in the same emoji
 // column as `ms:<icon_name>` (Cookie-Web src/lib/documentIcons.js).
@@ -92,6 +95,49 @@ export function normalizeBlocks(input) {
   return sanitizeDocumentBlocks(input);
 }
 
+/**
+ * Validates and sanitizes an ordered array of document tabs/subtabs:
+ * `[{ id, parentId, title, blocks }]`. Returns null on malformed input,
+ * duplicate/dangling ids, or parent cycles.
+ *
+ * @param {any} input
+ */
+export function normalizeTabs(input) {
+  if (!Array.isArray(input) || input.length > MAX_TABS) return null;
+  if (JSON.stringify(input).length > MAX_BLOCKS_BYTES) return null;
+  /** @type {{ id: string, parentId: string | null, title: string, blocks: any[] }[]} */
+  const normalized = [];
+  const seen = new Set();
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const id = cleanText(raw.id, MAX_TAB_ID_LENGTH);
+    if (!id || seen.has(id)) return null;
+    seen.add(id);
+    const parentId =
+      raw.parentId === null || raw.parentId === undefined
+        ? null
+        : cleanText(raw.parentId, MAX_TAB_ID_LENGTH);
+    if (raw.parentId !== null && raw.parentId !== undefined && !parentId) return null;
+    const title = cleanText(raw.title ?? '', MAX_TAB_TITLE_LENGTH);
+    if (title === null) return null;
+    const blocks = normalizeBlocks(raw.blocks ?? []);
+    if (!blocks) return null;
+    normalized.push({ id, parentId, title, blocks });
+  }
+  const byId = new Map(normalized.map((tab) => [tab.id, tab]));
+  for (const tab of normalized) {
+    if (tab.parentId !== null && !byId.has(tab.parentId)) return null;
+    const visited = new Set([tab.id]);
+    let cursor = tab.parentId;
+    while (cursor !== null) {
+      if (visited.has(cursor)) return null;
+      visited.add(cursor);
+      cursor = byId.get(cursor)?.parentId ?? null;
+    }
+  }
+  return normalized;
+}
+
 /** @param {import('postgres').Sql} sql @param {string} userId */
 function fetchWorkspace(sql, userId) {
   return Promise.all([
@@ -115,7 +161,7 @@ function fetchWorkspace(sql, userId) {
 function fetchDocument(sql, userId, id) {
   return sql`
     SELECT d.id, d.folder_id, d.title, d.emoji, d.starred, d.tags, d.color, d.properties,
-           d.blocks, d.created_at, d.updated_at
+           d.blocks, d.tabs, d.created_at, d.updated_at
     FROM documents d
     WHERE d.id = ${id} AND d.user_id = ${userId}
   `;
@@ -160,9 +206,24 @@ function fetchSearchDocuments(sql, userId, ids) {
 /**
  * @param {string} title
  * @param {any[]} blocks
+ * @param {any[]} [tabs]
  */
-function computeSearchFields(title, blocks) {
-  return { content_text: flattenBlocksToText(title, blocks) };
+function computeSearchFields(title, blocks, tabs = []) {
+  return { content_text: flattenBlocksToText(title, blocks, tabs) };
+}
+
+/**
+ * Collects every block across a document's tabs (or its legacy `blocks` array
+ * when single-tab) for link indexing.
+ *
+ * @param {any[]} blocks
+ * @param {any[]} tabs
+ */
+function allDocumentBlocks(blocks, tabs) {
+  if (Array.isArray(tabs) && tabs.length > 0) {
+    return tabs.flatMap((tab) => (Array.isArray(tab?.blocks) ? tab.blocks : []));
+  }
+  return Array.isArray(blocks) ? blocks : [];
 }
 
 /** @param {import('postgres').Sql} sql @param {string} userId */
@@ -473,7 +534,7 @@ class StaleWrite extends Error {}
 // The fields of a document that are versioned and stamp content_source and
 // content_updated_at when they change; tags, star, folder and properties are
 // not.
-const CONTENT_KEYS = new Set(['title', 'blocks', 'emoji', 'color']);
+const CONTENT_KEYS = new Set(['title', 'blocks', 'tabs', 'emoji', 'color']);
 
 // Deep equality matching jsonb storage semantics (object key order does not
 // matter, undefined object members are ignored just as JSON.stringify drops
@@ -521,6 +582,9 @@ function sameJsonbValue(a, b) {
  * @param {any} next
  */
 function sameDocumentValue(key, stored, next) {
+  if (key === 'tabs') {
+    return sameJsonbValue(stored ?? [], next ?? []);
+  }
   if (key === 'blocks' || key === 'properties' || key === 'tags') {
     return sameJsonbValue(stored, next);
   }
@@ -565,7 +629,7 @@ const documentRow = ({
  * @param {any} body
  * @param {DocumentsDeps} deps
  * @param {any} env
- * @param {{source?: 'restore', onNormalizedBlocks?: (blocks: any[]) => void}} [options]
+ * @param {{source?: 'restore', onNormalizedBlocks?: (blocks: any[]) => void, onNormalizedTabs?: (tabs: any[]) => void}} [options]
  */
 export async function updateDocument(sql, userId, body, deps, env = {}, options = {}) {
   if (!validId(body.id)) return Response.json({ error: 'A valid id is required' }, { status: 400 });
@@ -647,6 +711,16 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
     values.blocks = blocks;
     options.onNormalizedBlocks?.(blocks);
   }
+  if (Object.hasOwn(body, 'tabs')) {
+    const tabs = normalizeTabs(body.tabs);
+    if (!tabs)
+      return Response.json(
+        { error: 'tabs must be an array of valid document tabs' },
+        { status: 400 },
+      );
+    values.tabs = tabs;
+    options.onNormalizedTabs?.(tabs);
+  }
   if (Object.hasOwn(body, 'tags')) {
     const tags = normalizeDocumentTags(body.tags);
     if (!tags)
@@ -703,7 +777,7 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
         // measured with the database's clock, like the timestamps it compares.
         const [previous] = await sql`
           SELECT id, folder_id, title, emoji, starred, tags, color, properties,
-                 created_at, updated_at, blocks, content_source,
+                 created_at, updated_at, blocks, content_source, tabs,
                  (COALESCE(content_updated_at, updated_at) <= now() - interval '10 minutes')
                    AS session_ended,
                  (${expectedUpdatedAt}::timestamptz IS NULL
@@ -734,8 +808,11 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
 
         const titleChanged = changed.includes('title');
         const blocksChanged = changed.includes('blocks');
+        const tabsChanged = changed.includes('tabs');
         /** @type {any[] | null} */
         const newBlocks = blocksChanged ? values.blocks : null;
+        /** @type {any[] | null} */
+        const newTabs = tabsChanged ? values.tabs : null;
         // Only these are versioned; tags, star, folder and properties are not.
         const contentChanged = changed.some((key) => CONTENT_KEYS.has(key));
 
@@ -744,14 +821,16 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
         for (const key of changed) {
           // sql.json, never a pre-stringified string: postgres.js would store
           // that as a jsonb string scalar rather than the array itself.
-          if (key === 'blocks' || key === 'properties') updates[key] = sql.json(values[key]);
+          if (key === 'blocks' || key === 'tabs' || key === 'properties')
+            updates[key] = sql.json(values[key]);
           else if (key === 'tags') updates[key] = sql.array(values[key]);
           else updates[key] = values[key];
         }
-        if (titleChanged || blocksChanged) {
+        if (titleChanged || blocksChanged || tabsChanged) {
           updates.content_text = computeSearchFields(
             titleChanged ? values.title : previous.title,
             blocksChanged ? newBlocks : previous.blocks,
+            tabsChanged ? newTabs : (previous.tabs ?? []),
           ).content_text;
         }
         /** @type {any} */
@@ -813,9 +892,16 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
             );
           }
         }
-        // Same transaction as the blocks write, and only once the UPDATE has
-        // matched: a stale updatedAt (409) must not reindex.
-        if (updated && newBlocks) await replaceDocumentLinks(sql, userId, updated.id, newBlocks);
+        // Same transaction as the blocks/tabs write, and only once the UPDATE
+        // has matched: a stale updatedAt (409) must not reindex.
+        if (updated && (newBlocks || newTabs)) {
+          await replaceDocumentLinks(
+            sql,
+            userId,
+            updated.id,
+            allDocumentBlocks(newBlocks ?? previous.blocks, newTabs ?? previous.tabs ?? []),
+          );
+        }
         return rows;
       },
     );
