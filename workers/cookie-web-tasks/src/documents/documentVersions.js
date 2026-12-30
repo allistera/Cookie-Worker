@@ -172,7 +172,7 @@ export async function getDocumentVersions(sql, userId, url) {
   if (id !== null) {
     const [version] = await sql`
       SELECT v.id, v.document_id, v.title, v.emoji, v.color, v.source, v.name, v.edited_at,
-             v.blocks
+             v.blocks, v.tabs
       FROM document_versions v
       WHERE v.id = ${id} AND v.user_id = ${userId}
     `;
@@ -239,6 +239,7 @@ export async function nameDocumentVersion(sql, userId, body) {
           AND v.title = d.title AND v.emoji = d.emoji
           AND v.color IS NOT DISTINCT FROM d.color
           AND v.blocks = d.blocks
+          AND v.tabs = d.tabs
         RETURNING v.id, v.document_id, v.title, v.emoji, v.color, v.source, v.name, v.edited_at
       `;
       if (renamed) return renamed;

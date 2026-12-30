@@ -779,8 +779,7 @@ async function hydrateScheduleEvent(sql, userId, raw, today, calendars, defaultC
   const queryFrom = addDays(windowStart, -33);
   const queryTo = addDays(windowEnd, 1);
   const rows = await sql`
-    SELECT ce.id, ce.title, to_char(ce.event_date, 'YYYY-MM-DD') AS date,
-           to_char(ce.start_time, 'HH24:MI') AS start,
+    SELECT ce.id, ce.title, ce.event_date AS date, ce.start_time AS start,
            ce.duration_minutes AS duration, ce.calendar, ce.all_day AS "allDay",
            ce.recurrence_rule AS "recurrenceRule", ce.excluded_dates AS "excludedDates",
            ce.prep_minutes AS "prepMinutes",
@@ -788,8 +787,8 @@ async function hydrateScheduleEvent(sql, userId, raw, today, calendars, defaultC
            ce.travel_after_minutes AS "travelAfterMinutes"
     FROM calendar_events ce
     WHERE ce.user_id = ${userId}
-      AND ce.event_date <= ${queryTo}::date
-      AND (ce.recurrence_rule IS NOT NULL OR ce.event_date >= ${queryFrom}::date)
+      AND ce.event_date <= ${queryTo}
+      AND (ce.recurrence_rule IS NOT NULL OR ce.event_date >= ${queryFrom})
     LIMIT 1000
   `;
   const expanded = expandEventsPage(rows, new Date(`${today}T00:00:00Z`), {

@@ -401,6 +401,13 @@ describe('handleCommandPlan', () => {
       calendarName: 'Focus time',
     });
     expect(plan.alternatives.length).toBeGreaterThan(0);
+    const eventsQuery = sql.mock.calls
+      .map(([strings]) => strings.join('?'))
+      .find((text) => text.includes('FROM calendar_events ce'));
+    expect(eventsQuery).toBeDefined();
+    expect(eventsQuery).toContain('ce.event_date AS date, ce.start_time AS start');
+    expect(eventsQuery).not.toContain('to_char(ce.event_date');
+    expect(eventsQuery).not.toContain('::date');
   });
 
   test('hydrates search plan for broad cross-app queries', async () => {
