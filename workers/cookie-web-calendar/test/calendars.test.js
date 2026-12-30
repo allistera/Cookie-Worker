@@ -5,12 +5,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // (req, res) handler became.
 import {
   createCalendar,
+  DEFAULT_WORKING_HOURS,
   deleteCalendar,
   fetchCalendars,
   listCalendars,
   refreshSubscriptions,
   updateCalendar,
   setDefaultCalendar,
+  setWorkingHours,
   syncCalendar,
 } from '../src/calendars.js';
 
@@ -75,18 +77,25 @@ describe('GET calendar management', () => {
     expect(await response.json()).toEqual({
       calendars: [{ id: CALENDAR_ID, name: 'Work', color: '#4f7c6b' }],
       defaultCalendarId: null,
+      workingHours: DEFAULT_WORKING_HOURS,
     });
   });
 
-  it('reads the calendars and the saved default in one statement', async () => {
+  it('reads the calendars, saved default, and working hours in one statement', async () => {
     const work = { id: CALENDAR_ID, name: 'Work', color: '#4f7c6b' };
-    sqlQueue = [[{ ...work, defaultCalendarId: CALENDAR_ID }]];
+    const workingHours = { days: [1, 2, 3, 4], start: '08:30', end: '16:30' };
+    sqlQueue = [[{ ...work, defaultCalendarId: CALENDAR_ID, workingHours }]];
     const response = await listCalendars(makeSql(), USER_ID);
 
-    // The saved id rides on each row and is not part of a calendar.
-    expect(await response.json()).toEqual({ calendars: [work], defaultCalendarId: CALENDAR_ID });
+    // The saved prefs ride on each row and are not part of a calendar.
+    expect(await response.json()).toEqual({
+      calendars: [work],
+      defaultCalendarId: CALENDAR_ID,
+      workingHours,
+    });
     expect(queriesRun).toHaveLength(1);
     expect(queriesRun[0].text).toContain("u.prefs ->> 'defaultCalendarId'");
+    expect(queriesRun[0].text).toContain("u.prefs -> 'workingHours'");
     expect(queriesRun[0].text).toContain('LEFT JOIN calendars c ON c.user_id = u.id');
     expect(queriesRun[0].values).toEqual([USER_ID]);
   });
@@ -455,6 +464,49 @@ describe('PATCH default calendar', () => {
       env,
     );
     expect(unconfigured.status).toBe(404);
+    expect(queriesRun).toHaveLength(0);
+  });
+});
+
+describe('PATCH working hours', () => {
+  it('saves deduplicated, sorted working days and valid hours', async () => {
+    sqlQueue = [[]];
+    const response = await setWorkingHours(makeSql(), USER_ID, {
+      workingHours: { days: [4, 2, 1, 2], start: '08:30', end: '16:45' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      workingHours: { days: [1, 2, 4], start: '08:30', end: '16:45' },
+    });
+    expect(queriesRun[0].text).toContain('UPDATE users');
+    expect(queriesRun[0].values).toEqual([
+      { workingHours: { days: [1, 2, 4], start: '08:30', end: '16:45' } },
+      USER_ID,
+    ]);
+  });
+
+  it('clears saved working hours back to defaults when null', async () => {
+    sqlQueue = [[]];
+    const response = await setWorkingHours(makeSql(), USER_ID, { workingHours: null });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ workingHours: DEFAULT_WORKING_HOURS });
+    expect(queriesRun[0].text).toContain("- 'workingHours'");
+  });
+
+  it.each([
+    { days: [], start: '09:00', end: '17:00' },
+    { days: [0, 1], start: '09:00', end: '17:00' },
+    { days: [1, 8], start: '09:00', end: '17:00' },
+    { days: [1, 2], start: '17:00', end: '17:00' },
+    { days: [1, 2], start: '18:00', end: '09:00' },
+    { days: [1, 2], start: '9:00', end: '17:00' },
+    { days: [1, 2], start: '09:00', end: '25:00' },
+    'invalid',
+  ])('rejects invalid workingHours %j with 400', async (workingHours) => {
+    const response = await setWorkingHours(makeSql(), USER_ID, { workingHours });
+    expect(response.status).toBe(400);
     expect(queriesRun).toHaveLength(0);
   });
 });

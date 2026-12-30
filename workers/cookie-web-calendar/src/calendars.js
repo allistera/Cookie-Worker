@@ -15,7 +15,51 @@ import { isGoogleConfigured, loadConnection } from './googleAuth.js';
 import { googleCalendarEntries, googleCalendarKey } from './googleCalendar.js';
 
 const COLOR_RE = /^#[0-9a-f]{6}$/i;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const MAX_NAME = 50;
+
+export const DEFAULT_WORKING_HOURS = Object.freeze({
+  days: Object.freeze([1, 2, 3, 4, 5]),
+  start: '09:00',
+  end: '17:00',
+});
+
+/**
+ * Validates and normalizes a `{ days, start, end }` working-hours payload.
+ * Returns null if invalid.
+ *
+ * @param {unknown} raw
+ * @returns {{ days: number[], start: string, end: string } | null}
+ */
+function parseWorkingHours(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const candidate = /** @type {{ days?: unknown, start?: unknown, end?: unknown }} */ (raw);
+  if (!Array.isArray(candidate.days) || candidate.days.length === 0) return null;
+  const days = [];
+  for (const value of candidate.days) {
+    if (!Number.isInteger(value) || value < 1 || value > 7) return null;
+    if (!days.includes(value)) days.push(value);
+  }
+  days.sort((a, b) => a - b);
+  const start = typeof candidate.start === 'string' ? candidate.start : '';
+  const end = typeof candidate.end === 'string' ? candidate.end : '';
+  if (!TIME_RE.test(start) || !TIME_RE.test(end) || start >= end) return null;
+  return { days, start, end };
+}
+
+/**
+ * @param {unknown} raw
+ * @returns {{ days: number[], start: string, end: string }}
+ */
+function normalizeWorkingHours(raw) {
+  return (
+    parseWorkingHours(raw) ?? {
+      days: [...DEFAULT_WORKING_HOURS.days],
+      start: DEFAULT_WORKING_HOURS.start,
+      end: DEFAULT_WORKING_HOURS.end,
+    }
+  );
+}
 // A subscription sync performs a server-side HTTPS fetch (10s timeout, 5MB
 // cap) plus a transactional rewrite of up to 1000 event rows, so both the
 // create-time initial sync and manual re-syncs share one per-user quota.
@@ -48,13 +92,14 @@ export async function fetchCalendars(sql, userId) {
 /**
  * @param {import('postgres').Sql} sql
  * @param {string} userId
- * @returns {Promise<{calendars: any[], defaultId: string | null}>}
+ * @returns {Promise<{calendars: any[], defaultId: string | null, workingHours: {days: number[], start: string, end: string}}>}
  */
 async function fetchCalendarsAndDefault(sql, userId) {
   const rows = await sql`
     SELECT c.id, c.name, c.color, c.subscription_url AS "subscriptionUrl",
            c.subscription_synced_at AS "subscriptionSyncedAt", c.subscription_error AS "subscriptionError",
-           u.prefs ->> 'defaultCalendarId' AS "defaultCalendarId"
+           u.prefs ->> 'defaultCalendarId' AS "defaultCalendarId",
+           u.prefs -> 'workingHours' AS "workingHours"
     FROM users u
     LEFT JOIN calendars c ON c.user_id = u.id
     WHERE u.id = ${userId}
@@ -63,8 +108,12 @@ async function fetchCalendarsAndDefault(sql, userId) {
   return {
     calendars: rows
       .filter((row) => row.id !== null)
-      .map(({ defaultCalendarId: _defaultCalendarId, ...calendar }) => calendar),
+      .map(
+        ({ defaultCalendarId: _defaultCalendarId, workingHours: _workingHours, ...calendar }) =>
+          calendar,
+      ),
     defaultId: rows[0]?.defaultCalendarId ?? null,
+    workingHours: normalizeWorkingHours(rows[0]?.workingHours),
   };
 }
 
@@ -164,7 +213,11 @@ export async function refreshSubscriptions(
  *   client; without it, stale subscriptions are left alone.
  */
 export async function listCalendars(sql, userId, env = /** @type {any} */ ({}), options = {}) {
-  const { calendars: existing, defaultId } = await fetchCalendarsAndDefault(sql, userId);
+  const {
+    calendars: existing,
+    defaultId,
+    workingHours,
+  } = await fetchCalendarsAndDefault(sql, userId);
   let calendars = await ensureDefaultCalendars(sql, userId, existing);
   const stale = options.defer ? staleSubscriptions(calendars, (options.now ?? Date.now)()) : [];
   if (stale.length) {
@@ -178,6 +231,7 @@ export async function listCalendars(sql, userId, env = /** @type {any} */ ({}), 
   return Response.json({
     calendars,
     defaultCalendarId: writableDefaultCalendarId(defaultId, calendars),
+    workingHours,
   });
 }
 
@@ -240,6 +294,38 @@ export async function setDefaultCalendar(sql, userId, body, env = /** @type {any
     WHERE id = ${userId}
   `;
   return Response.json({ defaultCalendarId: stored });
+}
+
+// PATCH /calendars with `workingHours`: null resets to Mon–Fri 09:00–17:00,
+// otherwise stores the validated working days (ISO 1–7) and HH:MM hours.
+/**
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {any} body
+ */
+export async function setWorkingHours(sql, userId, body) {
+  if (body.workingHours === null) {
+    await sql`
+      UPDATE users SET prefs = coalesce(prefs, '{}'::jsonb) - 'workingHours'
+      WHERE id = ${userId}
+    `;
+    return Response.json({ workingHours: normalizeWorkingHours(null) });
+  }
+
+  const normalized = parseWorkingHours(body.workingHours);
+  if (!normalized) {
+    return Response.json(
+      { error: 'workingHours must include non-empty days (1–7) and start < end (HH:MM)' },
+      { status: 400 },
+    );
+  }
+
+  await sql`
+    UPDATE users
+    SET prefs = coalesce(prefs, '{}'::jsonb) || ${sql.json({ workingHours: normalized })}
+    WHERE id = ${userId}
+  `;
+  return Response.json({ workingHours: normalized });
 }
 
 // The canonical id of one of the person's own (not subscribed) calendars.
