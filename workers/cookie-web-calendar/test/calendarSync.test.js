@@ -521,6 +521,56 @@ describe('syncCalendarSubscription', () => {
     ]);
   });
 
+  it('stores UTC and TZID times on the clock of the time zone it is given', async () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:winter@example.com',
+      'DTSTART:20260115T233000Z',
+      'DTEND:20260116T003000Z',
+      'SUMMARY:Winter UTC',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:summer@example.com',
+      'DTSTART:20260715T233000Z',
+      'DTEND:20260716T003000Z',
+      'SUMMARY:Summer UTC',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:newyork@example.com',
+      'DTSTART;TZID=America/New_York:20260715T090000',
+      'DTEND;TZID=America/New_York:20260715T100000',
+      'SUMMARY:New York',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:floating@example.com',
+      'DTSTART:20260715T080000',
+      'DTEND:20260715T090000',
+      'SUMMARY:Floating',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    vi.mocked(requestPublicHttps).mockResolvedValue(httpsResponse(ics));
+    const { sql, inserted } = captureInsertedRows();
+
+    await syncCalendarSubscription(
+      sql,
+      'cal-1',
+      'user-1',
+      'https://example.com/feed.ics',
+      requestPublicHttps,
+      'Europe/London',
+    );
+
+    expect(inserted[0].map(({ date, start, duration }) => ({ date, start, duration }))).toEqual([
+      { date: '2026-01-15', start: '23:30', duration: 60 },
+      { date: '2026-07-16', start: '00:30', duration: 60 },
+      { date: '2026-07-15', start: '14:00', duration: 60 },
+      { date: '2026-07-15', start: '08:00', duration: 60 },
+    ]);
+  });
+
   it('renders a single-day all-day event as one all_day row, not a ~24h timed block', async () => {
     const ics = [
       'BEGIN:VCALENDAR',

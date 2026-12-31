@@ -107,6 +107,45 @@ describe('documents tools', () => {
     expect(rich).not.toHaveProperty('blocksLossy');
   });
 
+  test('cookie_get_document reads the first tab as the body and lists every other tab', async () => {
+    const api = fakeApi();
+    const paragraph = (/** @type {string} */ text) => [{ type: 'paragraph', data: { text } }];
+    const tabs = [
+      { id: 'main', parentId: null, title: 'Main', blocks: paragraph('Current body') },
+      { id: 'plan', parentId: 'main', title: 'Plan', blocks: paragraph('Second tab') },
+    ];
+    // The legacy blocks column can be behind the first tab.
+    api.tasks.get.mockResolvedValue({
+      document: { ...row, blocks: paragraph('Old body'), tabs },
+    });
+    const result = await call('cookie_get_document', { id: DOC, includeBlocks: true }, api);
+    expect(result.text).toBe('Current body');
+    expect(result.blocks).toEqual(tabs[0].blocks);
+    expect(result.otherTabs).toEqual([
+      { id: 'plan', parentId: 'main', title: 'Plan', text: 'Second tab', truncated: false },
+    ]);
+  });
+
+  test('cookie_get_document shares one text limit between the other tabs', async () => {
+    const api = fakeApi();
+    const tab = (/** @type {string} */ id) => ({
+      id,
+      parentId: null,
+      title: id,
+      blocks: [{ type: 'paragraph', data: { text: id.repeat(15_000) } }],
+    });
+    api.tasks.get.mockResolvedValue({
+      document: { ...row, blocks: [], tabs: [tab('a'), tab('b'), tab('c'), tab('d')] },
+    });
+    const { otherTabs } = await call('cookie_get_document', { id: DOC }, api);
+    expect(otherTabs.map((/** @type {any} */ { text }) => text.length)).toEqual([15_000, 5000, 0]);
+    expect(otherTabs.map((/** @type {any} */ { truncated }) => truncated)).toEqual([
+      false,
+      true,
+      true,
+    ]);
+  });
+
   test('cookie_get_document returns the background colour and the properties', async () => {
     const api = fakeApi();
     const properties = [

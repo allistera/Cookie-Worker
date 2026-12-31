@@ -7,54 +7,62 @@ import { escapeLike } from '../../../shared/like-pattern.js';
 import { isEventTrigger, normalizeTrigger } from './schedule.js';
 
 const MAX_EVENT_DAYS_RETENTION = 7;
+// How far behind now the cursor stays, so mail that becomes eligible late (AI
+// enrichment still pending, a label added by a retried classification) is
+// still found by a later tick. automation_events keeps it from firing twice.
+const CURSOR_OVERLAP_MS = 30 * 60_000;
 const MAX_CHAIN_OUTPUT_LENGTH = 2000;
+const MAX_EVENT_FIELD_LENGTH = 500;
 const MAX_CHAINED_CHILDREN = 10;
 
+/** @param {unknown} value @param {number} [max] */
+const capped = (value, max = MAX_EVENT_FIELD_LENGTH) =>
+  String(value ?? '')
+    .replaceAll('\0', '')
+    .trim()
+    .slice(0, max)
+    .toWellFormed();
+
 /**
- * Prepends concise event metadata to the automation's instruction so the agent
- * knows the exact email that triggered the run.
+ * What a run is told about the email that started it. The sender chose most of
+ * it, so it is data for the agent to read (agent.js sends it apart from the
+ * task) and never part of the owner's instruction.
  *
- * @param {string} instruction
  * @param {{id: string, fromName?: string | null, fromAddress?: string | null, subject?: string | null, receivedAt?: Date | string | null}} email
  */
-export function buildEventInstruction(instruction, email) {
+export function emailEventData(email) {
   const sender = [email.fromName?.trim(), email.fromAddress ? `<${email.fromAddress}>` : '']
     .filter(Boolean)
     .join(' ');
-  const received = email.receivedAt ? new Date(email.receivedAt).toISOString() : '';
-  const lines = [
-    'Trigger event: an email arrived.',
-    `- Message ID: ${email.id}`,
-    sender ? `- From: ${sender}` : '',
-    `- Subject: ${email.subject?.trim() || '(no subject)'}`,
-    received ? `- Received: ${received}` : '',
-    '',
-    instruction.trim(),
-  ].filter((line, index, arr) => line !== '' || (index > 0 && arr[index - 1] !== ''));
-  return lines.join('\n');
+  return {
+    event: 'email_received',
+    messageId: email.id,
+    from: capped(sender) || '(unknown sender)',
+    subject: capped(email.subject) || '(no subject)',
+    ...(email.receivedAt ? { receivedAt: new Date(email.receivedAt).toISOString() } : {}),
+  };
 }
 
 /**
- * Prepends the completed parent automation's summary and output to the chained
- * automation's instruction so step 2 can act on step 1's results.
+ * What a chained run is told about the run before it. That run may have read
+ * mail, so its words are data too, as in emailEventData.
  *
- * @param {string} instruction
  * @param {{automationName: string, summary?: string | null, output?: string | null}} source
  */
-export function buildChainInstruction(instruction, source) {
-  const lines = [`Trigger event: automation “${source.automationName}” finished successfully.`];
-  const summary = String(source.summary ?? '').trim();
-  if (summary) lines.push(`- Previous run summary: ${summary}`);
-  const output = String(source.output ?? '').trim();
-  if (output) {
-    const trimmed =
-      output.length > MAX_CHAIN_OUTPUT_LENGTH
-        ? `${output.slice(0, MAX_CHAIN_OUTPUT_LENGTH).toWellFormed()}\n[Output truncated.]`
-        : output;
-    lines.push(`- Previous run output:\n${trimmed}`);
-  }
-  lines.push('', instruction.trim());
-  return lines.join('\n');
+export function chainEventData(source) {
+  const summary = capped(source.summary);
+  const full = String(source.output ?? '').trim();
+  const output = capped(full, MAX_CHAIN_OUTPUT_LENGTH);
+  return {
+    event: 'automation_succeeded',
+    automationName: capped(source.automationName),
+    ...(summary ? { summary } : {}),
+    ...(output
+      ? {
+          output: full.length > MAX_CHAIN_OUTPUT_LENGTH ? `${output}\n[Output truncated.]` : output,
+        }
+      : {}),
+  };
 }
 
 /**
@@ -154,7 +162,8 @@ export async function claimChainedRuns(sql, parent, parentRunId, outcome, output
           userId: String(row.userId),
           email: String(row.email),
           handler: String(row.handler),
-          instruction: buildChainInstruction(String(row.instruction ?? ''), {
+          instruction: String(row.instruction ?? ''),
+          eventData: chainEventData({
             automationName: parentName,
             summary: outcome.summary,
             output,
@@ -342,6 +351,21 @@ export async function claimNextEventRun(sql, now, report) {
       const subjectPattern = trigger.subject ? `%${escapeLike(trigger.subject)}%` : null;
       const labelFilter = trigger.label ?? null;
 
+      // The cursor only passes mail this automation has seen or can no longer
+      // see: a run handles one email, so the rest of a burst must stay ahead of
+      // it. A null cursor (never set) starts now, not at the overlap.
+      const advanceCursor = (/** @type {Date | string | null} */ seenUntil = null) => {
+        const caughtUp = now.getTime() - CURSOR_OVERLAP_MS;
+        const until = new Date(
+          seenUntil ? Math.min(new Date(seenUntil).getTime(), caughtUp) : caughtUp,
+        );
+        return tx`
+          UPDATE automations
+          SET event_cursor_at = GREATEST(COALESCE(event_cursor_at, ${now}), ${until})
+          WHERE id = ${row.id}
+        `;
+      };
+
       const [message] = await tx`
         SELECT m.id, m.from_name AS "fromName", m.from_address AS "fromAddress",
                m.subject, COALESCE(m.released_at, m.created_at) AS "receivedAt"
@@ -384,11 +408,7 @@ export async function claimNextEventRun(sql, now, report) {
         LIMIT 1
       `;
       if (!message) {
-        await tx`
-          UPDATE automations
-          SET event_cursor_at = GREATEST(COALESCE(event_cursor_at, ${now}), ${now})
-          WHERE id = ${row.id}
-        `;
+        await advanceCursor();
         continue;
       }
 
@@ -400,12 +420,8 @@ export async function claimNextEventRun(sql, now, report) {
       `;
       if (!recorded) continue;
 
+      await advanceCursor(message.receivedAt);
       const [run] = await tx`
-        WITH touch AS (
-          UPDATE automations
-          SET event_cursor_at = GREATEST(COALESCE(event_cursor_at, ${now}), ${now})
-          WHERE id = ${row.id}
-        )
         INSERT INTO automation_runs (automation_id, user_id, trigger)
         VALUES (${row.id}, ${row.userId}, 'event')
         RETURNING id
@@ -426,7 +442,8 @@ export async function claimNextEventRun(sql, now, report) {
           userId: row.userId,
           email: row.email,
           handler: row.handler,
-          instruction: buildEventInstruction(row.instruction, {
+          instruction: row.instruction,
+          eventData: emailEventData({
             id: String(message.id),
             fromName: message.fromName,
             fromAddress: message.fromAddress,

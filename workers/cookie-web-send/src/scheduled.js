@@ -612,10 +612,13 @@ async function mapWithConcurrency(items, concurrency, operation) {
  */
 async function sweepResolvedState(sql, services, blobDeleteBudget) {
   try {
+    // A send that failed has no sent_at. It is kept from when it was last due,
+    // not from when it was written: one scheduled more than the retention ahead
+    // would otherwise go in the flush that failed it, before anyone saw it.
     await sql`
       DELETE FROM scheduled_sends
       WHERE status IN ('sent', 'failed')
-        AND COALESCE(sent_at, created_at) < now() - make_interval(days => ${RESOLVED_STATE_RETENTION_DAYS})
+        AND COALESCE(sent_at, GREATEST(created_at, scheduled_for, retry_at)) < now() - make_interval(days => ${RESOLVED_STATE_RETENTION_DAYS})
     `;
     await sql`DELETE FROM message_read_receipts WHERE expires_at < now()`;
   } catch (err) {

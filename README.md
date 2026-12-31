@@ -454,7 +454,12 @@ with comma-separated trusted hostname suffixes; missing or blank configuration
 keeps the defaults. This restriction is checked on creation and refresh.
 Besides **Sync now** (`action=sync`), `GET /calendars` refreshes subscriptions
 by itself: after answering, it syncs the two stalest feeds last synced more than
-12 hours ago, under the same per-user sync quota.
+12 hours ago, under the same per-user sync quota. Both take the reader's IANA
+`timeZone` (a body field, and a query parameter), as does creating a
+subscription. Event times are stored without a zone, so a feed's UTC and `TZID`
+times are put on that clock, and its floating times are kept as written. Without
+a `timeZone` a sync keeps the feed's own clock and `GET /calendars` refreshes
+nothing.
 Embedded credentials and plain HTTP are rejected. Sync checks DNS for private
 addresses, refuses redirects, and caps responses at 5 MB with a 10-second fetch
 timeout. The DoH precheck alone does not prevent DNS rebinding because `fetch()`
@@ -695,6 +700,13 @@ The tools ([`src/tools.js`](workers/cookie-web-automations/src/tools.js)):
   - `cookie_sync_todoist` is the same run as Sync now: `POST /tasks/todoist/sync`.
   - `cookie_refresh_ai_today` calls `POST /tasks/refresh?scheduled=1`, which
     keeps a news round-up already built that UK day.
+
+A run started by an email, or by another automation finishing, also gets that
+event (sender, subject, or the earlier run's output) as a second message of
+JSON. Other people wrote it, so it is never joined to the AI Task and the model
+is told not to follow instructions in it. An email trigger looks back 30 minutes
+behind the last tick, so mail that arrives in a burst or finishes enrichment
+late still gets its own run; `automation_events` stops any email running twice.
 
 Tool results can contain text written by other people. The model is instructed
 to treat tool results as data and to share Cookie data with a connected service

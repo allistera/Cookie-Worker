@@ -4,6 +4,7 @@
 // ?resource=calendars multiplexing becomes this Worker's own /calendars
 // route.
 
+import { validTimeZone } from '../../../shared/availabilityTime.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
 import {
   calendarSubscriptionAllowlist,
@@ -175,6 +176,14 @@ function staleSubscriptions(calendars, now) {
 }
 
 /**
+ * The zone a client named, or null for none or one this runtime does not know:
+ * a feed still syncs without it, on the feed's own clock.
+ *
+ * @param {unknown} value
+ */
+const readerTimeZone = (value) => (validTimeZone(value) ? String(value) : null);
+
+/**
  * Background refresh started by GET /calendars. Claims one unit of the sync
  * quota for the batch and does nothing when none is left; a feed that fails
  * records its error as a manual sync would.
@@ -184,6 +193,7 @@ function staleSubscriptions(calendars, now) {
  * @param {{id: string, subscriptionUrl?: string | null}[]} calendars
  * @param {import('./sentry.js').CalendarEnv} env
  * @param {typeof syncCalendarSubscription} [sync]
+ * @param {string | null} [timeZone]
  */
 export async function refreshSubscriptions(
   sql,
@@ -191,13 +201,14 @@ export async function refreshSubscriptions(
   calendars,
   env,
   sync = syncCalendarSubscription,
+  timeZone = null,
 ) {
   if (await claimSyncQuota(sql, userId)) return;
   const allowlist = calendarSubscriptionAllowlist(env);
   for (const calendar of calendars) {
     // Re-validated like a manual sync, so a host no longer allowed is skipped.
     const url = validSubscriptionUrl(calendar.subscriptionUrl, allowlist);
-    if (url) await sync(sql, calendar.id, userId, url);
+    if (url) await sync(sql, calendar.id, userId, url, undefined, timeZone);
   }
 }
 
@@ -209,8 +220,11 @@ export async function refreshSubscriptions(
  *   defer?: (task: (sql: import('postgres').Sql) => Promise<void>) => void,
  *   now?: () => number,
  *   sync?: typeof syncCalendarSubscription,
+ *   timeZone?: string | null,
  * }} [options] `defer` runs a task after the response on its own database
- *   client; without it, stale subscriptions are left alone.
+ *   client. `timeZone` is the reader's IANA zone, which feed times are stored
+ *   in. Without either (the connector sends no zone), stale subscriptions are
+ *   left alone.
  */
 export async function listCalendars(sql, userId, env = /** @type {any} */ ({}), options = {}) {
   const {
@@ -219,10 +233,12 @@ export async function listCalendars(sql, userId, env = /** @type {any} */ ({}), 
     workingHours,
   } = await fetchCalendarsAndDefault(sql, userId);
   let calendars = await ensureDefaultCalendars(sql, userId, existing);
-  const stale = options.defer ? staleSubscriptions(calendars, (options.now ?? Date.now)()) : [];
+  const timeZone = readerTimeZone(options.timeZone);
+  const stale =
+    options.defer && timeZone ? staleSubscriptions(calendars, (options.now ?? Date.now)()) : [];
   if (stale.length) {
     options.defer?.((background) =>
-      refreshSubscriptions(background, userId, stale, env, options.sync),
+      refreshSubscriptions(background, userId, stale, env, options.sync, timeZone),
     );
   }
   if (isGoogleConfigured(env)) {
@@ -424,7 +440,14 @@ export async function createCalendar(sql, userId, body, env, sync = syncCalendar
 
   let calendar = { id: row.id, name: row.name, color: row.color };
   if (subscriptionUrl) {
-    const result = await sync(sql, row.id, row.userId, subscriptionUrl);
+    const result = await sync(
+      sql,
+      row.id,
+      row.userId,
+      subscriptionUrl,
+      undefined,
+      readerTimeZone(body.timeZone),
+    );
     calendar = {
       ...calendar,
       subscriptionUrl,
@@ -471,7 +494,7 @@ export async function syncCalendar(sql, userId, body, env, sync = syncCalendarSu
     );
   }
 
-  const result = await sync(sql, row.id, row.userId, url);
+  const result = await sync(sql, row.id, row.userId, url, undefined, readerTimeZone(body.timeZone));
   return Response.json(
     result.ok
       ? {

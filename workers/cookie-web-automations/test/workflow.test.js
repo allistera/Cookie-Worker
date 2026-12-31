@@ -237,7 +237,8 @@ describe('executeWorkflowRun', () => {
         chainDepth: 1,
         automation: expect.objectContaining({
           id: childId,
-          instruction: expect.stringContaining('Report data'),
+          instruction: 'Notify owner.',
+          eventData: expect.objectContaining({ output: 'Report data' }),
         }),
       }),
     });

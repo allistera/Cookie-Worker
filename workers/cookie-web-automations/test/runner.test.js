@@ -771,14 +771,16 @@ describe('executeRun', () => {
       model: 'gpt-6-luna',
     });
     expect(model.requests).toHaveLength(2);
-    expect(taskOf(model.requests[1])).toContain(
-      'Trigger event: automation “Extract invoice” finished successfully.',
-    );
-    expect(taskOf(model.requests[1])).toContain('Extracted invoice #99 (£750).');
-    expect(taskOf(model.requests[1])).toContain('Supplier: Acme Ltd');
-    expect(taskOf(model.requests[1])).toContain(
+    expect(taskOf(model.requests[1])).toBe(
       'Create a high-priority task for the extracted invoice.',
     );
+    const [, json] = model.requests[1].body.input[2].content.split('\n');
+    expect(JSON.parse(json)).toEqual({
+      event: 'automation_succeeded',
+      automationName: 'Extract invoice',
+      summary: 'Extracted invoice #99 (£750).',
+      output: 'Supplier: Acme Ltd\nAmount: £750',
+    });
   });
 
   test('dispatches chained automations via AUTOMATION_WORKFLOW when bound', async () => {

@@ -59,7 +59,8 @@ describe.skipIf(!hasTestDatabase())('automation event triggers migration on Post
     const first = await claimNextEventRun(sql, now, () => undefined);
     expect(first).not.toBeNull();
     expect(first?.automation.id).toBe(automation.id);
-    expect(first?.automation.instruction).toContain('Invoice #101');
+    expect(first?.automation.instruction).toBe('Extract the invoice details.');
+    expect(first?.automation.eventData).toMatchObject({ subject: 'Invoice #101' });
 
     // Second claim must not re-fire on the same email.
     await sql`UPDATE automation_runs SET status = 'succeeded' WHERE id = ${first?.runId}`;

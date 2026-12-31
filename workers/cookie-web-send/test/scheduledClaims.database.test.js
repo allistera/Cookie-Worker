@@ -13,6 +13,7 @@ import {
   cancelScheduledSend,
   createScheduledSend,
   flushDueScheduledSends,
+  handleFlush,
 } from '../src/scheduled.js';
 
 const ALICE = '11111111-1111-4111-8111-111111111111';
@@ -425,6 +426,19 @@ describe.skipIf(!hasTestDatabase())('scheduled-send claims on PostgreSQL', () =>
       await other.end();
     }
     expect((await state(id)).status).toBe('sent');
+  });
+
+  it('keeps a failed send for 30 days after it was due, however early it was scheduled', async () => {
+    const recent = await due(ALICE, 'Failed yesterday');
+    const old = await due(ALICE, 'Failed long ago');
+    await sql`UPDATE scheduled_sends SET status = 'failed', created_at = now() - interval '60 days'`;
+    await sql`UPDATE scheduled_sends SET scheduled_for = now() - interval '1 day'
+      WHERE id = ${recent}`;
+    await sql`UPDATE scheduled_sends SET scheduled_for = now() - interval '31 days'
+      WHERE id = ${old}`;
+    expect((await handleFlush(sql, services())).status).toBe(200);
+    const left = await sql`SELECT id FROM scheduled_sends`;
+    expect(left.map((row) => String(row.id))).toEqual([recent]);
   });
 
   it('cancels a pending row, which no flush then claims', async () => {

@@ -79,8 +79,15 @@ export const documentsSearch = object({ documents: z.array(documentSummary) });
 /** POST /documents with kind 'document' (201). */
 export const documentCreated = object({ document: fullDocument });
 
-/** PATCH /documents for a document. */
-export const documentUpdated = object({ document: updatedDocument });
+/**
+ * PATCH /documents for a document. `previousUpdatedAt` is the updated_at the
+ * write replaced: a client holding any other version has stale content, even
+ * though its own PATCH (a star or a move, sent without updatedAt) succeeded.
+ */
+export const documentUpdated = object({
+  document: updatedDocument,
+  previousUpdatedAt: timestamp,
+});
 
 /** PATCH /documents body for a document (no `kind`). */
 export const documentUpdateRequest = object({

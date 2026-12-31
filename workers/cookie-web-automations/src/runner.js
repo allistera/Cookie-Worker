@@ -13,10 +13,10 @@
 import { configureOpenAi } from '../../../shared/openai.js';
 import { resolveModel, runAgent } from './agent.js';
 import {
-  buildChainInstruction,
-  buildEventInstruction,
+  chainEventData,
   claimChainedRuns,
   claimNextEventRun,
+  emailEventData,
   findSampleChainRun,
   findSampleEventEmail,
   listChainedAutomations,
@@ -56,7 +56,7 @@ const MAX_INPUT_INSTRUCTION_LENGTH = 4000;
  * @typedef {{
  *   id: string, name?: string, userId: string, email: string, dueAt?: Date | string, handler: string, instruction: string,
  *   trigger: unknown, runTrigger?: 'schedule' | 'manual' | 'event' | 'dry_run',
- *   triggerInput?: Record<string, unknown>,
+ *   triggerInput?: Record<string, unknown>, eventData?: Record<string, unknown>,
  *   mcpServers?: unknown, useCookieMcp?: boolean,
  * }} RunnableAutomation
  * @typedef {{
@@ -196,6 +196,7 @@ function workflowParams(automation, runId, now, chainDepth = 0) {
       trigger: automation.trigger,
       ...(automation.runTrigger ? { runTrigger: automation.runTrigger } : {}),
       ...(automation.triggerInput ? { triggerInput: automation.triggerInput } : {}),
+      ...(automation.eventData ? { eventData: automation.eventData } : {}),
       mcpServers: automation.mcpServers,
       useCookieMcp: automation.useCookieMcp,
       ...(automation.dueAt
@@ -332,6 +333,7 @@ export async function executeRun(sql, env, automation, runId, now, report, chain
     serverNames = mcp.servers;
     const answer = await runAgent({
       instruction,
+      eventData: automation.eventData,
       context: {
         sql,
         services: env,
@@ -412,7 +414,7 @@ export async function executeDryRun(sql, env, automation, now, report) {
   const started = Date.now();
   let output = '';
   let usedModel = resolveModel(env.OPENAI_AUTOMATION_MODEL);
-  let effectiveInstruction = String(automation.instruction ?? '').trim();
+  const instruction = String(automation.instruction ?? '').trim();
   /** @type {string | undefined} */
   let timeZone;
   /** @type {string[]} */
@@ -421,6 +423,8 @@ export async function executeDryRun(sql, env, automation, now, report) {
   const logs = [];
   /** @type {import('./tools.js').PlannedAction[]} */
   const plannedActions = [];
+  /** @type {Record<string, unknown> | undefined} */
+  let eventData;
   /** @type {{messageId: string, from: string, subject: string, receivedAt: string} | null | undefined} */
   let sampleEvent;
   /** @type {{automationName: string, summary: string, finishedAt: string} | null | undefined} */
@@ -429,7 +433,6 @@ export async function executeDryRun(sql, env, automation, now, report) {
   let chainedAutomations = [];
 
   try {
-    let instruction = effectiveInstruction;
     if (!instruction) {
       throw new RunError('This automation has no AI Task. Add one in its settings.');
     }
@@ -459,7 +462,7 @@ export async function executeDryRun(sql, env, automation, now, report) {
           summary: source.lastRun.summary,
           finishedAt: source.lastRun.finishedAt,
         };
-        instruction = buildChainInstruction(instruction, {
+        eventData = chainEventData({
           automationName: source.automationName,
           summary: source.lastRun.summary,
           output: source.lastRun.output,
@@ -470,20 +473,19 @@ export async function executeDryRun(sql, env, automation, now, report) {
           summary: '',
           finishedAt: '',
         };
-        instruction = buildChainInstruction(instruction, {
+        eventData = chainEventData({
           automationName: source.automationName,
           summary: 'No previous successful run yet (dry-run preview).',
           output: '',
         });
       }
-      effectiveInstruction = instruction;
     } else if (isEventTrigger(normalized)) {
       const sample = await findSampleEventEmail(sql, automation.userId, normalized, now);
       if (!sample) {
         const inputs = buildRunInputs(automation, {
           trigger: 'dry_run',
           timeZone,
-          instruction: effectiveInstruction,
+          instruction,
         });
         return {
           status: 'succeeded',
@@ -509,8 +511,7 @@ export async function executeDryRun(sql, env, automation, now, report) {
         subject: sample.subject?.trim() || '(no subject)',
         receivedAt: sample.receivedAt ? new Date(sample.receivedAt).toISOString() : '',
       };
-      instruction = buildEventInstruction(instruction, sample);
-      effectiveInstruction = instruction;
+      eventData = emailEventData(sample);
     }
 
     const mcp = await loadMcpTools(
@@ -524,6 +525,7 @@ export async function executeDryRun(sql, env, automation, now, report) {
     serverNames = mcp.servers;
     const answer = await runAgent({
       instruction,
+      eventData,
       context: {
         sql,
         services: env,
@@ -569,7 +571,7 @@ export async function executeDryRun(sql, env, automation, now, report) {
   const inputs = buildRunInputs(automation, {
     trigger: 'dry_run',
     timeZone,
-    instruction: effectiveInstruction,
+    instruction,
     event: dryRunEvent,
     serverNames,
   });

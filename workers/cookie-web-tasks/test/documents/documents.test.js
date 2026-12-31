@@ -597,6 +597,82 @@ describe('PATCH /documents', () => {
     expect(sql.calls[2].text).toContain('updated_at = now()');
   });
 
+  it('writes blocks sent without tabs into the first root tab, leaving the others alone', async () => {
+    const root = { id: 'main', parentId: null, title: 'Main', blocks: [] };
+    const child = {
+      id: 'child',
+      parentId: 'main',
+      title: 'Child',
+      blocks: [{ type: 'paragraph', data: { text: 'Untouched' } }],
+    };
+    const blocks = [{ type: 'paragraph', data: { text: 'From the connector' } }];
+    const sql = createMockSql([
+      // The child is listed first: the root is found by its parent, not its place.
+      [{ content_source: 'you', title: 'Notes', blocks: [], tabs: [child, root] }],
+      [{ id: DOC_ID, title: 'Notes', folder_id: null }],
+    ]);
+    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, blocks }, deps());
+
+    expect(response.status).toBe(200);
+    const updates = setArgument(sql);
+    expect(updates.tabs).toEqual({ __json: [child, { ...root, blocks }] });
+    expect(updates.blocks).toEqual({ __json: blocks });
+    expect(updates.content_text).toContain('From the connector');
+    expect(updates.content_text).toContain('Untouched');
+  });
+
+  it('repairs a first tab that fell behind the same blocks', async () => {
+    const blocks = [{ type: 'paragraph', data: { text: 'Sent before' } }];
+    const tab = { id: 'main', parentId: null, title: 'Main', blocks: [] };
+    const sql = createMockSql([
+      [{ content_source: 'you', title: 'Notes', blocks, tabs: [tab] }],
+      [{ id: DOC_ID, title: 'Notes', folder_id: null }],
+    ]);
+    await updateDocument(sql, USER_ID, { id: DOC_ID, blocks }, deps());
+    expect(setArgument(sql).tabs).toEqual({ __json: [{ ...tab, blocks }] });
+  });
+
+  it('keeps the tabs a body sends alongside its blocks', async () => {
+    const blocks = [{ type: 'paragraph', data: { text: 'New' } }];
+    const sql = createMockSql([
+      [
+        {
+          content_source: 'you',
+          title: 'Notes',
+          blocks: [],
+          tabs: [{ id: 'main', parentId: null, title: 'Main', blocks: [] }],
+        },
+      ],
+      [{ id: DOC_ID, title: 'Notes', folder_id: null }],
+    ]);
+    await updateDocument(sql, USER_ID, { id: DOC_ID, blocks, tabs: [] }, deps());
+    expect(setArgument(sql).tabs).toEqual({ __json: [] });
+  });
+
+  it('answers with the version the write replaced', async () => {
+    const previous = '2026-08-10T10:00:00.123Z';
+    const next = '2026-08-10T11:00:00.456Z';
+    const sql = createMockSql([
+      [{ id: DOC_ID, starred: false, updated_at: new Date(previous) }],
+      [{ id: DOC_ID, starred: true, updated_at: new Date(next) }],
+    ]);
+    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, starred: true }, deps());
+    const body = await response.json();
+    expect(body.previousUpdatedAt).toBe(previous);
+    expect(body.document.updated_at).toBe(next);
+  });
+
+  it('answers a no-op with the version it left in place', async () => {
+    const current = '2026-08-10T10:00:00.123Z';
+    const sql = createMockSql([
+      [{ id: DOC_ID, starred: true, updated_at: new Date(current), fresh: true }],
+    ]);
+    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, starred: true }, deps());
+    const body = await response.json();
+    expect(body.previousUpdatedAt).toBe(current);
+    expect(body.document.updated_at).toBe(current);
+  });
+
   it('stores sanitised block HTML, whoever wrote it', async () => {
     const sql = createMockSql([
       [{ content_source: 'you', title: 'Notes', blocks: [] }],
