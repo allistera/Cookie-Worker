@@ -4,6 +4,7 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { insertMessage, insertThread, insertUser } from '../../../test/database/fixtures.js';
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
+import { deleteEvent } from '../../cookie-web-calendar/src/calendarEvents.js';
 import { deleteDocument } from '../src/documents/documents.js';
 import { restoreDocumentVersion } from '../src/documents/documentVersions.js';
 import { processObjectCleanup } from '../src/files/objectCleanup.js';
@@ -310,6 +311,86 @@ describe.skipIf(!hasTestDatabase())('restoring from the recycle bin', () => {
     expect((await sql`SELECT content_text FROM documents`)[0].content_text).toContain(
       'Book the ferry',
     );
+  });
+
+  // Each of these links is unique, so a restore cannot take it back from a row
+  // that was given it while the entry was in the bin.
+  describe('a link something else has taken since', () => {
+    /** @param {Record<string, any>} fields @returns {Promise<string>} */
+    async function event(fields) {
+      const [row] = await sql`INSERT INTO calendar_events ${sql({
+        user_id: OWNER,
+        title: 'Ferry',
+        event_date: '2026-04-05',
+        start_time: '10:15',
+        duration_minutes: 45,
+        ...fields,
+      })} RETURNING id`;
+      return row.id;
+    }
+    const calendar = async () =>
+      (
+        await sql`INSERT INTO calendars (user_id, name, color) VALUES (${OWNER}, 'Home', '#aabbcc') RETURNING id`
+      )[0].id;
+
+    it('leaves a commitment with the task made from it later', async () => {
+      const messageId = await insertMessage(sql, {
+        user_id: OWNER,
+        thread_id: await insertThread(sql, { user_id: OWNER }),
+      });
+      const [commitment] = await sql`
+        INSERT INTO commitments (user_id, message_id, quote)
+        VALUES (${OWNER}, ${messageId}, 'I will call') RETURNING id`;
+      const first = await task({ source_commitment_id: commitment.id });
+      await deleteTaskItem(sql, OWNER, { id: first }, {});
+      const second = await task({ source_commitment_id: commitment.id });
+
+      expect((await restore('task')).id).toBe(first);
+      expect(
+        await sql`SELECT id FROM task_items WHERE source_commitment_id = ${commitment.id}`,
+      ).toEqual([{ id: second }]);
+    });
+
+    it('leaves a line of a document with the event made from it later', async () => {
+      const [document] =
+        await sql`INSERT INTO documents (user_id, title) VALUES (${OWNER}, 'Day') RETURNING id`;
+      const line = {
+        calendar: await calendar(),
+        source_document_id: document.id,
+        source_block_id: 'b1',
+      };
+      const first = await event(line);
+      await deleteEvent(sql, OWNER, { id: first });
+      const second = await event(line);
+
+      expect((await restore('event')).id).toBe(first);
+      expect(
+        await sql`SELECT id, source_document_id, source_block_id FROM calendar_events ORDER BY source_block_id`,
+      ).toEqual([
+        { id: second, source_document_id: document.id, source_block_id: 'b1' },
+        { id: first, source_document_id: null, source_block_id: null },
+      ]);
+    });
+
+    it('leaves an invitation with the entry it was added as again', async () => {
+      const [invitation] = await sql`INSERT INTO calendar_invitations ${sql({
+        user_id: OWNER,
+        uid: 'ferry@example.com',
+        organizer_address: 'ferry@example.com',
+        title: 'Ferry',
+        start_at: past(),
+        end_at: future(),
+      })} RETURNING id`;
+      const entry = { calendar: await calendar(), invitation_id: invitation.id };
+      const first = await event(entry);
+      await deleteEvent(sql, OWNER, { id: first });
+      const second = await event(entry);
+
+      expect((await restore('event')).id).toBe(first);
+      expect(
+        await sql`SELECT id FROM calendar_events WHERE invitation_id = ${invitation.id}`,
+      ).toEqual([{ id: second }]);
+    });
   });
 
   describe('document versions', () => {

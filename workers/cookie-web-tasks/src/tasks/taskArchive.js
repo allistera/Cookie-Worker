@@ -193,9 +193,11 @@ export async function restoreTaskRows(tx, userId, saved, place) {
     SELECT id FROM documents
     WHERE user_id = ${userId} AND id = ANY(${idsIn(rows, 'source_document_id')}::uuid[])
   `;
+  // A commitment has one task at most, and may have been given another since.
   const commitments = await tx`
-    SELECT id FROM commitments
-    WHERE user_id = ${userId} AND id = ANY(${idsIn(rows, 'source_commitment_id')}::uuid[])
+    SELECT c.id FROM commitments c
+    WHERE c.user_id = ${userId} AND c.id = ANY(${idsIn(rows, 'source_commitment_id')}::uuid[])
+      AND NOT EXISTS (SELECT 1 FROM task_items t WHERE t.source_commitment_id = c.id)
   `;
   const sources = new Set([...documents, ...commitments].map((row) => String(row.id)));
   const placed = placeRows(
