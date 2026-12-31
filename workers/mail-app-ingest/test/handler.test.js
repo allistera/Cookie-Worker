@@ -548,6 +548,39 @@ describe('email handler', () => {
     expect(JSON.stringify(mockedConsoleLog().mock.calls)).not.toContain('POSTER-MARKER');
   });
 
+  // The connection can drop after the commit, so a failed store says nothing
+  // about whether the email, and its files, were kept.
+  test.each([
+    ['deletes the files of an email that was not stored', 'missing', 1],
+    ['keeps the files of an email that was stored after all', 'stored', 0],
+    ['keeps the files when the database cannot say', 'unreachable', 0],
+  ])('%s', async (_name, state, deletions) => {
+    const sql = sqlReturning();
+    sql.begin.mockRejectedValueOnce(new Error('connection closed'));
+    const store = sql.getMockImplementation();
+    sql.mockImplementation(async (/** @type {any} */ strings) => {
+      if (strings.join('?').includes('AS stored')) {
+        if (state === 'unreachable') throw new Error('still down');
+        return [{ stored: state === 'stored' }];
+      }
+      return store(strings);
+    });
+    sql.begin.mockImplementation(async (/** @type {any} */ callback) => callback(sql));
+    postgres.mockReturnValue(sql);
+    const FILES = { put: vi.fn(async () => undefined), delete: vi.fn(async () => undefined) };
+    const context = ctx();
+
+    await expect(
+      worker.email(fakeMessage(attachmentFixture), env({ FILES }), context),
+    ).rejects.toThrow('connection closed');
+    await Promise.allSettled(
+      context.waitUntil.mock.calls.map((/** @type {any[]} */ [promise]) => promise),
+    );
+
+    expect(FILES.put).toHaveBeenCalledOnce();
+    expect(FILES.delete).toHaveBeenCalledTimes(deletions);
+  });
+
   test('does not log bodies or connection strings on failure', async () => {
     postgres.mockImplementation(() => {
       throw new Error('bad postgres://user:pass@example/db');

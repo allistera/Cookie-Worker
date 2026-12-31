@@ -1,5 +1,6 @@
 import { applyLabelRules } from './rules.js';
 import { PROMPT_VERSION } from './enrich.js';
+import { sentCopyMessageId } from '../../../shared/sentCopyMessageId.js';
 
 // jsonb writes use tx.json(value), never JSON.stringify(value) bound with a
 // trailing ::jsonb cast: postgres.js sends an already-stringified parameter
@@ -35,6 +36,26 @@ export async function emailAlreadyStored(sql, messageId, ownerEmail) {
 }
 
 /**
+ * Whether a stored email holds any of these uploaded files. A store whose
+ * connection dropped may still be committing, so this waits for the lock that
+ * storeEmail holds until its transaction ends.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string[]} objectKeys
+ * @returns {Promise<boolean>}
+ */
+export async function attachmentsStored(sql, userId, objectKeys) {
+  return sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 0))`;
+    const [row] = await tx`
+      SELECT EXISTS (SELECT 1 FROM attachments WHERE blob_url = ANY(${objectKeys})) AS stored
+    `;
+    return Boolean(row.stored);
+  });
+}
+
+/**
  * @param {import('postgres').Sql} sql
  * @param {any} record
  * @param {string} userId the mailbox owner, as emailAlreadyStored resolved it
@@ -44,6 +65,9 @@ export async function storeEmail(sql, record, userId) {
   const messageUuid = crypto.randomUUID();
   const threadUuid = crypto.randomUUID();
   const sentAt = record.sentAt.toISOString();
+  // A reply names mail sent from Cookie by its real Message-ID, which the sent
+  // copy is not stored under.
+  const references = [...record.references, ...record.references.map(sentCopyMessageId)];
 
   /** @type {boolean} */
   let inserted = false;
@@ -68,7 +92,7 @@ export async function storeEmail(sql, record, userId) {
           SELECT messages.thread_id
           FROM messages
           WHERE messages.user_id = ${userId}
-            AND messages.message_id = ANY(${record.references})
+            AND messages.message_id = ANY(${references})
           ORDER BY messages.sent_at DESC
           LIMIT 1
         ) AS thread_id

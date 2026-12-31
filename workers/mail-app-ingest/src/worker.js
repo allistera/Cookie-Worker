@@ -35,7 +35,7 @@ import {
   isTransientForwardError,
   redact,
 } from './sentry.js';
-import { emailAlreadyStored, storeEmail } from './store.js';
+import { attachmentsStored, emailAlreadyStored, storeEmail } from './store.js';
 
 import { configureOpenAi } from '../../../shared/openai.js';
 import { withResolvedSecrets } from '../../../shared/secrets.js';
@@ -257,14 +257,21 @@ const worker = {
               captureHandledException('store_late', lateErr, [connectionString], {
                 message_id: lateRecord.messageId,
               });
-              await discardUploadedAttachments(lateAttachments, env, lateRecord.messageId);
+              await discardUnstoredAttachments(
+                lateAttachments,
+                env,
+                lateUserId,
+                lateRecord.messageId,
+              );
             })
             .finally(() => endSql(lateSql)),
         );
       } else if (uploaded?.attachments.length) {
-        await discardUploadedAttachments(uploaded.attachments, env, record?.messageId);
+        ctx.waitUntil(
+          discardUnstoredAttachments(uploaded.attachments, env, ownerUserId, record?.messageId),
+        );
       }
-      // Storage did not commit. Accepting (and forwarding) would drop the
+      // Storage did not commit, as far as this delivery can tell. Accepting (and forwarding) would drop the
       // message from Cookie with no MTA retry. Idempotent store makes a
       // retry safe, including when a timed-out write later commits via
       // waitUntil.
@@ -565,6 +572,40 @@ async function pushEnrichedEmailPing(sql, env, messageUuid) {
       }),
     );
   }
+}
+
+/**
+ * After a failed store. The connection can drop once the email has committed,
+ * so its files go only when the database confirms that no email holds them.
+ * When it cannot say, they stay: an unused file costs less than a lost one.
+ *
+ * @param {{blob_url?: string | null}[]} attachments
+ * @param {import('./sentry.js').IngestEnv} env
+ * @param {string | null} userId
+ * @param {string | undefined} messageId
+ */
+async function discardUnstoredAttachments(attachments, env, userId, messageId) {
+  const keys = attachments.flatMap(({ blob_url: key }) => (key ? [key] : []));
+  if (!keys.length || !userId) return;
+  /** @type {import('postgres').Sql | null} */
+  let sql = null;
+  try {
+    sql = createSql(env.HYPERDRIVE.connectionString);
+    if (await attachmentsStored(sql, userId, keys)) return;
+  } catch (error) {
+    console.log(
+      JSON.stringify({
+        event: 'attachment_blobs_kept',
+        count: keys.length,
+        message_id: messageId,
+        error: redact(error, env.HYPERDRIVE.connectionString),
+      }),
+    );
+    return;
+  } finally {
+    if (sql) await endSql(sql);
+  }
+  await discardUploadedAttachments(attachments, env, messageId);
 }
 
 /**
