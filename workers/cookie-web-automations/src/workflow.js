@@ -13,7 +13,7 @@ import { configureOpenAi } from '../../../shared/openai.js';
 import { resolveSecrets } from '../../../shared/secrets.js';
 import { isInterrupted, resolveModel, runAgent } from './agent.js';
 import { RunError } from './jobTools.js';
-import { loadMcpTools } from './mcpTools.js';
+import { loadMcpTools, mcpServerOf } from './mcpTools.js';
 import { buildRunInputs, dispatchChainedRuns, settleRun } from './runner.js';
 import { normalizeTrigger } from './schedule.js';
 import { captureHandledException } from './sentry.js';
@@ -164,17 +164,17 @@ export async function executeWorkflowRun(payload, env, step, deps = {}) {
           step.do(`tool-${stepIndex}-${callIndex}-${call.name}`, TOOL_STEP_RETRY, async () => {
             const sql = openSql(env.HYPERDRIVE.connectionString);
             try {
-              const needsExternalMcp = String(call?.name ?? '').includes('__');
-              const mcp = needsExternalMcp
+              const serverId = mcpServerOf(call?.name, automation.mcpServers);
+              const mcp = serverId
                 ? await loadMcpTools(
                     sql,
                     automation.userId,
-                    automation.mcpServers,
+                    [serverId],
                     env.MCP_TOKEN_ENCRYPTION_KEY,
                     now,
                     env.publicRequest,
                   )
-                : { tools: [], servers: prepared.servers };
+                : { tools: [] };
               return await callTool(
                 call,
                 {
@@ -185,7 +185,7 @@ export async function executeWorkflowRun(payload, env, step, deps = {}) {
                   now,
                   useCookieMcp: automation.useCookieMcp,
                   mcpTools: mcp.tools,
-                  mcpServers: mcp.servers,
+                  mcpServers: prepared.servers,
                 },
                 report,
               );

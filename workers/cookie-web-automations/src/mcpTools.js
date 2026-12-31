@@ -25,6 +25,21 @@ const MAX_DESCRIPTION_LENGTH = 1000;
  */
 
 /**
+ * The one of `serverIds` that a tool the model called belongs to, or null for
+ * Cookie's own tools and for a server the automation may not use. A call needs
+ * no other server, so one that is down cannot fail another's tools.
+ *
+ * @param {unknown} toolName
+ * @param {unknown} serverIds
+ * @returns {string | null}
+ */
+export function mcpServerOf(toolName, serverIds) {
+  const name = String(toolName ?? '');
+  const id = name.slice(0, Math.max(name.indexOf('__'), 0));
+  return id && Array.isArray(serverIds) && serverIds.includes(id) ? id : null;
+}
+
+/**
  * Opens the person's connection to each server and lists its tools. Throws
  * RunError, with words for the run's summary, when a server the automation
  * names is not connected or cannot be reached: a task that counts on those

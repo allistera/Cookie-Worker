@@ -1,8 +1,15 @@
 import postgres from 'postgres';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { insertUser } from '../../../test/database/fixtures.js';
-import { createFeed, deleteFeed, listFeedItems, listFeeds, updateFeedItem } from '../src/feeds.js';
+import {
+  createFeed,
+  deleteFeed,
+  listFeedItems,
+  listFeeds,
+  refreshDueFeeds,
+  updateFeedItem,
+} from '../src/feeds.js';
 
 describe.skipIf(!hasTestDatabase())('RSS feeds on PostgreSQL', () => {
   const owner = crypto.randomUUID();
@@ -76,5 +83,74 @@ describe.skipIf(!hasTestDatabase())('RSS feeds on PostgreSQL', () => {
     expect(
       (await (await listFeedItems(sql, owner, new URLSearchParams({ since }))).json()).items,
     ).toHaveLength(0);
+  });
+
+  describe('scheduled refresh', () => {
+    const env = () => /** @type {any} */ ({ HYPERDRIVE: { connectionString: db.url } });
+
+    /** @param {string} prefix @param {number} count @param {number} minutesAgo */
+    const follow = (prefix, count, minutesAgo) => sql`
+      INSERT INTO rss_feeds (user_id, url, title, last_fetched_at)
+      SELECT ${other}, 'https://' || ${prefix} || n || '.example/feed.xml', 'Feed ' || n,
+             now() - make_interval(mins => ${minutesAgo})
+      FROM generate_series(1, ${count}::int) AS n
+    `;
+    /** @param {(url: string) => void} [onFetch] */
+    const fetcher = (onFetch) =>
+      vi.fn(async (/** @type {string | URL} */ url) => {
+        onFetch?.(String(url));
+        return {
+          status: 200,
+          headers: new Headers(),
+          url: String(url),
+          body: new TextEncoder().encode(rss(new Date().toISOString())),
+          truncated: false,
+        };
+      });
+
+    beforeEach(async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      await sql`DELETE FROM rss_feeds`;
+    });
+
+    it('refreshes every due feed in one run, five at a time', async () => {
+      // Fetched during the last half-hourly run, a little after it began.
+      await follow('due', 100, 29);
+      await follow('fresh', 3, 10);
+      let running = 0;
+      let most = 0;
+      const answer = fetcher();
+      const fetchHttps = vi.fn(async (/** @type {string | URL} */ url) => {
+        running += 1;
+        most = Math.max(most, running);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        running -= 1;
+        return answer(url);
+      });
+
+      await expect(refreshDueFeeds(env(), { fetchHttps })).resolves.toEqual({
+        attempted: 100,
+        succeeded: 100,
+        failed: 0,
+      });
+      expect(most).toBe(5);
+      expect(fetchHttps.mock.calls.some(([url]) => String(url).includes('fresh'))).toBe(false);
+      await expect(refreshDueFeeds(env(), { fetchHttps })).resolves.toMatchObject({ attempted: 0 });
+    });
+
+    it('starts no more feeds once its time is up, and leaves the rest due', async () => {
+      await follow('slow', 12, 60);
+      let clock = 0;
+      const fetchHttps = fetcher(() => {
+        clock += 3 * 60_000;
+      });
+
+      const first = await refreshDueFeeds(env(), { fetchHttps, now: () => clock });
+      expect(first.attempted).toBeGreaterThan(0);
+      expect(first.attempted).toBeLessThan(12);
+
+      const rest = await refreshDueFeeds(env(), { fetchHttps: fetcher() });
+      expect(rest.attempted).toBe(12 - first.attempted);
+    });
   });
 });
