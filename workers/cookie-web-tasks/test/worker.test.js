@@ -117,7 +117,7 @@ describe('routing — /tasks', () => {
     const response = await worker.fetch(request('/tasks'), env, ctx);
     expect(response.status).toBe(200);
     const body = await response.json();
-    expect(body).toEqual({ tasks: [], digest: null, news: null });
+    expect(body).toEqual({ tasks: [], digest: null, news: null, live: { codes: [], mail: [] } });
   });
 
   test('POST /tasks dispatches to postTasks', async () => {
