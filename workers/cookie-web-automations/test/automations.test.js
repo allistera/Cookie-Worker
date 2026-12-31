@@ -818,7 +818,9 @@ describe('dryRunAutomation', () => {
         },
       },
     });
-    expect(model.requests[0].body.input[1].content).toContain('Invoice #99 for £750');
+    const [, task, event] = model.requests[0].body.input;
+    expect(task.content).toBe('If the invoice exceeds £500, create a high-priority task.');
+    expect(event.content).toContain('Invoice #99 for £750');
   });
 
   test('reports when no recent email matches an event trigger without calling the model', async () => {
@@ -924,7 +926,9 @@ describe('dryRunAutomation', () => {
         },
       },
     });
-    expect(model.requests[0].body.input[1].content).toContain('Extracted invoice #88 (£920).');
+    const [, task, event] = model.requests[0].body.input;
+    expect(task.content).toBe('Create a high-priority task when amount exceeds £500.');
+    expect(event.content).toContain('Extracted invoice #88 (£920).');
   });
 });
 

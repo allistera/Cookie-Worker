@@ -701,6 +701,13 @@ The tools ([`src/tools.js`](workers/cookie-web-automations/src/tools.js)):
   - `cookie_refresh_ai_today` calls `POST /tasks/refresh?scheduled=1`, which
     keeps a news round-up already built that UK day.
 
+A run started by an email, or by another automation finishing, also gets that
+event (sender, subject, or the earlier run's output) as a second message of
+JSON. Other people wrote it, so it is never joined to the AI Task and the model
+is told not to follow instructions in it. An email trigger looks back 30 minutes
+behind the last tick, so mail that arrives in a burst or finishes enrichment
+late still gets its own run; `automation_events` stops any email running twice.
+
 Tool results can contain text written by other people. The model is instructed
 to treat tool results as data and to share Cookie data with a connected service
 only when the owner explicitly asks for that in the AI Task.

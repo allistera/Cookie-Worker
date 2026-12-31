@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  buildChainInstruction,
-  buildEventInstruction,
+  chainEventData,
   claimChainedRuns,
   claimNextEventRun,
+  emailEventData,
   pruneOldEvents,
 } from '../src/eventTriggers.js';
 import {
@@ -58,26 +58,39 @@ describe('event triggers in schedule.js', () => {
   });
 });
 
-describe('buildEventInstruction', () => {
-  it('prepends email metadata before the user instruction', () => {
-    const text = buildEventInstruction('Extract the invoice and save it as a document.', {
-      id: 'msg-123',
-      fromName: 'Acme Billing',
-      fromAddress: 'billing@acme.example',
+describe('emailEventData', () => {
+  it('describes the email that started the run', () => {
+    expect(
+      emailEventData({
+        id: 'msg-123',
+        fromName: 'Acme Billing',
+        fromAddress: 'billing@acme.example',
+        subject: 'Invoice #42',
+        receivedAt: '2026-12-28T10:00:00.000Z',
+      }),
+    ).toEqual({
+      event: 'email_received',
+      messageId: 'msg-123',
+      from: 'Acme Billing <billing@acme.example>',
       subject: 'Invoice #42',
       receivedAt: '2026-12-28T10:00:00.000Z',
     });
-    expect(text).toContain('Trigger event: an email arrived.');
-    expect(text).toContain('Message ID: msg-123');
-    expect(text).toContain('From: Acme Billing <billing@acme.example>');
-    expect(text).toContain('Subject: Invoice #42');
-    expect(text).toContain('Received: 2026-12-28T10:00:00.000Z');
-    expect(text).toContain('Extract the invoice and save it as a document.');
+  });
+
+  it('caps what the sender controls', () => {
+    const data = emailEventData({
+      id: 'msg-123',
+      fromName: 'n'.repeat(5000),
+      fromAddress: 'a@example.com',
+      subject: 's'.repeat(5000),
+    });
+    expect(data.from).toHaveLength(500);
+    expect(data.subject).toHaveLength(500);
   });
 });
 
 describe('claimNextEventRun and pruneOldEvents', () => {
-  it('claims a matching email, records dedupe row, and returns enriched instruction', async () => {
+  it('claims a matching email, records dedupe row, and keeps the email apart from the instruction', async () => {
     const now = new Date('2026-12-28T11:00:00.000Z');
     const automationRow = {
       id: '11111111-1111-4111-8111-111111111111',
@@ -106,6 +119,7 @@ describe('claimNextEventRun and pruneOldEvents', () => {
       [automationRow],
       [messageRow],
       [{ event_key: messageRow.id }],
+      [], // the cursor
       [{ id: '44444444-4444-4444-8444-444444444444' }],
     ];
     /** @type {any} */
@@ -114,10 +128,14 @@ describe('claimNextEventRun and pruneOldEvents', () => {
 
     const claim = await claimNextEventRun(sql, now, vi.fn());
     expect(claim?.runId).toBe('44444444-4444-4444-8444-444444444444');
-    expect(claim?.automation.instruction).toContain(
-      'Message ID: 33333333-3333-4333-8333-333333333333',
-    );
-    expect(claim?.automation.instruction).toContain('Extract the invoice.');
+    expect(claim?.automation.instruction).toBe('Extract the invoice.');
+    expect(claim?.automation.eventData).toEqual({
+      event: 'email_received',
+      messageId: '33333333-3333-4333-8333-333333333333',
+      from: 'Acme <supplier@acme.example>',
+      subject: 'Monthly Invoice',
+      receivedAt: '2026-12-28T10:30:00.000Z',
+    });
   });
 
   it('prunes old automation_events rows', async () => {
@@ -156,16 +174,21 @@ describe('automation chaining triggers', () => {
     ).toThrow(TriggerError);
   });
 
-  it('prepends previous automation summary and output in buildChainInstruction', () => {
-    const text = buildChainInstruction('Send a summary notification.', {
+  it('describes the run before it in chainEventData, with its output capped', () => {
+    expect(
+      chainEventData({
+        automationName: 'Extract invoice',
+        summary: 'Extracted invoice #104.',
+        output: 'Total: £640',
+      }),
+    ).toEqual({
+      event: 'automation_succeeded',
       automationName: 'Extract invoice',
       summary: 'Extracted invoice #104.',
       output: 'Total: £640',
     });
-    expect(text).toContain('Trigger event: automation “Extract invoice” finished successfully.');
-    expect(text).toContain('Previous run summary: Extracted invoice #104.');
-    expect(text).toContain('Previous run output:\nTotal: £640');
-    expect(text).toContain('Send a summary notification.');
+    const long = chainEventData({ automationName: 'A', output: 'x'.repeat(5000) });
+    expect(long.output).toBe(`${'x'.repeat(2000)}\n[Output truncated.]`);
   });
 
   it('claims chained children with automation_events dedupe per parent run', async () => {
@@ -211,6 +234,7 @@ describe('automation chaining triggers', () => {
     );
     expect(claimed).toHaveLength(1);
     expect(claimed[0].runId).toBe('33333333-3333-4333-8333-333333333333');
-    expect(claimed[0].automation.instruction).toContain('Invoice total: £640');
+    expect(claimed[0].automation.instruction).toBe('Alert finance.');
+    expect(claimed[0].automation.eventData).toMatchObject({ output: 'Invoice total: £640' });
   });
 });

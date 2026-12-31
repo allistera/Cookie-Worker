@@ -129,6 +129,7 @@ export async function executeWorkflowRun(payload, env, step, deps = {}) {
       serverNames = prepared.servers;
       const answer = await runAgent({
         instruction: prepared.instruction,
+        eventData: automation.eventData,
         context: {
           sql: /** @type {any} */ (null),
           services: env,
