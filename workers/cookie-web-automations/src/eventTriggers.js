@@ -273,12 +273,12 @@ export async function findSampleEventEmail(sql, userId, trigger, now) {
       AND COALESCE(m.released_at, m.created_at) <= ${now}
       AND (
         ${fromPattern}::text IS NULL
-        OR m.from_address ILIKE ${fromPattern} ESCAPE '\'
-        OR COALESCE(m.from_name, '') ILIKE ${fromPattern} ESCAPE '\'
+        OR m.from_address ILIKE ${fromPattern}
+        OR COALESCE(m.from_name, '') ILIKE ${fromPattern}
       )
       AND (
         ${subjectPattern}::text IS NULL
-        OR COALESCE(m.subject, '') ILIKE ${subjectPattern} ESCAPE '\'
+        OR COALESCE(m.subject, '') ILIKE ${subjectPattern}
       )
       AND (
         ${labelFilter}::text IS NULL
@@ -385,12 +385,12 @@ export async function claimNextEventRun(sql, now, report) {
           AND COALESCE(m.released_at, m.created_at) <= ${now}
           AND (
             ${fromPattern}::text IS NULL
-            OR m.from_address ILIKE ${fromPattern} ESCAPE '\'
-            OR COALESCE(m.from_name, '') ILIKE ${fromPattern} ESCAPE '\'
+            OR m.from_address ILIKE ${fromPattern}
+            OR COALESCE(m.from_name, '') ILIKE ${fromPattern}
           )
           AND (
             ${subjectPattern}::text IS NULL
-            OR COALESCE(m.subject, '') ILIKE ${subjectPattern} ESCAPE '\'
+            OR COALESCE(m.subject, '') ILIKE ${subjectPattern}
           )
           AND (
             ${labelFilter}::text IS NULL

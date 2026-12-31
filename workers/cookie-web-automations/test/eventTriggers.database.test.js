@@ -2,7 +2,7 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { insertMessage, insertThread, insertUser } from '../../../test/database/fixtures.js';
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
-import { claimNextEventRun } from '../src/eventTriggers.js';
+import { claimNextEventRun, findSampleEventEmail } from '../src/eventTriggers.js';
 
 const USER = '11111111-1111-4111-8111-111111111111';
 const MINUTE = 60_000;
@@ -33,12 +33,12 @@ describe.skipIf(!hasTestDatabase())('email triggers on PostgreSQL', () => {
   /** @param {number} minutes */
   const at = (minutes) => new Date(start + minutes * MINUTE);
 
-  /** @param {Date} cursor */
-  async function automation(cursor) {
+  /** @param {Date} cursor @param {Record<string, string>} [filters] */
+  async function automation(cursor, filters = {}) {
     await sql`
       INSERT INTO automations (user_id, name, handler, instruction, trigger, event_cursor_at)
       VALUES (${USER}, 'Mail', 'agent', 'File it.',
-        ${sql.json({ type: 'event', event: 'email_received', timeZone: 'UTC' })}, ${cursor})`;
+        ${sql.json({ type: 'event', event: 'email_received', timeZone: 'UTC', ...filters })}, ${cursor})`;
   }
 
   /** @param {string} subject @param {Date} arrived */
@@ -82,6 +82,44 @@ describe.skipIf(!hasTestDatabase())('email triggers on PostgreSQL', () => {
     await sql`UPDATE message_ai SET status = 'completed' WHERE message_id = ${slow}`;
     expect(await tick(at(5))).toBe('Slow');
     expect(await tick(at(10))).toBeNull();
+  });
+
+  it.each([
+    ['100% off', '100% off today', '100 days off today'],
+    ['q3_report', 'The q3_report', 'The q3 report'],
+    ['a\\b', 'Path a\\b', 'Path ab'],
+  ])('matches a subject filter of %s as it was typed', async (filter, wanted, other) => {
+    await automation(at(-60), { subject: filter });
+    await mail(other, at(-59));
+    await mail(wanted, at(-58));
+    const sample = await findSampleEventEmail(
+      sql,
+      USER,
+      /** @type {any} */ ({ type: 'event', event: 'email_received', subject: filter }),
+      at(0),
+    );
+    expect(sample).toMatchObject({ subject: wanted });
+    expect(await tick(at(0))).toBe(wanted);
+    expect(await tick(at(5))).toBeNull();
+  });
+
+  it('matches a sender filter with an underscore as it was typed', async () => {
+    await automation(at(-60), { from: 'first_last@example.com' });
+    for (const [address, minutes] of /** @type {[string, number][]} */ ([
+      ['firstxlast@example.com', -59],
+      ['first_last@example.com', -58],
+    ])) {
+      await insertMessage(sql, {
+        user_id: USER,
+        thread_id: await insertThread(sql, { user_id: USER }),
+        subject: address,
+        from_address: address,
+        screening_status: 'allowed',
+        created_at: at(minutes),
+      });
+    }
+    expect(await tick(at(0))).toBe('first_last@example.com');
+    expect(await tick(at(5))).toBeNull();
   });
 
   it('never runs for mail that arrived before the automation was switched on', async () => {
