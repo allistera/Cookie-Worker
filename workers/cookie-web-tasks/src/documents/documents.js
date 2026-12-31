@@ -994,6 +994,13 @@ export async function deleteDocument(sql, userId, body, env = {}) {
               ),
               to_jsonb(r)
             FROM removed r
+            RETURNING id, original_id
+          ),
+          -- The versions wait in the bin with it (migration 0170).
+          kept AS (
+            UPDATE document_versions v SET document_id = NULL, recycle_bin_id = a.id
+            FROM archived a
+            WHERE v.document_id = a.original_id
           )
           SELECT id FROM removed
         `;

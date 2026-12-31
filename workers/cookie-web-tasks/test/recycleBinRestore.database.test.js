@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { insertMessage, insertThread, insertUser } from '../../../test/database/fixtures.js';
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { deleteDocument } from '../src/documents/documents.js';
+import { restoreDocumentVersion } from '../src/documents/documentVersions.js';
 import { processObjectCleanup } from '../src/files/objectCleanup.js';
 import {
   deleteRecycleBinItems,
@@ -32,7 +33,7 @@ describe.skipIf(!hasTestDatabase())('restoring from the recycle bin', () => {
     await db?.drop();
   });
   beforeEach(async () => {
-    await sql`TRUNCATE users, object_cleanup_jobs CASCADE`;
+    await sql`TRUNCATE users, object_cleanup_jobs, document_images CASCADE`;
     await insertUser(sql, { id: OWNER });
   });
 
@@ -309,6 +310,73 @@ describe.skipIf(!hasTestDatabase())('restoring from the recycle bin', () => {
     expect((await sql`SELECT content_text FROM documents`)[0].content_text).toContain(
       'Book the ferry',
     );
+  });
+
+  describe('document versions', () => {
+    const picture = `https://x.private.blob.vercel-storage.com/documents/${OWNER}/a.png`;
+    /** @returns {Promise<string>} */
+    async function documentWithVersions() {
+      const [document] = await sql`
+        INSERT INTO documents ${sql({ user_id: OWNER, title: 'Trip' })} RETURNING id`;
+      for (const [name, url] of [
+        ['Before the rewrite', picture],
+        [null, ''],
+      ]) {
+        await sql`INSERT INTO document_versions ${sql({
+          user_id: OWNER,
+          document_id: document.id,
+          title: 'Old trip',
+          emoji: '',
+          blocks: sql.json([{ type: 'image', data: { file: { url } } }]),
+          source: 'you',
+          name,
+          edited_at: past(),
+        })}`;
+      }
+      return document.id;
+    }
+    const versions = () => sql`SELECT * FROM document_versions ORDER BY id`;
+    const picturesInUse = () =>
+      sql`SELECT pathname FROM document_images WHERE unreferenced_at IS NULL`;
+
+    it('come back with the document, names and pictures included', async () => {
+      const id = await documentWithVersions();
+      const before = await versions();
+      expect(await picturesInUse()).toHaveLength(1);
+
+      await deleteDocument(sql, OWNER, { id }, {});
+      expect(await sql`SELECT 1 FROM documents`).toHaveLength(0);
+      expect(await picturesInUse()).toHaveLength(1);
+      await restore('document');
+
+      expect(await versions()).toEqual(before);
+      expect(await picturesInUse()).toHaveLength(1);
+    });
+
+    it('go when the document is deleted for good', async () => {
+      const id = await documentWithVersions();
+      await deleteDocument(sql, OWNER, { id }, {});
+      expect(await versions()).toHaveLength(2);
+      const [entry] = await sql`SELECT id FROM recycle_bin`;
+      await deleteRecycleBinItems(sql, OWNER, { type: 'document', id: entry.id }, {});
+      expect(await versions()).toHaveLength(0);
+      expect(await picturesInUse()).toHaveLength(0);
+    });
+
+    it('cannot be restored on their own while the document is in the bin', async () => {
+      const id = await documentWithVersions();
+      await deleteDocument(sql, OWNER, { id }, {});
+      const [version] = await versions();
+      const response = await restoreDocumentVersion(
+        sql,
+        OWNER,
+        { id: version.id },
+        /** @type {any} */ ({}),
+        {},
+      );
+      expect(response.status).toBe(404);
+      expect((await response.json()).error).toBe('Version not found');
+    });
   });
 
   describe('mail', () => {
