@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildDigest,
+  buildLiveCodes,
+  buildLiveMail,
   buildNews,
   deleteOwnedTask,
   digestMessageIds,
   fetchLatestSummaries,
+  fetchLiveCodeCandidates,
+  fetchLiveMail,
   fetchMessageStates,
   fetchOwnedTask,
   fetchTasks,
@@ -82,8 +86,137 @@ describe('fetchTasks', () => {
   it('excludes a task_item with no due date, and one already completed', () => {
     const sql = createMockSql();
     fetchTasks(sql, USER_ID, null);
+    expect(sql.calls[0].text).toContain("t.kind = 'task'");
     expect(sql.calls[0].text).toContain('t.due_date <= COALESCE(');
     expect(sql.calls[0].text).toContain('t.completed_at IS NULL');
+    expect(sql.calls[0].text).toContain("to_char(t.due_time, 'HH24:MI') AS due_time");
+    expect(sql.calls[0].text).toContain('t.duration_minutes');
+  });
+});
+
+describe('live signals', () => {
+  it('queries recent unread non-spam mail for live OTP codes even before AI enrichment finishes', () => {
+    const sql = createMockSql();
+    fetchLiveCodeCandidates(sql, USER_ID);
+    const query = sql.calls[0].text;
+    expect(query).toContain('m.is_unread');
+    expect(query).toContain('NOT m.is_deleted');
+    expect(query).toContain('NOT m.is_archived');
+    expect(query).toContain('NOT m.is_sent');
+    expect(query).toContain("m.screening_status = 'allowed'");
+    expect(query).toContain("COALESCE(ai.spam_verdict, 'inbox') <> 'spam'");
+    expect(query).not.toContain("ai.status = 'completed'");
+  });
+
+  it('extracts up to three live verification codes and skips unrelated mail', () => {
+    const codes = buildLiveCodes([
+      {
+        id: ID_A,
+        from_name: 'GitHub',
+        from_address: 'noreply@github.com',
+        subject: '482910 is your GitHub verification code',
+        body_text: 'Enter 482910 to sign in.',
+        created_at: '2026-08-03T12:00:00.000Z',
+        expiry_type: null,
+      },
+      {
+        id: ID_B,
+        from_name: 'Newsletter',
+        from_address: 'news@example.com',
+        subject: 'Weekly digest 2026',
+        body_text: 'Top stories this week.',
+        created_at: '2026-08-03T11:59:00.000Z',
+        expiry_type: null,
+      },
+      {
+        id: ID_C,
+        from_name: 'Linear',
+        from_address: 'auth@linear.app',
+        subject: 'Sign in to Linear',
+        body_text: 'Click the magic link to sign in.',
+        created_at: '2026-08-03T11:58:00.000Z',
+        expiry_type: 'code',
+      },
+    ]);
+    expect(codes).toEqual([
+      {
+        message_id: ID_A,
+        from_name: 'GitHub',
+        from_address: 'noreply@github.com',
+        subject: '482910 is your GitHub verification code',
+        code: '482910',
+        snippet: '',
+        received_at: '2026-08-03T12:00:00.000Z',
+      },
+      {
+        message_id: ID_C,
+        from_name: 'Linear',
+        from_address: 'auth@linear.app',
+        subject: 'Sign in to Linear',
+        code: null,
+        snippet: '',
+        received_at: '2026-08-03T11:58:00.000Z',
+      },
+    ]);
+  });
+
+  it('queries due follow-ups, woken snoozes and fresh unread important mail', () => {
+    const sql = createMockSql();
+    fetchLiveMail(sql, USER_ID);
+    const query = sql.calls[0].text;
+    expect(query).toContain('m.follow_up_at <= now()');
+    expect(query).toContain('m.scheduled_for <= now()');
+    expect(query).toContain("ai.priority = 'high'");
+    expect(query).toContain("lower(btrim(c.name)) = 'important'");
+    expect(query).toContain("COALESCE(m.rule_expiry_type, ai.expiry_type) IS DISTINCT FROM 'code'");
+  });
+
+  it('builds live mail items and excludes ids already surfaced as live codes', () => {
+    const items = buildLiveMail(
+      [
+        {
+          id: ID_A,
+          from_name: 'GitHub',
+          from_address: 'noreply@github.com',
+          subject: 'Verification code',
+          snippet: '482910',
+          sent_at: '2026-08-03T12:00:00.000Z',
+          reason: 'important',
+          is_unread: true,
+          is_sent: false,
+        },
+        {
+          id: ID_B,
+          from_name: 'Alex',
+          from_address: 'alex@example.com',
+          subject: 'Contract sign-off',
+          ai_preview: 'Needs approval before 4 pm.',
+          snippet: 'Hi...',
+          sent_at: '2026-08-03T11:50:00.000Z',
+          sort_at: '2026-08-03T11:50:00.000Z',
+          reason: 'important',
+          is_unread: true,
+          is_sent: false,
+        },
+      ],
+      new Set([ID_A]),
+    );
+    expect(items).toEqual([
+      {
+        message_id: ID_B,
+        from_name: 'Alex',
+        from_address: 'alex@example.com',
+        subject: 'Contract sign-off',
+        preview: 'Needs approval before 4 pm.',
+        sent_at: '2026-08-03T11:50:00.000Z',
+        sort_at: '2026-08-03T11:50:00.000Z',
+        reason: 'important',
+        unread: true,
+        is_sent: false,
+        follow_up_at: null,
+        scheduled_for: null,
+      },
+    ]);
   });
 });
 
@@ -426,17 +559,24 @@ function tasksUrl(query = '') {
 }
 
 describe('getTasks', () => {
-  it("returns the caller's gathered tasks with a null digest/news when unwritten", async () => {
-    const sql = createMockSql([[{ id: TASK_ID, source: 'email', content: 'Reply to Ana' }], []]);
+  it("returns the caller's gathered tasks with a null digest/news and live signals when unwritten", async () => {
+    const sql = createMockSql([
+      [{ id: TASK_ID, source: 'email', content: 'Reply to Ana' }],
+      [],
+      [],
+      [],
+    ]);
     const response = await getTasks(sql, USER_ID, tasksUrl());
     const body = await response.json();
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(body.tasks).toHaveLength(1);
     expect(body.digest).toBeNull();
     expect(body.news).toBeNull();
-    // The tasks, then both summaries in one read.
-    expect(sql.calls).toHaveLength(2);
+    expect(body.live).toEqual({ codes: [], mail: [] });
+    // Tasks, summaries, live code candidates, and live mail in parallel.
+    expect(sql.calls).toHaveLength(4);
   });
 
   it('tells the triage and news rows of the one summary read apart by kind', async () => {
@@ -451,18 +591,20 @@ describe('getTasks', () => {
       [digest, news],
       [news, digest],
     ]) {
-      const body = await (await getTasks(createMockSql([[], rows]), USER_ID, tasksUrl())).json();
+      const body = await (
+        await getTasks(createMockSql([[], rows, [], []]), USER_ID, tasksUrl())
+      ).json();
       expect(body.digest.overview).toBe(digest.summary);
       expect(body.news.sections[0].title).toBe('GitHub');
     }
     const onlyNews = await (
-      await getTasks(createMockSql([[], [news]]), USER_ID, tasksUrl())
+      await getTasks(createMockSql([[], [news], [], []]), USER_ID, tasksUrl())
     ).json();
     expect(onlyNews.digest).toBeNull();
     expect(onlyNews.news.created_at).toBe(news.created_at);
   });
 
-  it('composes the digest with live read-state alongside the tasks', async () => {
+  it('composes the digest with live read-state alongside the tasks and live OTP/mail signals', async () => {
     const sql = createMockSql([
       [],
       [
@@ -482,14 +624,39 @@ describe('getTasks', () => {
           },
         },
       ],
+      [
+        {
+          id: ID_B,
+          from_name: 'GitHub',
+          from_address: 'noreply@github.com',
+          subject: 'Your GitHub verification code: 482910',
+          body_text: 'Use 482910 to verify your sign-in.',
+          created_at: '2026-08-03T12:00:00.000Z',
+          expiry_type: 'code',
+        },
+      ],
+      [
+        {
+          id: ID_C,
+          from_name: 'Maya',
+          from_address: 'maya@example.com',
+          subject: 'Need numbers before standup',
+          ai_preview: 'Can you share the Q3 slide?',
+          sent_at: '2026-08-03T11:55:00.000Z',
+          sort_at: '2026-08-03T11:55:00.000Z',
+          reason: 'important',
+          is_unread: true,
+          is_sent: false,
+        },
+      ],
       [{ id: ID_A, is_unread: true }],
     ]);
     const response = await getTasks(sql, USER_ID, tasksUrl());
     const body = await response.json();
 
     expect(response.status).toBe(200);
-    expect(sql.calls[2].text).toContain('m.is_unread');
-    expect(sql.calls[2].text).toContain('m.archived_at');
+    expect(sql.calls[4].text).toContain('m.is_unread');
+    expect(sql.calls[4].text).toContain('m.archived_at');
     expect(body.digest.topics[0].items[0]).toEqual({
       message_id: ID_A,
       headline: 'Floor plan',
@@ -497,16 +664,20 @@ describe('getTasks', () => {
       unread: true,
       done: false,
     });
+    expect(body.live.codes).toHaveLength(1);
+    expect(body.live.codes[0].code).toBe('482910');
+    expect(body.live.mail).toHaveLength(1);
+    expect(body.live.mail[0].message_id).toBe(ID_C);
   });
 
   it('passes a valid date query param through to fetchTasks', async () => {
-    const sql = createMockSql([[], [], []]);
+    const sql = createMockSql([[], [], [], []]);
     await getTasks(sql, USER_ID, tasksUrl('?date=2026-08-25'));
     expect(sql.calls[0].values).toContain('2026-08-25');
   });
 
   it('falls back to null (CURRENT_DATE) for a missing or invalid date, never a 400', async () => {
-    const sql = createMockSql([[], [], []]);
+    const sql = createMockSql([[], [], [], []]);
     const response = await getTasks(sql, USER_ID, tasksUrl('?date=not-a-date'));
 
     expect(response.status).toBe(200);

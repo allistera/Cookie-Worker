@@ -2,9 +2,12 @@
 // AI Today's task list.
 
 import { isCalendarDate, updateTaskItem } from './taskItems.js';
+import { extractOtpCode, LIVE_CODE_WINDOW_MINUTES } from '../../../../shared/otpCode.js';
 import { validId } from '../../../../shared/pagination.js';
 
 const RESULTS = 25;
+const LIVE_CODE_LIMIT = 3;
+const LIVE_MAIL_LIMIT = 10;
 
 // The authenticated user's gathered tasks, most-pressing first: soonest due,
 // then highest priority. Two sources are unioned: AI-extracted email action
@@ -24,7 +27,9 @@ export function fetchTasks(sql, userId, date) {
     SELECT * FROM (
       SELECT t.id, t.source, t.content, t.description, t.due_date,
              t.priority, t.url, t.message_id, t.gathered_at,
-             m.from_address AS reply_to, m.subject AS message_subject, t.created_at
+             m.from_address AS reply_to, m.subject AS message_subject, t.created_at,
+             NULL::text AS due_time, NULL::integer AS duration_minutes,
+             NULL::text AS time_zone, NULL::uuid AS project_id, NULL::text AS recurrence
       FROM tasks t
       LEFT JOIN messages m ON m.id = t.message_id AND m.user_id = t.user_id
       WHERE t.user_id = ${userId}
@@ -35,11 +40,15 @@ export function fetchTasks(sql, userId, date) {
         AND (t.message_id IS NULL OR (NOT m.is_archived AND m.screening_status = 'allowed'))
       UNION ALL
       SELECT t.id, 'task' AS source, t.content, t.description, t.due_date,
-             NULL::smallint AS priority, NULL::text AS url, NULL::uuid AS message_id,
+             CASE WHEN t.priority < 4 THEN (5 - t.priority)::smallint ELSE NULL::smallint END AS priority,
+             NULL::text AS url, NULL::uuid AS message_id,
              NULL::timestamptz AS gathered_at, NULL::text AS reply_to,
-             NULL::text AS message_subject, t.created_at
+             NULL::text AS message_subject, t.created_at,
+             to_char(t.due_time, 'HH24:MI') AS due_time, t.duration_minutes,
+             t.time_zone, t.project_id, t.recurrence
       FROM task_items t
       WHERE t.user_id = ${userId}
+        AND t.kind = 'task'
         AND t.parent_id IS NULL
         AND t.completed_at IS NULL
         AND t.due_date <= COALESCE(${date}::date, CURRENT_DATE)
@@ -47,6 +56,136 @@ export function fetchTasks(sql, userId, date) {
     ORDER BY due_date ASC NULLS LAST, priority DESC NULLS LAST, created_at DESC
     LIMIT ${RESULTS}
   `;
+}
+
+// Recent unread inbox candidates for live verification codes (OTPs), including
+// mail still awaiting AI enrichment so a code surfaces immediately on Today.
+/** @param {import('postgres').Sql} sql @param {string} userId */
+export function fetchLiveCodeCandidates(sql, userId) {
+  return sql`
+    SELECT m.id, m.from_name, m.from_address, m.subject, m.snippet,
+           LEFT(COALESCE(m.body_text, ''), 4000) AS body_text,
+           m.sent_at, m.created_at,
+           COALESCE(m.rule_expiry_type, ai.expiry_type) AS expiry_type
+    FROM messages m
+    LEFT JOIN message_ai ai ON ai.message_id = m.id
+    WHERE m.user_id = ${userId}
+      AND m.is_unread
+      AND NOT m.is_deleted
+      AND NOT m.is_archived
+      AND NOT m.is_sent
+      AND m.screening_status = 'allowed'
+      AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
+      AND (m.scheduled_for IS NULL OR m.scheduled_for <= now())
+      AND m.created_at >= now() - (${LIVE_CODE_WINDOW_MINUTES} * interval '1 minute')
+      AND m.sent_at >= now() - interval '1 hour'
+    ORDER BY m.created_at DESC, m.id DESC
+    LIMIT 15
+  `;
+}
+
+// Live inbox items that matter right now: due sent follow-ups, woken snoozes,
+// and unread high-priority / Important-category mail from the last 24 hours.
+/** @param {import('postgres').Sql} sql @param {string} userId */
+export function fetchLiveMail(sql, userId) {
+  return sql`
+    SELECT m.id, m.from_name, m.from_address, m.subject, m.snippet,
+           ai.preview AS ai_preview, m.sent_at, m.is_unread, m.is_sent,
+           m.scheduled_for, m.follow_up_at,
+           CASE
+             WHEN m.is_sent AND m.follow_up_at <= now() THEN 'follow_up'
+             WHEN m.scheduled_for IS NOT NULL AND m.scheduled_for <= now() THEN 'snoozed'
+             ELSE 'important'
+           END AS reason,
+           CASE
+             WHEN m.is_sent THEN m.follow_up_at
+             ELSE COALESCE(m.scheduled_for, m.sent_at)
+           END AS sort_at
+    FROM messages m
+    LEFT JOIN message_ai ai ON ai.message_id = m.id
+    LEFT JOIN email_categories c ON c.id = m.category_id AND c.user_id = m.user_id
+    WHERE m.user_id = ${userId}
+      AND NOT m.is_deleted
+      AND NOT m.is_archived
+      AND m.screening_status = 'allowed'
+      AND (
+        (
+          m.is_sent
+          AND m.follow_up_at <= now()
+          AND NOT EXISTS (
+            SELECT 1 FROM messages reply
+            WHERE reply.user_id = m.user_id AND reply.thread_id = m.thread_id
+              AND NOT reply.is_sent AND NOT reply.is_deleted AND reply.sent_at > m.sent_at
+              AND reply.screening_status = 'allowed'
+          )
+        )
+        OR (
+          NOT m.is_sent
+          AND ai.status = 'completed'
+          AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
+          AND COALESCE(m.rule_expiry_type, ai.expiry_type) IS DISTINCT FROM 'code'
+          AND (
+            (m.scheduled_for IS NOT NULL AND m.scheduled_for <= now())
+            OR (
+              m.is_unread
+              AND m.scheduled_for IS NULL
+              AND m.sent_at >= now() - interval '24 hours'
+              AND (ai.priority = 'high' OR lower(btrim(c.name)) = 'important')
+            )
+          )
+        )
+      )
+    ORDER BY sort_at DESC, m.id DESC
+    LIMIT ${LIVE_MAIL_LIMIT}
+  `;
+}
+
+/** @param {any[]} rows */
+export function buildLiveCodes(rows) {
+  const codes = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const result = extractOtpCode({
+      subject: row.subject,
+      bodyText: row.body_text,
+      snippet: row.snippet,
+      expiryType: row.expiry_type,
+    });
+    if (!result.matched) continue;
+    codes.push({
+      message_id: row.id,
+      from_name: row.from_name ?? null,
+      from_address: row.from_address ?? '',
+      subject: row.subject ?? '',
+      code: result.code,
+      snippet: row.snippet ?? '',
+      received_at: row.created_at ?? row.sent_at,
+    });
+    if (codes.length >= LIVE_CODE_LIMIT) break;
+  }
+  return codes;
+}
+
+/** @param {any[]} rows @param {Set<string>} excludeIds */
+export function buildLiveMail(rows, excludeIds = new Set()) {
+  const items = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row?.id || excludeIds.has(row.id)) continue;
+    items.push({
+      message_id: row.id,
+      from_name: row.from_name ?? null,
+      from_address: row.from_address ?? '',
+      subject: row.subject ?? '',
+      preview: String(row.ai_preview ?? '').trim() || String(row.snippet ?? '').trim(),
+      sent_at: row.sent_at,
+      sort_at: row.sort_at ?? row.sent_at,
+      reason: row.reason === 'follow_up' || row.reason === 'snoozed' ? row.reason : 'important',
+      unread: Boolean(row.is_unread),
+      is_sent: Boolean(row.is_sent),
+      follow_up_at: row.follow_up_at ?? null,
+      scheduled_for: row.scheduled_for ?? null,
+    });
+  }
+  return items;
 }
 
 // The newest whole-mailbox summary of each kind AI Today shows, written by
@@ -323,24 +462,33 @@ export async function postTasks(sql, userId, body, env) {
     : Response.json({ ok: true, task: { id: item.id, due_date: item.dueDate } });
 }
 
-// GET /tasks — { tasks: [...], digest: {...} | null, news: {...} | null } for
-// the AI dashboard. All three are returned together because AI Today always
-// renders all of them.
+// GET /tasks — { tasks: [...], digest: {...} | null, news: {...} | null, live: { codes, mail } }
+// for Today and the daily briefing. All signals are fetched together so Today
+// stays live in one round-trip.
 /** @param {import('postgres').Sql} sql @param {string} userId @param {URL} url */
 export async function getTasks(sql, userId, url) {
   const rawDate = url.searchParams.get('date');
   const date = isCalendarDate(rawDate) ? rawDate : null;
-  const [tasks, summaries] = await Promise.all([
+  const [tasks, summaries, codeCandidates, liveMailRows] = await Promise.all([
     fetchTasks(sql, userId, date),
     fetchLatestSummaries(sql, userId),
+    fetchLiveCodeCandidates(sql, userId),
+    fetchLiveMail(sql, userId),
   ]);
   const digestRow = summaries.find((row) => row.kind === 'daily_digest');
   const newsRow = summaries.find((row) => row.kind === 'daily_news');
   const ids = digestMessageIds(digestRow);
   const states = ids.length ? await fetchMessageStates(sql, userId, ids) : [];
-  return Response.json({
-    tasks,
-    digest: buildDigest(digestRow, states),
-    news: buildNews(newsRow),
-  });
+  const codes = buildLiveCodes(codeCandidates);
+  const codeIds = new Set(codes.map((entry) => entry.message_id));
+  const mail = buildLiveMail(liveMailRows, codeIds);
+  return Response.json(
+    {
+      tasks,
+      digest: buildDigest(digestRow, states),
+      news: buildNews(newsRow),
+      live: { codes, mail },
+    },
+    { headers: { 'Cache-Control': 'private, no-store' } },
+  );
 }
