@@ -37,6 +37,8 @@ import { syncSystemAutomations } from './systemAutomations.js';
 // How many automations one tick runs, oldest due first; the rest wait for
 // the next tick.
 const MAX_RUNS_PER_TICK = 10;
+// How many overdue workflow runs one tick asks after.
+const MAX_UNFINISHED_CHECKS = 20;
 const MAX_SUMMARY_LENGTH = 500;
 const MAX_OUTPUT_LENGTH = 8000;
 const MAX_INPUT_INSTRUCTION_LENGTH = 4000;
@@ -49,7 +51,10 @@ const MAX_INPUT_INSTRUCTION_LENGTH = 4000;
  *   CLOUDFLARE_ACCOUNT_ID?: string,
  *   AI_GATEWAY_ID?: string,
  *   MCP_TOKEN_ENCRYPTION_KEY?: string,
- *   AUTOMATION_WORKFLOW?: {create(options: {id?: string, params?: unknown}): Promise<unknown>},
+ *   AUTOMATION_WORKFLOW?: {
+ *     create(options: {id?: string, params?: unknown}): Promise<unknown>,
+ *     get(id: string): Promise<{status(): Promise<{status: string}>}>,
+ *   },
  *   fetchImpl?: typeof fetch,
  *   publicRequest?: import('./mcpClient.js').PublicRequest,
  * }} RunnerEnv
@@ -656,6 +661,61 @@ async function claimNext(sql, now, report) {
 }
 
 /**
+ * Whether the workflow behind a run has ended, or never existed. A status that
+ * cannot be read says neither, so that run is looked at again next tick.
+ *
+ * @param {NonNullable<RunnerEnv['AUTOMATION_WORKFLOW']>} workflow
+ * @param {string} runId
+ * @param {Report} report
+ */
+async function workflowEnded(workflow, runId, report) {
+  try {
+    const { status } = await (await workflow.get(runId)).status();
+    return ['errored', 'terminated', 'complete'].includes(status);
+  } catch (error) {
+    if (/not_found|does not exist/i.test(String(/** @type {any} */ (error)?.message))) return true;
+    report('workflow_status', error);
+    return false;
+  }
+}
+
+/**
+ * Marks runs that never finished as failed. A run inside this Worker cannot
+ * outlive its invocation, so 15 minutes settles it. A workflow can rightly
+ * take longer (its model turns and tool calls each have minutes, with
+ * retries), and failing it early would let a second copy start beside it.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {RunnerEnv} env
+ * @param {Report} report
+ */
+async function failUnfinishedRuns(sql, env, report) {
+  const workflow = env.AUTOMATION_WORKFLOW;
+  if (!workflow) {
+    await sql`
+      UPDATE automation_runs
+      SET status = 'failed', summary = 'The run did not finish.', finished_at = now()
+      WHERE status = 'running' AND started_at < now() - interval '15 minutes'
+    `;
+    return;
+  }
+  const rows = await sql`
+    SELECT id FROM automation_runs
+    WHERE status = 'running' AND started_at < now() - interval '15 minutes'
+    ORDER BY started_at DESC
+    LIMIT ${MAX_UNFINISHED_CHECKS}
+  `;
+  const ended = await Promise.all(rows.map(({ id }) => workflowEnded(workflow, id, report)));
+  const ids = rows.filter((_row, index) => ended[index]).map(({ id }) => id);
+  if (!ids.length) return;
+  await sql`
+    UPDATE automation_runs
+    SET status = 'failed', summary = 'The run did not finish.', finished_at = now()
+    WHERE id = ANY(${ids}::uuid[]) AND status = 'running'
+  `;
+}
+
+/**
  * The cron tick: settles runs that never finished, drops runs older than 30
  * days, sees that the system automations exist, then
  * claims due automations as execution slots become available.
@@ -674,11 +734,7 @@ async function claimNext(sql, now, report) {
  * @returns {Promise<number>} How many automations were claimed.
  */
 export async function runDueAutomations(sql, env, now, report, concurrency = 1) {
-  await sql`
-    UPDATE automation_runs
-    SET status = 'failed', summary = 'The run did not finish.', finished_at = now()
-    WHERE status = 'running' AND started_at < now() - interval '15 minutes'
-  `;
+  await failUnfinishedRuns(sql, env, report);
   // An hourly job writes some twenty runs a day; the list shows a handful.
   await sql`DELETE FROM automation_runs WHERE started_at < now() - interval '30 days'`;
   await pruneOldEvents(sql).catch((error) => report('event_prune', error));
