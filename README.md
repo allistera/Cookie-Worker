@@ -732,7 +732,9 @@ each, one transaction moves `next_run_at` on to the schedule's next time and
 writes an `automation_runs` row as `running`; the run starts after that
 transaction commits. So a scheduled time is run at most once, an automation the
 tick never reached is still due at the next tick, and a run whose invocation
-died is marked failed by a later tick once it is 15 minutes old. A failure to
+died is marked failed by a later tick once it is 15 minutes old. A run in a
+Workflow can rightly take longer, so past 15 minutes it is marked failed only
+when its Workflow has ended or does not exist. A failure to
 record one run's outcome is reported and does not stop the automations after
 it. `POST /automations/run` runs one automation straight away, recorded as a
 `manual` run, without moving its schedule. An overlapping request returns HTTP 409.
@@ -1317,7 +1319,9 @@ A retried request finds the same row and the provider is never asked twice for
 it; the same answer given again sends nothing; a change of mind, including back
 to an earlier answer, is a new key and a new reply. A delivery the provider
 rejected or could not confirm moves the invitation to its next key, so the
-person can answer afresh.
+person can answer afresh. A new answer drops any earlier one that is still
+waiting to go out, so it cannot follow the newer one. While an earlier answer is
+being sent, the new one gets a 503 with `DELIVERY_PENDING`.
 
 **Limits.** An invitation is recorded when its mail is read, not when it
 arrives, so an update or cancellation that is never opened leaves the calendar
@@ -1329,6 +1333,8 @@ organises (`METHOD:REPLY`), counter-proposals and delegation are not handled.
 ### Private object cleanup
 
 Apply migration `0103_durable_object_cleanup.sql` before deploying `cookie-web-tasks` and the updated outbound attachment handlers. Metadata deletion and replacement transactionally record a job for mail attachments and uploads, document files, and task attachments, including database cascades. New R2 uploads record a provisional job before writing bytes, so a failed metadata insert or interrupted request remains recoverable. Immediate R2 cleanup is still attempted for responsiveness; the durable job retries failures.
+
+`DELETE /recycle-bin` answers 409 for an email whose attachment a scheduled email has yet to send. Emptying the bin and the 30-day purge skip such an email until the scheduled one has gone.
 
 The hourly tasks cron processes up to 50 jobs. It rechecks live references. A job whose object still has its row (`document_files`, `task_comments`, `attachments` or `outbound_attachments`; an upload records its key before the row exists) is deleted, because that row's cleanup trigger queues the key again when the row goes. A job held by a document image reference or an unresolved outbound delivery snapshot (migration 0104), which no trigger watches, is kept and rechecked a day later. The cron leases jobs for five minutes, retries failures with capped backoff, and records completion only after storage confirms deletion. Missing storage bindings retain jobs. Completed tombstones reject delayed registration of a deleted URL. `object_cleanup` logs contain processed, released, retained, failed, pending, and oldest-seconds counts without object paths; alert on failures or a growing due backlog. Inspect `object_cleanup_jobs WHERE deleted_at IS NULL AND available_at <= now()` to diagnose overdue work. Keep the database queue and the storage inventory in backup/restore planning.
 
