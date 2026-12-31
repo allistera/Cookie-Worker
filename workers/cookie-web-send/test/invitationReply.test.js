@@ -13,6 +13,11 @@ const MESSAGE = '33333333-3333-4333-8333-333333333333';
 const NOW = new Date('2026-11-17T12:00:00.000Z');
 const QUOTA = [{ authorized: true, quota_claimed: true }];
 const CALENDAR = [{ calendar: 'calendar-1', on_calendar: false, series_on_calendar: false }];
+// No earlier answer to drop, and none being sent.
+const NONE_WAITING = [[], []];
+/** The queries other than those. @param {any} sql */
+const asked = (sql) =>
+  sql.calls.filter((/** @type {any} */ { text }) => !text.includes('outbound_deliveries'));
 const EVENT = { id: 'event-1', date: '2026-12-01' };
 
 /** @param {Record<string, unknown>} [overrides] */
@@ -269,7 +274,15 @@ describe('POST /send/invitation-reply', () => {
       responded_at: NOW.toISOString(),
       reply_revision: 1,
     };
-    const sql = createMockSql([[stored], QUOTA, [recorded], CALENDAR, [], [EVENT]]);
+    const sql = createMockSql([
+      [stored],
+      ...NONE_WAITING,
+      QUOTA,
+      [recorded],
+      CALENDAR,
+      [],
+      [EVENT],
+    ]);
     const deliver = delivery();
     const svc = services();
 
@@ -301,8 +314,8 @@ describe('POST /send/invitation-reply', () => {
     expect(mail.inlineAttachments).toHaveLength(1);
     expect(svc.indexSentMessage).toHaveBeenCalledWith('sent-1');
     // Recorded against the revision and answer count the reply was built from.
-    expect(sql.calls[2].text).toContain('UPDATE calendar_invitations SET');
-    expect(sql.calls[2].values).toEqual(
+    expect(asked(sql)[2].text).toContain('UPDATE calendar_invitations SET');
+    expect(asked(sql)[2].values).toEqual(
       expect.arrayContaining([
         'accepted',
         NOW.toISOString(),
@@ -313,7 +326,7 @@ describe('POST /send/invitation-reply', () => {
         0,
       ]),
     );
-    expect(sql.calls[5].values).toContain('accepted');
+    expect(asked(sql)[5].values).toContain('accepted');
   });
 
   it('names each answer by how many came before, so a change of mind is a new reply', async () => {
@@ -328,7 +341,7 @@ describe('POST /send/invitation-reply', () => {
       responded_at: NOW.toISOString(),
       reply_revision: 4,
     };
-    const sql = createMockSql([[stored], QUOTA, [recorded], []]);
+    const sql = createMockSql([[stored], ...NONE_WAITING, QUOTA, [recorded], []]);
     const deliver = delivery();
 
     const response = await handleInvitationReply(
@@ -347,7 +360,7 @@ describe('POST /send/invitation-reply', () => {
       `invitation-reply/${INVITATION}/2/3/declined`,
     );
     // A declined event comes off the calendar.
-    expect(sql.calls[3].text).toContain('DELETE FROM calendar_events');
+    expect(asked(sql)[3].text).toContain('DELETE FROM calendar_events');
   });
 
   it('sends nothing for an answer already given, and puts the event back', async () => {
@@ -356,7 +369,7 @@ describe('POST /send/invitation-reply', () => {
       responded_at: '2026-11-17T11:00:00.000Z',
       reply_revision: 1,
     });
-    const sql = createMockSql([[stored], [stored], CALENDAR, [], [EVENT]]);
+    const sql = createMockSql([[stored], ...NONE_WAITING, [stored], CALENDAR, [], [EVENT]]);
     const deliver = delivery();
 
     const response = await handleInvitationReply(
@@ -374,13 +387,13 @@ describe('POST /send/invitation-reply', () => {
     expect(deliver).not.toHaveBeenCalled();
     expect(sql.calls.some(({ text }) => text.includes('outbound_email_quotas'))).toBe(false);
     // The invitation row is locked before its calendar entries are replaced.
-    expect(sql.calls[1].text).toContain('FOR UPDATE');
-    expect(sql.calls[4].values).toContain('suggested');
+    expect(asked(sql)[1].text).toContain('FOR UPDATE');
+    expect(asked(sql)[4].values).toContain('suggested');
   });
 
   it('does not re-file an event whose invitation changed under a repeated answer', async () => {
     const stored = invitation({ response: 'accepted', reply_revision: 1 });
-    const sql = createMockSql([[stored], [{ ...stored, status: 'cancelled' }]]);
+    const sql = createMockSql([[stored], ...NONE_WAITING, [{ ...stored, status: 'cancelled' }]]);
     const deliver = delivery();
 
     const response = await handleInvitationReply(sql, USER, request(answer()), services(), {
@@ -390,14 +403,14 @@ describe('POST /send/invitation-reply', () => {
     expect(response.status).toBe(409);
     expect((await response.json()).code).toBe('INVITATION_CHANGED');
     expect(deliver).not.toHaveBeenCalled();
-    expect(sql.calls).toHaveLength(2);
+    expect(asked(sql)).toHaveLength(2);
   });
 
   it.each([
     [{ authorized: false, quota_claimed: false }, 403],
     [{ authorized: true, quota_claimed: false }, 429],
   ])('stops at the sending allowance: %j', async (quota, status) => {
-    const sql = createMockSql([[invitation()], [quota]]);
+    const sql = createMockSql([[invitation()], ...NONE_WAITING, [quota]]);
     const deliver = delivery();
     const response = await handleInvitationReply(sql, USER, request(answer()), services(), {
       deliver,
@@ -407,9 +420,11 @@ describe('POST /send/invitation-reply', () => {
   });
 
   it('reports sending as unavailable when the allowance cannot be checked', async () => {
-    const sql = createMockSql([[invitation()]]);
+    const sql = createMockSql([[invitation()], ...NONE_WAITING]);
     sql
       .mockImplementationOnce(async () => [invitation()])
+      .mockImplementationOnce(async () => [])
+      .mockImplementationOnce(async () => [])
       .mockImplementationOnce(async () => {
         throw new Error('database unavailable');
       });
@@ -420,7 +435,7 @@ describe('POST /send/invitation-reply', () => {
   });
 
   it('asks for a retry while a delivery is unconfirmed, leaving the answer unrecorded', async () => {
-    const sql = createMockSql([[invitation()], QUOTA]);
+    const sql = createMockSql([[invitation()], ...NONE_WAITING, QUOTA]);
     const deliver = vi.fn(async () => {
       throw new DeliveryError('DELIVERY_PENDING');
     });
@@ -432,14 +447,14 @@ describe('POST /send/invitation-reply', () => {
     expect(response.headers.get('Retry-After')).toBe('5');
     expect((await response.json()).code).toBe('DELIVERY_PENDING');
     // The allowance is given back; the invitation is untouched.
-    expect(sql.calls[2].text).toContain('UPDATE outbound_email_quotas');
+    expect(asked(sql)[2].text).toContain('UPDATE outbound_email_quotas');
     expect(sql.calls.some(({ text }) => text.includes('UPDATE calendar_invitations'))).toBe(false);
   });
 
   it.each(['DELIVERY_REJECTED', 'DELIVERY_UNCERTAIN'])(
     'frees the invitation for a fresh answer after %s',
     async (code) => {
-      const sql = createMockSql([[invitation()], QUOTA]);
+      const sql = createMockSql([[invitation()], ...NONE_WAITING, QUOTA]);
       const deliver = vi.fn(async () => {
         throw new DeliveryError(code);
       });
@@ -449,20 +464,20 @@ describe('POST /send/invitation-reply', () => {
 
       expect(response.status).toBe(502);
       expect((await response.json()).code).toBe(code);
-      expect(sql.calls[3].text).toContain('reply_revision = reply_revision + 1');
-      expect(sql.calls[3].text).not.toContain('response =');
+      expect(asked(sql)[3].text).toContain('reply_revision = reply_revision + 1');
+      expect(asked(sql)[3].text).not.toContain('response =');
     },
   );
 
   it('lets an unexpected delivery failure surface after giving the allowance back', async () => {
-    const sql = createMockSql([[invitation()], QUOTA]);
+    const sql = createMockSql([[invitation()], ...NONE_WAITING, QUOTA]);
     const deliver = vi.fn(async () => {
       throw new Error('boom');
     });
     await expect(
       handleInvitationReply(sql, USER, request(answer()), services(), { deliver }),
     ).rejects.toThrow('boom');
-    expect(sql.calls[2].text).toContain('UPDATE outbound_email_quotas');
+    expect(asked(sql)[2].text).toContain('UPDATE outbound_email_quotas');
   });
 
   it('gives the allowance back when the delivery had already gone out', async () => {
@@ -473,14 +488,23 @@ describe('POST /send/invitation-reply', () => {
       responded_at: NOW.toISOString(),
       reply_revision: 1,
     };
-    const sql = createMockSql([[stored], QUOTA, [], [recorded], CALENDAR, [], [EVENT]]);
+    const sql = createMockSql([
+      [stored],
+      ...NONE_WAITING,
+      QUOTA,
+      [],
+      [recorded],
+      CALENDAR,
+      [],
+      [EVENT],
+    ]);
     const svc = services();
     const response = await handleInvitationReply(sql, USER, request(answer()), svc, {
       deliver: delivery({ providerId: 'provider-1', messageUuid: 'sent-1', inserted: false }),
       now: () => NOW,
     });
     expect((await response.json()).sent).toBe(true);
-    expect(sql.calls[2].text).toContain('UPDATE outbound_email_quotas');
+    expect(asked(sql)[2].text).toContain('UPDATE outbound_email_quotas');
     expect(svc.indexSentMessage).not.toHaveBeenCalled();
   });
 
@@ -490,7 +514,7 @@ describe('POST /send/invitation-reply', () => {
       responded_at: '2026-11-17T12:00:05.000Z',
       reply_revision: 2,
     });
-    const sql = createMockSql([[invitation()], QUOTA, [], [latest], []]);
+    const sql = createMockSql([[invitation()], ...NONE_WAITING, QUOTA, [], [latest], []]);
     const response = await handleInvitationReply(sql, USER, request(answer()), services(), {
       deliver: delivery(),
       now: () => NOW,
@@ -503,7 +527,7 @@ describe('POST /send/invitation-reply', () => {
 
   it('says so when the organiser changed the event while the reply was in flight', async () => {
     const revised = invitation({ sequence: 3, response: null });
-    const sql = createMockSql([[invitation()], QUOTA, [], [revised]]);
+    const sql = createMockSql([[invitation()], ...NONE_WAITING, QUOTA, [], [revised]]);
     const response = await handleInvitationReply(sql, USER, request(answer()), services(), {
       deliver: delivery(),
       now: () => NOW,

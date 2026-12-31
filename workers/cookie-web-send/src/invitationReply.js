@@ -19,7 +19,7 @@ import { hasControlChars, isValidEmailAddress } from '../../../shared/email-vali
 import { validId } from '../../../shared/pagination.js';
 import { bodyErrorResponse, readJsonBody } from '../../../shared/read-body.js';
 import { methodNotAllowed } from '../../../shared/router.js';
-import { DeliveryError } from './deliveryLedger.js';
+import { DeliveryError, dropUnsentDeliveries } from './deliveryLedger.js';
 import { claimOutboundEmailQuota, deliverMail, refundOutboundEmailQuota } from './outbound.js';
 
 const PARTSTAT = { accepted: 'ACCEPTED', tentative: 'TENTATIVE', declined: 'DECLINED' };
@@ -295,6 +295,23 @@ export async function handleInvitationReply(sql, userId, request, services, over
     return Response.json({ error: 'This invitation has no organiser to answer' }, { status: 422 });
   }
 
+  // Each answer is one delivery. The key names the invitation, the revision
+  // answered and how many answers came before, so a retry of this request
+  // resumes the same delivery (the ledger never sends it twice) while a later
+  // change of mind, back to an earlier answer included, is a new one.
+  const deliveries = `invitation-reply/${invitation.id}/`;
+  const idempotencyKey = `${deliveries}${invitation.sequence}/${invitation.reply_revision}/${response}`;
+  // An earlier answer still waiting to go out must not follow this one.
+  if (await dropUnsentDeliveries(sql, userId, deliveries, idempotencyKey)) {
+    return Response.json(
+      {
+        error: 'Your last answer is still being sent. Try again shortly.',
+        code: 'DELIVERY_PENDING',
+      },
+      { status: 503, headers: { 'Retry-After': '5' } },
+    );
+  }
+
   // The same answer again sends nothing. It still puts the event back if it
   // was taken off the calendar by hand.
   if (invitation.response === response) {
@@ -333,11 +350,6 @@ export async function handleInvitationReply(sql, userId, request, services, over
   const now = (overrides.now ?? (() => new Date()))();
   const mail = buildReplyMail(invitation, response, now);
   const deliver = overrides.deliver ?? deliverMail;
-  // Each answer is one delivery. The key names the invitation, the revision
-  // answered and how many answers came before, so a retry of this request
-  // resumes the same delivery (the ledger never sends it twice) while a later
-  // change of mind, back to an earlier answer included, is a new one.
-  const idempotencyKey = `invitation-reply/${invitation.id}/${invitation.sequence}/${invitation.reply_revision}/${response}`;
   let delivered;
   try {
     delivered = await deliver(
