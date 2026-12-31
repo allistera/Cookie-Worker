@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import {
+  createMcpServer,
   createMockSql,
   createResponsesApi,
   createTasksService,
@@ -110,6 +111,79 @@ describe('executeWorkflowRun', () => {
     // Every DB client opened inside a step is closed inside that same step.
     expect(closeSql).toHaveBeenCalledTimes(openSql.mock.calls.length);
     expect(tasks.calls).toHaveLength(1);
+  });
+
+  test('connects a tool call only to the server the tool belongs to', async () => {
+    const docsUrl = 'https://docs.example.com/mcp';
+    const notesUrl = 'https://notes.example.com/mcp';
+    const server = (
+      /** @type {string} */ id,
+      /** @type {string} */ name,
+      /** @type {string} */ url,
+    ) => [{ id, name, url, authMode: 'none' }];
+    const docs = createMcpServer({ url: docsUrl, token: null, tools: [{ name: 'search__all' }] });
+    const notes = createMcpServer({ url: notesUrl, token: null, tools: [{ name: 'add' }] });
+    // Notes answers while the run is prepared, then goes down.
+    let notesDown = false;
+    /** @type {string[]} */
+    const asked = [];
+    const publicRequest = vi.fn(async (url, options) => {
+      asked.push(String(url));
+      if (String(url) !== notesUrl) return docs.request(url, options);
+      if (notesDown) throw new Error('unreachable');
+      return notes.request(url, options);
+    });
+    const servers = {
+      mcp_a1b2c3d4: server('mcp_a1b2c3d4', 'Docs', docsUrl),
+      mcp_e5f6a7b8: server('mcp_e5f6a7b8', 'Notes', notesUrl),
+    };
+    const openSql = vi.fn(() => {
+      const client = createMockSql();
+      client.mockImplementation(async (_strings, ...values) => servers[values[1]] ?? []);
+      return client;
+    });
+    const model = createResponsesApi([
+      { status: 'completed', output: [modelToolCall('call_1', 'mcp_a1b2c3d4__search__all')] },
+      modelAnswer({ succeeded: true, summary: 'Searched.' }),
+    ]);
+    const { step } = stubStep();
+    const fetchImpl = vi.fn(async (/** @type {any[]} */ ...args) => {
+      notesDown = true;
+      asked.length = 0;
+      return /** @type {any} */ (model.fetchImpl)(...args);
+    });
+    /** @type {string[]} */
+    const askedByTool = [];
+    const watched = {
+      do: (/** @type {string} */ name, /** @type {any} */ config, /** @type {any} */ callback) =>
+        step.do(name, config, async () => {
+          const result = await callback();
+          if (name.startsWith('tool-')) {
+            askedByTool.push(...asked);
+            expect(result).toEqual({ output: 'search__all ran', failed: false });
+          }
+          return result;
+        }),
+    };
+
+    const outcome = await executeWorkflowRun(
+      {
+        automation: { ...AUTOMATION, mcpServers: ['mcp_e5f6a7b8', 'mcp_a1b2c3d4'] },
+        runId: 'run-mcp',
+        scheduledAt: '2026-11-28T00:00:00Z',
+      },
+      {
+        HYPERDRIVE: { connectionString: 'postgres://stub' },
+        OPENAI_API_KEY: 'test-key',
+        fetchImpl,
+        publicRequest,
+      },
+      watched,
+      { createSql: /** @type {any} */ (openSql), endSql: vi.fn(async () => undefined) },
+    );
+
+    expect(outcome.status).toBe('succeeded');
+    expect(new Set(askedByTool)).toEqual(new Set([docsUrl]));
   });
 
   test('fails cleanly without leaking internal errors on non-retryable model rejection', async () => {
