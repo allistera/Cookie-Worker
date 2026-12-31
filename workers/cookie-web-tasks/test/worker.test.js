@@ -272,13 +272,14 @@ describe('scheduled', () => {
   test('runs recycle-bin purge, storage cleanup and the file backup: Todoist sync is not scheduled here', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
-    mockQuery.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    // Two deletes, and the condition on scheduled emails, a fragment of the second.
+    mockQuery.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
 
     await worker.scheduled(controller, env, ctx);
 
     expect(runObjectCleanup).toHaveBeenCalledTimes(1);
     expect(runFileBackup).toHaveBeenCalledTimes(1);
-    expect(mockQuery).toHaveBeenCalledTimes(2);
+    expect(mockQuery).toHaveBeenCalledTimes(3);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
