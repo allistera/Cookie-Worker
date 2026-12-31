@@ -1,15 +1,20 @@
 // Unified Recycle Bin API on cookie-web-tasks: lists, restores, permanently
 // deletes, empties, and auto-purges (after 30 days) deleted emails, documents,
-// uploaded files, tasks (with sub-tasks), and calendar events.
+// uploaded files, tasks (with sub-tasks), projects (with their tasks), and
+// calendar events.
 
 import { validId } from '../../../shared/pagination.js';
+import { deleteDocuments, meiliAvailable } from '../../../shared/meili.js';
+import { MESSAGES_INDEX } from '../../../shared/meili/messages.js';
 import { replaceDocumentLinks } from './documents/documentLinkIndex.js';
 import { syncDocumentToMeili } from './documents/documentMeiliSync.js';
+import { computeSearchFields } from './documents/documents.js';
+import { restoreProjectRows, restoreTaskRows } from './tasks/taskArchive.js';
 import { syncTaskItemToMeili } from './tasks/taskItemMeiliSync.js';
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' };
-const ITEM_TYPES = new Set(['email', 'document', 'file', 'task', 'event']);
-const SNAPSHOT_TYPES = new Set(['document', 'file', 'task', 'event']);
+const SNAPSHOT_TYPES = new Set(['document', 'file', 'task', 'event', 'project']);
+const ITEM_TYPES = new Set(['email', ...SNAPSHOT_TYPES]);
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
 const PURGE_BATCH_LIMIT = 200;
@@ -74,7 +79,7 @@ function emailSubtitle(row) {
 }
 
 /**
- * GET /recycle-bin?type=all|email|document|file|task|event&limit=50
+ * GET /recycle-bin?type=all|email|document|file|task|event|project&limit=50
  *
  * @param {import('postgres').Sql} sql
  * @param {string} userId
@@ -83,7 +88,7 @@ function emailSubtitle(row) {
 export async function listRecycleBin(sql, userId, url) {
   const rawType = url.searchParams.get('type') || 'all';
   if (rawType !== 'all' && !ITEM_TYPES.has(rawType)) {
-    return fail('type must be one of: all, email, document, file, task, event');
+    return fail('type must be one of: all, email, document, file, task, event, project');
   }
   const limit = parseLimit(url);
   const wantsEmail = rawType === 'all' || rawType === 'email';
@@ -153,16 +158,16 @@ export async function listRecycleBin(sql, userId, url) {
       : Promise.resolve([]),
   ]);
 
-  const counts = { all: 0, email: 0, document: 0, file: 0, task: 0, event: 0 };
+  const counts = { all: 0, email: 0, document: 0, file: 0, task: 0, event: 0, project: 0 };
   counts.email = Number(emailCountRows[0]?.count ?? 0);
   for (const row of snapshotCountRows) {
     if (SNAPSHOT_TYPES.has(row.type)) {
-      counts[/** @type {'document' | 'file' | 'task' | 'event'} */ (row.type)] = Number(
+      counts[/** @type {'document' | 'file' | 'task' | 'event' | 'project'} */ (row.type)] = Number(
         row.count ?? 0,
       );
     }
   }
-  counts.all = counts.email + counts.document + counts.file + counts.task + counts.event;
+  counts.all = Object.values(counts).reduce((sum, count) => sum + count, 0);
 
   const emails = emailRows.map((row) => ({
     id: String(row.id),
@@ -195,7 +200,7 @@ export async function listRecycleBin(sql, userId, url) {
  * @param {import('postgres').TransactionSql} tx
  * @param {string} userId
  * @param {string} candidateId
- * @param {'documents' | 'document_files' | 'task_items' | 'calendar_events'} table
+ * @param {'documents' | 'document_files' | 'calendar_events'} table
  */
 async function availableId(tx, userId, candidateId, table) {
   if (!validId(candidateId)) return crypto.randomUUID();
@@ -204,9 +209,7 @@ async function availableId(tx, userId, candidateId, table) {
       ? await tx`SELECT 1 FROM documents WHERE id = ${candidateId}`
       : table === 'document_files'
         ? await tx`SELECT 1 FROM document_files WHERE id = ${candidateId}`
-        : table === 'task_items'
-          ? await tx`SELECT 1 FROM task_items WHERE id = ${candidateId}`
-          : await tx`SELECT 1 FROM calendar_events WHERE id = ${candidateId}`;
+        : await tx`SELECT 1 FROM calendar_events WHERE id = ${candidateId}`;
   return exists ? crypto.randomUUID() : candidateId;
 }
 
@@ -218,7 +221,10 @@ async function availableId(tx, userId, candidateId, table) {
 async function restoreEmail(sql, userId, id) {
   const [row] = await sql`
     UPDATE messages
-    SET is_deleted = false, search_indexed_at = NULL
+    SET is_deleted = false, search_indexed_at = NULL,
+        -- Its expiry date has passed, so without Keep the next sweep takes it
+        -- again. A trigger clears expired_at (migration 0132).
+        is_kept = is_kept OR expired_at IS NOT NULL
     WHERE id = ${id} AND user_id = ${userId} AND is_deleted
     RETURNING id, subject, is_archived AS "isArchived", is_sent AS "isSent"
   `;
@@ -280,7 +286,7 @@ async function restoreDocument(sql, userId, id, env) {
     await tx`
       INSERT INTO documents (
         id, user_id, folder_id, title, emoji, starred, blocks, tabs, tags, color, properties,
-        created_at, updated_at, content_updated_at, search_indexed_at
+        content_text, created_at, updated_at, content_updated_at, search_indexed_at
       ) VALUES (
         ${restoredId},
         ${userId},
@@ -293,6 +299,7 @@ async function restoreDocument(sql, userId, id, env) {
         ${Array.isArray(doc.tags) ? doc.tags : []},
         ${doc.color ?? null},
         ${tx.json(Array.isArray(doc.properties) ? doc.properties : [])},
+        ${computeSearchFields(String(doc.title ?? ''), blocks, tabs).content_text},
         ${isoTimestamp(doc.created_at)},
         now(),
         now(),
@@ -396,7 +403,7 @@ async function restoreTask(sql, userId, id, env) {
   const result = await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 1))`;
     const [entry] = await tx`
-      SELECT id, original_id AS "originalId", title, payload
+      SELECT id, original_id AS "originalId", title, payload, deleted_at AS "deletedAt"
       FROM recycle_bin
       WHERE id = ${id} AND user_id = ${userId} AND item_type = 'task'
       FOR UPDATE
@@ -431,156 +438,91 @@ async function restoreTask(sql, userId, id, env) {
       }
     }
 
-    const allRows = [root, ...subtasks];
-    const candidateIds = [
-      ...new Set(allRows.map((row) => String(row.id ?? '')).filter((rowId) => validId(rowId))),
-    ];
-    const takenIds = new Set(
-      candidateIds.length
-        ? (
-            await tx`
-              SELECT id FROM task_items
-              WHERE id = ANY(${candidateIds}::uuid[]) AND user_id = ${userId}
-            `
-          ).map((r) => String(r.id))
-        : [],
+    const restored = await restoreTaskRows(
+      tx,
+      userId,
+      {
+        rows: [root, ...subtasks],
+        comments: payload.comments,
+        dependencies: payload.dependencies,
+      },
+      { rootParentId: parentId, projectFor: () => projectId, deletedAt: entry.deletedAt },
     );
-
-    const candidateDocIds = [
-      ...new Set(
-        allRows
-          .map((row) => (validId(row.source_document_id) ? String(row.source_document_id) : null))
-          .filter(Boolean),
-      ),
-    ];
-    const validDocIds = new Set(
-      candidateDocIds.length
-        ? (
-            await tx`
-              SELECT id FROM documents
-              WHERE id = ANY(${candidateDocIds}::uuid[]) AND user_id = ${userId}
-            `
-          ).map((r) => String(r.id))
-        : [],
+    const place = /** @type {{id: string, projectId: string | null}} */ (
+      restored.get(String(root.id))
     );
-
-    const candidateCommitmentIds = [
-      ...new Set(
-        allRows
-          .map((row) =>
-            validId(row.source_commitment_id) ? String(row.source_commitment_id) : null,
-          )
-          .filter(Boolean),
-      ),
-    ];
-    const validCommitmentIds = new Set(
-      candidateCommitmentIds.length
-        ? (
-            await tx`
-              SELECT id FROM commitments
-              WHERE id = ANY(${candidateCommitmentIds}::uuid[]) AND user_id = ${userId}
-            `
-          ).map((r) => String(r.id))
-        : [],
-    );
-
-    /** @param {any} row */
-    const resolveRestoredId = (row) => {
-      const original = validId(row.id) ? String(row.id) : null;
-      if (original && !takenIds.has(original)) {
-        takenIds.add(original);
-        return original;
-      }
-      return crypto.randomUUID();
-    };
-
-    /** @param {any} row @param {string | null} resolvedParentId */
-    const insertTask = async (row, resolvedParentId) => {
-      const restoredId = resolveRestoredId(row);
-      const sourceDocId =
-        validId(row.source_document_id) && validDocIds.has(String(row.source_document_id))
-          ? String(row.source_document_id)
-          : null;
-      const sourceCommitmentId =
-        validId(row.source_commitment_id) &&
-        validCommitmentIds.has(String(row.source_commitment_id))
-          ? String(row.source_commitment_id)
-          : null;
-      await tx`
-        INSERT INTO task_items (
-          id, user_id, project_id, parent_id, kind, content, description,
-          due_date, due_time, time_zone, duration_minutes, priority,
-          labels, recurrence, position, today_position,
-          completed_at, last_occurrence_completed_at,
-          source_document_id, source_commitment_id,
-          created_at, updated_at, search_indexed_at
-        ) VALUES (
-          ${restoredId},
-          ${userId},
-          ${projectId},
-          ${resolvedParentId},
-          ${row.kind === 'divider' ? 'divider' : 'task'},
-          ${String(row.content ?? '')},
-          ${row.description ?? null},
-          ${row.due_date ?? null},
-          ${row.due_time ?? null},
-          ${row.time_zone ?? null},
-          ${row.duration_minutes ?? null},
-          ${Number.isInteger(row.priority) ? row.priority : 4},
-          ${Array.isArray(row.labels) ? row.labels : []},
-          ${row.recurrence ?? null},
-          ${row.position ?? null},
-          ${row.today_position ?? null},
-          ${row.completed_at ?? null},
-          ${row.last_occurrence_completed_at ?? null},
-          ${sourceDocId},
-          ${sourceCommitmentId},
-          ${isoTimestamp(row.created_at)},
-          now(),
-          NULL
-        )
-      `;
-      return restoredId;
-    };
-
-    const idMap = new Map();
-    const restoredRootId = await insertTask(root, parentId);
-    if (root.id) idMap.set(String(root.id), restoredRootId);
-
-    // Insert captured descendant sub-tasks top-down so parent FKs resolve cleanly.
-    const remaining = [...subtasks];
-    let progressed = true;
-    while (remaining.length && progressed) {
-      progressed = false;
-      for (let i = 0; i < remaining.length;) {
-        const child = remaining[i];
-        const mappedParent = idMap.get(String(child.parent_id ?? ''));
-        if (mappedParent) {
-          const childId = await insertTask(child, mappedParent);
-          if (child.id) idMap.set(String(child.id), childId);
-          remaining.splice(i, 1);
-          progressed = true;
-        } else {
-          i += 1;
-        }
-      }
-    }
 
     await tx`DELETE FROM recycle_bin WHERE id = ${entry.id} AND user_id = ${userId}`;
     return {
       restored: {
-        id: restoredRootId,
+        id: place.id,
         type: 'task',
         title: String(entry.title),
-        destination: `/tasks?project=${encodeURIComponent(projectId ?? 'inbox')}&task=${encodeURIComponent(restoredRootId)}`,
+        destination: `/tasks?project=${encodeURIComponent(place.projectId ?? 'inbox')}&task=${encodeURIComponent(place.id)}`,
         fallback,
       },
-      syncId: parentId ?? restoredRootId,
+      syncId: parentId ?? place.id,
     };
   });
   if (!result) return fail('Task not found in recycle bin', 404);
   await syncTaskItemToMeili(sql, env, result.syncId);
   return Response.json({ restored: result.restored }, { headers: NO_STORE });
+}
+
+/**
+ * A project comes back with its sub-projects and their tasks. The tasks are
+ * left unstamped, so the search drift sweep indexes them.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string} id
+ */
+async function restoreProject(sql, userId, id) {
+  const restored = await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 1))`;
+    const [entry] = await tx`
+      SELECT id, original_id AS "originalId", title, payload, deleted_at AS "deletedAt"
+      FROM recycle_bin
+      WHERE id = ${id} AND user_id = ${userId} AND item_type = 'project'
+      FOR UPDATE
+    `;
+    if (!entry) return null;
+    const { projects, tasks, comments, dependencies } = entry.payload;
+    const parentId = projects.find((row) => row.id === entry.originalId)?.parent_id ?? null;
+    const [parent] = parentId
+      ? await tx`SELECT id FROM task_projects WHERE id = ${parentId} AND user_id = ${userId}`
+      : [];
+    const projectIds = await restoreProjectRows(
+      tx,
+      userId,
+      projects,
+      parent ? String(parent.id) : null,
+      entry.deletedAt,
+    );
+    await restoreTaskRows(
+      tx,
+      userId,
+      { rows: tasks, comments, dependencies },
+      {
+        projectFor: (row) => projectIds.get(String(row.project_id)) ?? null,
+        deletedAt: entry.deletedAt,
+      },
+    );
+    await tx`DELETE FROM recycle_bin WHERE id = ${entry.id} AND user_id = ${userId}`;
+    const restoredId = String(projectIds.get(String(entry.originalId)));
+    return {
+      id: restoredId,
+      type: 'project',
+      title: String(entry.title),
+      destination: `/tasks?project=${encodeURIComponent(restoredId)}`,
+      fallback:
+        parentId && !parent
+          ? 'Restored to the top level because its parent project was deleted.'
+          : null,
+    };
+  });
+  if (!restored) return fail('Project not found in recycle bin', 404);
+  return Response.json({ restored }, { headers: NO_STORE });
 }
 
 /**
@@ -699,6 +641,7 @@ export async function restoreRecycleBinItem(sql, userId, body, env = {}) {
   if (type === 'document') return restoreDocument(sql, userId, id, env);
   if (type === 'file') return restoreFile(sql, userId, id);
   if (type === 'task') return restoreTask(sql, userId, id, env);
+  if (type === 'project') return restoreProject(sql, userId, id);
   return restoreEvent(sql, userId, id);
 }
 
@@ -718,33 +661,79 @@ function attachedToWaitingSend(sql) {
   )`;
 }
 
+/** Search could not be told to forget an email, so the email was not deleted. */
+class SearchUnavailableError extends Error {}
+
+/**
+ * Runs a delete of messages and takes what it deleted out of the search index,
+ * which holds each email's subject and body. Nothing else would remove it once
+ * the row is gone, so when search refuses, the delete is rolled back.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {any} env
+ * @param {{deleteDocuments?: typeof deleteDocuments}} deps
+ * @param {(tx: import('postgres').TransactionSql) => PromiseLike<readonly any[]>} remove
+ * @returns {Promise<number>} How many went.
+ */
+function deleteMessages(sql, env, deps, remove) {
+  return sql.begin(async (tx) => {
+    const ids = (await remove(tx)).map((row) => String(row.id));
+    if (ids.length && meiliAvailable(env)) {
+      try {
+        await (deps.deleteDocuments ?? deleteDocuments)(env, MESSAGES_INDEX, ids);
+      } catch (error) {
+        throw new SearchUnavailableError(/** @type {Error} */ (error).message, { cause: error });
+      }
+    }
+    return ids.length;
+  });
+}
+
+/** @param {unknown} error */
+function searchUnavailable(error) {
+  if (!(error instanceof SearchUnavailableError)) throw error;
+  console.log(JSON.stringify({ event: 'recycle_bin_search_delete_failed', error: error.message }));
+  return fail('Search is unavailable, so nothing was deleted. Try again shortly.', 503);
+}
+
 /**
  * DELETE /recycle-bin — permanently deletes one item ({ type, id }) or empties
  * the bin ({ empty: true, type?: 'all' | itemType }). Emptying skips an email
  * that a scheduled one still attaches a file from; alone, that is a 409.
+ * Answers 503, with nothing deleted, when an email cannot be taken out of
+ * search.
  *
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {any} body
- * @param {{FILES?: R2Bucket}} [env]
+ * @param {any} [env]
+ * @param {{deleteDocuments?: typeof deleteDocuments}} [deps]
  */
-export async function deleteRecycleBinItems(sql, userId, body, env = {}) {
+export async function deleteRecycleBinItems(sql, userId, body, env = {}, deps = {}) {
   if (body?.empty === true) {
     const scope = body?.type === undefined ? 'all' : String(body.type);
     if (scope !== 'all' && !ITEM_TYPES.has(scope)) {
-      return fail('type must be one of: all, email, document, file, task, event');
+      return fail('type must be one of: all, email, document, file, task, event, project');
     }
     let deleted = 0;
     /** @type {string[]} */
     const objectKeys = [];
 
     if (scope === 'all' || scope === 'email') {
-      const removedEmails = await sql`
-        DELETE FROM messages
-        WHERE user_id = ${userId} AND is_deleted AND NOT ${attachedToWaitingSend(sql)}
-        RETURNING id
-      `;
-      deleted += removedEmails.length;
+      try {
+        deleted += await deleteMessages(
+          sql,
+          env,
+          deps,
+          (tx) => tx`
+            DELETE FROM messages
+            WHERE user_id = ${userId} AND is_deleted AND NOT ${attachedToWaitingSend(/** @type {any} */ (tx))}
+            RETURNING id
+          `,
+        );
+      } catch (error) {
+        return searchUnavailable(error);
+      }
     }
     if (scope === 'all' || SNAPSHOT_TYPES.has(scope)) {
       const removedSnapshots =
@@ -775,12 +764,22 @@ export async function deleteRecycleBinItems(sql, userId, body, env = {}) {
   }
 
   if (type === 'email') {
-    const [removed] = await sql`
-      DELETE FROM messages
-      WHERE id = ${id} AND user_id = ${userId} AND is_deleted
-        AND NOT ${attachedToWaitingSend(sql)}
-      RETURNING id
-    `;
+    let removed;
+    try {
+      removed = await deleteMessages(
+        sql,
+        env,
+        deps,
+        (tx) => tx`
+          DELETE FROM messages
+          WHERE id = ${id} AND user_id = ${userId} AND is_deleted
+            AND NOT ${attachedToWaitingSend(/** @type {any} */ (tx))}
+          RETURNING id
+        `,
+      );
+    } catch (error) {
+      return searchUnavailable(error);
+    }
     if (!removed) {
       const [held] = await sql`
         SELECT 1 FROM messages WHERE id = ${id} AND user_id = ${userId} AND is_deleted
@@ -808,12 +807,13 @@ export async function deleteRecycleBinItems(sql, userId, body, env = {}) {
  * Hourly cron sweep: permanently removes recycle_bin rows past expires_at and
  * soft-deleted messages older than 30 days. Bounded per tick; any R2 objects
  * whose inline delete fails are still covered by recycle_bin_cleanup trigger
- * in objectCleanup.js.
+ * in objectCleanup.js. Emails wait for the next tick when search is down.
  *
  * @param {import('postgres').Sql} sql
- * @param {{FILES?: R2Bucket}} [env]
+ * @param {any} [env]
+ * @param {{deleteDocuments?: typeof deleteDocuments}} [deps]
  */
-export async function purgeExpiredRecycleBin(sql, env = {}) {
+export async function purgeExpiredRecycleBin(sql, env = {}, deps = {}) {
   const removedSnapshots = await sql`
     DELETE FROM recycle_bin
     WHERE id IN (
@@ -824,26 +824,31 @@ export async function purgeExpiredRecycleBin(sql, env = {}) {
     )
     RETURNING id, object_key AS "objectKey"
   `;
-  const removedEmails = await sql`
-    DELETE FROM messages
-    WHERE id IN (
-      SELECT id FROM messages
-      WHERE is_deleted
-        AND COALESCE(deleted_at, expired_at, sent_at) <= now() - interval '30 days'
-        AND NOT ${attachedToWaitingSend(sql)}
-      ORDER BY COALESCE(deleted_at, expired_at, sent_at) ASC
-      LIMIT ${PURGE_BATCH_LIMIT}
-    )
-    RETURNING id
-  `;
   const objectKeys = removedSnapshots
     .map((row) => row.objectKey)
     .filter(Boolean)
     .map(String);
   await deleteR2Objects(env.FILES, objectKeys);
+  const emails = await deleteMessages(
+    sql,
+    env,
+    deps,
+    (tx) => tx`
+      DELETE FROM messages
+      WHERE id IN (
+        SELECT id FROM messages
+        WHERE is_deleted
+          AND COALESCE(deleted_at, expired_at, sent_at) <= now() - interval '30 days'
+          AND NOT ${attachedToWaitingSend(/** @type {any} */ (tx))}
+        ORDER BY COALESCE(deleted_at, expired_at, sent_at) ASC
+        LIMIT ${PURGE_BATCH_LIMIT}
+      )
+      RETURNING id
+    `,
+  );
   return {
     snapshots: removedSnapshots.length,
-    emails: removedEmails.length,
+    emails,
   };
 }
 

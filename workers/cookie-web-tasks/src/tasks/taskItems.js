@@ -9,6 +9,7 @@ import { normalizeTaskMetadata, normalizeTaskDuration } from './taskMetadata.js'
 import { parseTaskRecurrence, taskOccurrence } from './taskRecurrence.js';
 import { pushTaskCompletion } from '../todoist/todoistPush.js';
 import { isAncestorOf } from './ancestry.js';
+import { archiveTasks } from './taskArchive.js';
 import { attachmentKeysOf, deleteVanishedAttachments } from './taskComments.js';
 import { removeTaskItemFromMeili, syncTaskItemToMeili } from './taskItemMeiliSync.js';
 import { validId } from '../../../../shared/pagination.js';
@@ -1081,56 +1082,43 @@ export async function deleteTaskItem(sql, userId, body, env, deps = {}) {
   const id = validId(body?.id) ? String(body.id) : null;
   if (!id) return Response.json({ error: 'A valid task id is required' }, { status: 400 });
 
-  // The task's thread (and its sub-tasks' threads) cascade with it; their
-  // attachment objects are removed once the rows are gone (taskComments.js).
+  // The task's thread (and its sub-tasks' threads) cascade with it, after a
+  // copy goes to the Recycle Bin. Attachment objects are removed once nothing
+  // refers to them (taskComments.js), so not while the bin does.
   // The key snapshot and the delete share the owner's task lock, so a
   // comment landing meanwhile is either in the snapshot or refused.
   const { attachmentKeys, deleted } = await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 1))`;
     const keys = await attachmentKeysOf(/** @type {any} */ (tx), userId);
-    const rows = await tx`
+    const subtree = await tx`
       WITH RECURSIVE subtree AS (
         SELECT t.* FROM task_items t WHERE t.id = ${id} AND t.user_id = ${userId}
         UNION ALL
         SELECT c.* FROM task_items c JOIN subtree s ON c.parent_id = s.id WHERE c.user_id = ${userId}
-      ),
-      snapshot AS (
-        SELECT
-          root.id,
-          root.user_id,
-          root.kind,
-          root.content,
-          root.project_id,
-          to_jsonb(root) AS task_json,
-          COALESCE(
-            (SELECT jsonb_agg(to_jsonb(sub) ORDER BY sub.position NULLS LAST, sub.created_at)
-             FROM subtree sub WHERE sub.id <> root.id),
-            '[]'::jsonb
-          ) AS subtasks_json
-        FROM subtree root
-        WHERE root.id = ${id}
-      ),
-      removed AS (
-        DELETE FROM task_items WHERE id = ${id} AND user_id = ${userId}
-        RETURNING id, kind, parent_id AS "parentId"
-      ),
-      archived AS (
-        INSERT INTO recycle_bin (user_id, item_type, original_id, title, subtitle, payload)
-        SELECT
-          s.user_id,
-          'task',
-          s.id,
-          COALESCE(NULLIF(btrim(s.content), ''), 'Untitled task'),
-          COALESCE(
-            (SELECT p.name FROM task_projects p WHERE p.id = s.project_id AND p.user_id = s.user_id),
-            'Inbox'
-          ),
-          jsonb_build_object('task', s.task_json, 'subtasks', s.subtasks_json)
-        FROM snapshot s
-        JOIN removed r ON r.id = s.id
-        WHERE s.kind <> 'divider'
       )
-      SELECT id, kind, "parentId" FROM removed
+      SELECT s.id, s.kind, s.parent_id AS "parentId", to_jsonb(s) AS row,
+             (SELECT p.name FROM task_projects p WHERE p.id = s.project_id) AS "projectName"
+      FROM subtree s ORDER BY (s.id = ${id}) DESC, s.position NULLS LAST, s.created_at
+    `;
+    const [root, ...subtasks] = subtree;
+    if (!root) return { attachmentKeys: keys, deleted: [] };
+    if (root.kind !== 'divider') {
+      await archiveTasks(
+        tx,
+        userId,
+        subtree.map((item) => String(item.id)),
+        {
+          type: 'task',
+          originalId: id,
+          title: String(root.row.content).trim() || 'Untitled task',
+          subtitle: root.projectName ?? 'Inbox',
+          payload: { task: root.row, subtasks: subtasks.map((item) => item.row) },
+        },
+      );
+    }
+    const rows = await tx`
+      DELETE FROM task_items WHERE id = ${id} AND user_id = ${userId}
+      RETURNING id, kind, parent_id AS "parentId"
     `;
     return { attachmentKeys: keys, deleted: rows };
   });

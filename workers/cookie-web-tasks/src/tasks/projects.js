@@ -3,6 +3,8 @@
 // on GET that the client assembles into a tree.
 
 import { isAncestorOf } from './ancestry.js';
+import { archiveTasks } from './taskArchive.js';
+import { removeTaskItemsFromMeili } from './taskItemMeiliSync.js';
 import { attachmentKeysOf, deleteVanishedAttachments } from './taskComments.js';
 import { validId } from '../../../../shared/pagination.js';
 
@@ -209,8 +211,9 @@ export async function reorderProjects(sql, userId, body) {
 }
 
 /**
- * DELETE /projects — { id }. Sub-projects go with it via the schema's
- * ON DELETE CASCADE; nothing else references a project yet.
+ * DELETE /projects — { id }. Sub-projects and tasks go with it via the
+ * schema's ON DELETE CASCADE, after a copy of them all goes to the Recycle Bin
+ * as one entry.
  *
  * @param {import('postgres').Sql} sql
  * @param {string} userId
@@ -223,19 +226,44 @@ export async function deleteProject(sql, userId, body, env, deps = {}) {
   const id = validId(body?.id) ? String(body.id) : null;
   if (!id) return Response.json({ error: 'A valid project id is required' }, { status: 400 });
 
-  // Sub-projects and tasks cascade, and the tasks' threads with them; their
-  // attachment objects are removed once the rows are gone (taskComments.js).
+  // The tasks' threads cascade too. Their attachment objects are removed once
+  // nothing refers to them (taskComments.js), so not while the bin does.
   // The key snapshot and the delete share the owner's task lock, so a
   // comment landing meanwhile is either in the snapshot or refused.
-  const { attachmentKeys, deleted } = await sql.begin(async (tx) => {
+  const { attachmentKeys, taskIds, deleted } = await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 1))`;
     const keys = await attachmentKeysOf(/** @type {any} */ (tx), userId);
+    const projects = await tx`
+      WITH RECURSIVE subtree AS (
+        SELECT p.* FROM task_projects p WHERE p.id = ${id} AND p.user_id = ${userId}
+        UNION ALL
+        SELECT c.* FROM task_projects c JOIN subtree s ON c.parent_id = s.id
+          WHERE c.user_id = ${userId}
+      )
+      SELECT s.id, to_jsonb(s) AS row FROM subtree s ORDER BY (s.id = ${id}) DESC
+    `;
+    if (!projects.length) return { attachmentKeys: keys, taskIds: [], deleted: [] };
+    const tasks = await tx`
+      SELECT t.id, t.kind, to_jsonb(t) AS row FROM task_items t
+      WHERE t.user_id = ${userId}
+        AND t.project_id = ANY(${projects.map((row) => String(row.id))}::uuid[])
+    `;
+    const ids = tasks.map((task) => String(task.id));
+    const count = tasks.filter((task) => task.kind !== 'divider').length;
+    await archiveTasks(tx, userId, ids, {
+      type: 'project',
+      originalId: id,
+      title: projects[0].row.name,
+      subtitle: count === 1 ? '1 task' : `${count} tasks`,
+      payload: { projects: projects.map((row) => row.row), tasks: tasks.map((task) => task.row) },
+    });
     const rows = await tx`
       DELETE FROM task_projects WHERE id = ${id} AND user_id = ${userId} RETURNING id
     `;
-    return { attachmentKeys: keys, deleted: rows };
+    return { attachmentKeys: keys, taskIds: ids, deleted: rows };
   });
   if (!deleted.length) return Response.json({ error: 'Project not found' }, { status: 404 });
   await deleteVanishedAttachments(sql, env ?? {}, userId, attachmentKeys, deps);
+  await removeTaskItemsFromMeili(env, taskIds);
   return Response.json({ ok: true });
 }

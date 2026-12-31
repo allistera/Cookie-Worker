@@ -147,20 +147,24 @@ describe('PATCH /projects', () => {
 });
 
 describe('DELETE /projects', () => {
+  // The project's rows, its tasks, the Recycle Bin entry and that entry's files.
+  const SAVED = [[{ id: PROJECT_ID, row: { name: 'Work' } }], [], [{ id: 'bin' }], []];
+
   it('deletes an owned project', async () => {
     // The owner's attachment keys are read first, so the threads of the
     // cascaded tasks can have their objects removed afterwards.
-    const sql = createMockSql([[], [{ id: PROJECT_ID }]]);
+    const sql = createMockSql([[], ...SAVED, [{ id: PROJECT_ID }]]);
     const response = await deleteProject(sql, USER_ID, { id: PROJECT_ID });
 
     expect(response.status).toBe(200);
     expect((await response.json()).ok).toBe(true);
     expect(sql.calls[0].text).toContain('FROM task_comments');
-    expect(sql.calls[1].text).toContain('DELETE FROM task_projects');
+    expect(sql.calls[3].text).toContain('INSERT INTO recycle_bin');
+    expect(sql.calls[5].text).toContain('DELETE FROM task_projects');
   });
 
   it('removes the attachment objects of the threads that cascaded', async () => {
-    const sql = createMockSql([[{ object_key: 'u/gone' }], [{ id: PROJECT_ID }], []]);
+    const sql = createMockSql([[{ object_key: 'u/gone' }], ...SAVED, [{ id: PROJECT_ID }], []]);
     const FILES = { delete: vi.fn(async () => undefined) };
     const response = await deleteProject(sql, USER_ID, { id: PROJECT_ID }, { FILES });
 

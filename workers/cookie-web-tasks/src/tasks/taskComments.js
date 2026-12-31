@@ -420,7 +420,8 @@ export async function attachmentKeysOf(sql, userId) {
 }
 
 /**
- * Deletes the objects of the keys in `before` that no longer have a row.
+ * Deletes the objects of the keys in `before` that no longer have a row, here
+ * or in the Recycle Bin.
  * Best effort: a failed object delete is reported, never surfaced, and the
  * rows stay the source of truth either way.
  *
@@ -433,7 +434,13 @@ export async function attachmentKeysOf(sql, userId) {
  */
 export async function deleteVanishedAttachments(sql, env, userId, before, deps = {}) {
   if (!before.length || !env.FILES) return 0;
-  const kept = new Set(await attachmentKeysOf(sql, userId));
+  const rows = await sql`
+    SELECT object_key FROM task_comments
+    WHERE user_id = ${userId} AND object_key IS NOT NULL
+    UNION ALL
+    SELECT object_key FROM recycle_bin_attachments WHERE object_key = ANY(${before}::text[])
+  `;
+  const kept = new Set(rows.map((row) => String(row.object_key)));
   const gone = before.filter((key) => !kept.has(key));
   await Promise.all(gone.map((key) => deleteAttachmentObject(env, key, deps, { cascade: true })));
   if (gone.length) {

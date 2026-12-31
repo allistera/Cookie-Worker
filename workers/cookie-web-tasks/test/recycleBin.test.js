@@ -71,7 +71,15 @@ describe('listRecycleBin', () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.retentionDays).toBe(RECYCLE_BIN_RETENTION_DAYS);
-    expect(body.counts).toEqual({ all: 4, email: 1, document: 1, file: 0, task: 2, event: 0 });
+    expect(body.counts).toEqual({
+      all: 4,
+      email: 1,
+      document: 1,
+      file: 0,
+      task: 2,
+      event: 0,
+      project: 0,
+    });
     expect(body.items.map((item) => item.type)).toEqual(['document', 'email']);
     expect(body.items[1]).toMatchObject({
       id: ORIG_ID,
@@ -235,11 +243,7 @@ describe('restoreRecycleBinItem', () => {
         },
       ],
       [], // project missing
-      [], // availableId root
-      [], // INSERT root
-      [], // availableId child
-      [], // INSERT child
-      [], // DELETE FROM recycle_bin
+      // Nothing else is found, so each task returns under its own id.
     ]);
     const response = await restoreRecycleBinItem(sql, USER, { type: 'task', id: ITEM_ID }, {});
     expect(response.status).toBe(200);
@@ -250,7 +254,11 @@ describe('restoreRecycleBinItem', () => {
       destination: `/tasks?project=inbox&task=${ORIG_ID}`,
     });
     expect(body.restored.fallback).toContain('Tasks Inbox');
-    expect(sql.calls.filter((c) => c.text.includes('INSERT INTO task_items'))).toHaveLength(2);
+    const insert = sql.calls.find((c) => c.text.includes('INSERT INTO task_items'));
+    expect(insert.values[1].__json).toMatchObject([
+      { id: ORIG_ID, parent_id: null, project_id: null },
+      { id: SUB_ID, parent_id: ORIG_ID, project_id: null },
+    ]);
   });
 
   test('restores a calendar event to the primary native calendar when its original calendar is gone', async () => {
