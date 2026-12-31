@@ -454,7 +454,12 @@ with comma-separated trusted hostname suffixes; missing or blank configuration
 keeps the defaults. This restriction is checked on creation and refresh.
 Besides **Sync now** (`action=sync`), `GET /calendars` refreshes subscriptions
 by itself: after answering, it syncs the two stalest feeds last synced more than
-12 hours ago, under the same per-user sync quota.
+12 hours ago, under the same per-user sync quota. Both take the reader's IANA
+`timeZone` (a body field, and a query parameter), as does creating a
+subscription. Event times are stored without a zone, so a feed's UTC and `TZID`
+times are put on that clock, and its floating times are kept as written. Without
+a `timeZone` a sync keeps the feed's own clock and `GET /calendars` refreshes
+nothing.
 Embedded credentials and plain HTTP are rejected. Sync checks DNS for private
 addresses, refuses redirects, and caps responses at 5 MB with a 10-second fetch
 timeout. The DoH precheck alone does not prevent DNS rebinding because `fetch()`

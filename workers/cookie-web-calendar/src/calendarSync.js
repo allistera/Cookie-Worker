@@ -201,13 +201,21 @@ const toDateKeyLocal = (date) =>
 const toTimeKeyLocal = (date) => `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 
 /**
+ * The wall-clock date and time a timed occurrence is stored at. Cookie's event
+ * times have no zone of their own: they are read on the clock of whoever opens
+ * the calendar. A time the feed gives a zone (UTC or a TZID) is an instant, so
+ * it is put on that clock (`viewerZone`); a floating one is kept as written.
+ * Without a viewer zone the source's own wall time is all there is.
+ *
  * @param {Date} date
- * @param {string | undefined} timeZone
+ * @param {string | undefined} sourceZone
+ * @param {string | null} viewerZone
  */
-function timedOccurrenceKeys(date, timeZone) {
-  if (!timeZone) {
+function timedOccurrenceKeys(date, sourceZone, viewerZone) {
+  if (!sourceZone) {
     return { date: toDateKeyLocal(date), time: toTimeKeyLocal(date) };
   }
+  const timeZone = viewerZone ?? sourceZone;
   if (timeZone === 'Etc/UTC' || timeZone === 'UTC') {
     return { date: toDateKeyUTC(date), time: toTimeKeyUTC(date) };
   }
@@ -303,8 +311,9 @@ function occurrenceSpans(event, windowStart, windowEnd, max, expandOngoing = fal
  * @param {Date} windowStart
  * @param {Date} windowEnd
  * @param {number} max
+ * @param {string | null} viewerZone
  */
-function timedOccurrences(event, windowStart, windowEnd, max) {
+function timedOccurrences(event, windowStart, windowEnd, max, viewerZone) {
   const { spans: all, truncated } = occurrenceSpans(event, windowStart, windowEnd, max);
   const spans = all.filter(({ start }) => start >= windowStart && start <= windowEnd);
 
@@ -313,7 +322,7 @@ function timedOccurrences(event, windowStart, windowEnd, max) {
     // An override carries its own TZID (copied onto its start by node-ical);
     // plain RRULE instances carry the master's.
     const timeZone = /** @type {any} */ (start).tz ?? event.start.tz;
-    const keys = timedOccurrenceKeys(new Date(start), timeZone);
+    const keys = timedOccurrenceKeys(new Date(start), timeZone, viewerZone);
     return {
       date: keys.date,
       time: keys.time,
@@ -373,11 +382,12 @@ function allDayOccurrences(event, windowStart, windowEnd, max = MAX_OCCURRENCES_
  * @param {Date} windowStart
  * @param {Date} windowEnd
  * @param {number} max
+ * @param {string | null} viewerZone
  */
-function eventOccurrences(event, windowStart, windowEnd, max) {
+function eventOccurrences(event, windowStart, windowEnd, max, viewerZone) {
   return event.datetype === 'date'
     ? allDayOccurrences(event, windowStart, windowEnd, max)
-    : timedOccurrences(event, windowStart, windowEnd, max);
+    : timedOccurrences(event, windowStart, windowEnd, max, viewerZone);
 }
 
 /**
@@ -385,9 +395,10 @@ function eventOccurrences(event, windowStart, windowEnd, max) {
  * @param {Date} windowStart
  * @param {Date} now
  * @param {Date} windowEnd
+ * @param {string | null} viewerZone
  * @returns {{rows: any[], truncated: boolean}}
  */
-function parseEvents(icsText, windowStart, now, windowEnd) {
+function parseEvents(icsText, windowStart, now, windowEnd, viewerZone) {
   const parsed = ical.parseICS(icsText);
   const today = startOfLocalDay(now);
   const rows = [];
@@ -425,12 +436,12 @@ function parseEvents(icsText, windowStart, now, windowEnd) {
     for (const side of sides) {
       if (side.room <= 0) {
         // Only a side that still had occurrences to give is truncated.
-        if (eventOccurrences(value, side.from, side.to, 1).rows.length > 0) {
+        if (eventOccurrences(value, side.from, side.to, 1, viewerZone).rows.length > 0) {
           truncated = true;
         }
         continue;
       }
-      const occurrences = eventOccurrences(value, side.from, side.to, side.max);
+      const occurrences = eventOccurrences(value, side.from, side.to, side.max, viewerZone);
       if (occurrences.truncated) truncated = true;
       let added = 0;
       for (const occurrence of occurrences.rows) {
@@ -527,6 +538,7 @@ function reuseOccurrenceIds(previous, rows) {
  * @param {string} userId
  * @param {string} url
  * @param {typeof requestPublicHttps} [request]
+ * @param {string | null} [timeZone] IANA zone of the person reading the calendar
  */
 export async function syncCalendarSubscription(
   sql,
@@ -534,6 +546,7 @@ export async function syncCalendarSubscription(
   userId,
   url,
   request = requestPublicHttps,
+  timeZone = null,
 ) {
   const now = new Date();
   const windowStart = new Date(now.getTime() - EXPAND_PAST_DAYS * MS_PER_DAY);
@@ -543,7 +556,7 @@ export async function syncCalendarSubscription(
   let truncated;
   try {
     const icsText = await fetchIcs(url, request);
-    ({ rows, truncated } = parseEvents(icsText, windowStart, now, windowEnd));
+    ({ rows, truncated } = parseEvents(icsText, windowStart, now, windowEnd, timeZone));
   } catch (error) {
     return recordSyncError(sql, calendarId, error);
   }

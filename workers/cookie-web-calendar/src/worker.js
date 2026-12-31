@@ -75,8 +75,11 @@ const router = createRouter(
     'DELETE /calendar-events': async ({ sql, userId, env, body }) =>
       deleteEvent(sql, userId, await body(), env),
 
-    'GET /calendars': ({ sql, userId, env, ctx }) =>
-      listCalendars(sql, userId, env, { defer: (task) => deferWithSql(task, env, ctx) }),
+    'GET /calendars': ({ sql, userId, url, env, ctx }) =>
+      listCalendars(sql, userId, env, {
+        defer: (task) => deferWithSql(task, env, ctx),
+        timeZone: url.searchParams.get('timeZone'),
+      }),
     'POST /calendars': async ({ sql, userId, env, body: readBody }) => {
       const body = await readBody();
       if (body.action === 'sync') {

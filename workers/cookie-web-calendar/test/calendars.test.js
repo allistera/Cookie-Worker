@@ -141,6 +141,7 @@ describe('GET calendar management', () => {
       defer: (task) => deferred.push(task),
       now: () => now,
       sync,
+      timeZone: 'Europe/London',
     });
 
     // The response does not wait for any feed.
@@ -156,7 +157,34 @@ describe('GET calendar management', () => {
       'never',
       'older',
     ]);
+    expect(sync.mock.calls.map((call) => /** @type {any[]} */ (call)[5])).toEqual([
+      'Europe/London',
+      'Europe/London',
+    ]);
   });
+
+  // The connector lists calendars without one: a refresh then would put every
+  // UTC time back on the UTC clock.
+  it.each([undefined, null, 'Not/AZone'])(
+    'leaves stale feeds alone when the time zone is %s',
+    async (timeZone) => {
+      sqlQueue = [
+        [
+          {
+            id: CALENDAR_ID,
+            name: 'Holidays',
+            color: '#d15c4e',
+            subscriptionUrl: 'https://calendar.google.com/calendar/ical/x/public/basic.ics',
+            subscriptionSyncedAt: null,
+            defaultCalendarId: null,
+          },
+        ],
+      ];
+      const defer = vi.fn();
+      await listCalendars(makeSql(), USER_ID, env, { defer, timeZone });
+      expect(defer).not.toHaveBeenCalled();
+    },
+  );
 
   it('leaves fresh feeds and feeds without a background seam alone', async () => {
     const feed = {
@@ -262,6 +290,8 @@ describe('POST calendar management', () => {
       CALENDAR_ID,
       USER_ID,
       'https://p176-caldav.icloud.com/published/2/example?team=1',
+      undefined,
+      null,
     );
   });
 
@@ -582,13 +612,21 @@ describe('syncCalendar', () => {
       ],
     ];
     const sync = vi.fn(async () => ({ ok: true, count: 2 }));
-    const response = await syncCalendar(makeSql(), USER_ID, { id: CALENDAR_ID }, env, sync);
+    const response = await syncCalendar(
+      makeSql(),
+      USER_ID,
+      { id: CALENDAR_ID, timeZone: 'Europe/London' },
+      env,
+      sync,
+    );
     expect(response.status).toBe(200);
     expect(sync).toHaveBeenCalledWith(
       expect.anything(),
       CALENDAR_ID,
       USER_ID,
       'https://calendar.google.com/calendar/ical/allisteraall%40gmail.com/public/basic.ics',
+      undefined,
+      'Europe/London',
     );
   });
 
@@ -610,6 +648,8 @@ describe('syncCalendar', () => {
       CALENDAR_ID,
       USER_ID,
       'https://p176-caldav.icloud.com/published/2/example',
+      undefined,
+      null,
     );
   });
 
