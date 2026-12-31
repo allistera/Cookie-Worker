@@ -151,7 +151,8 @@ describe('GET calendar management', () => {
 
     sqlQueue = [[{ allowed: true }]];
     await deferred[0](makeSql());
-    expect(queriesRun.at(-1)?.values).toContain('calendar-sync');
+    expect(queriesRun.at(-2)?.values).toContain('calendar-sync');
+    expect(queriesRun.at(-1)?.values).toContainEqual(['never', 'older']);
     // At most two per request: the never-synced feed, then the oldest.
     expect(sync.mock.calls.map((call) => /** @type {any[]} */ (call)[1])).toEqual([
       'never',

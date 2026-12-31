@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { insertUser } from '../../../test/database/fixtures.js';
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
 import { expectContractResponse } from '../../../shared/test/contracts.js';
+import { listCalendars } from '../src/calendars.js';
 import { createEvent, listEvents, updateEvent, deleteEvent } from '../src/calendarEvents.js';
 import { manageCalendarFeeds, readCalendarFeed } from '../src/calendarFeeds.js';
 
@@ -235,5 +236,48 @@ describe.skipIf(!hasTestDatabase())('calendar Worker contracts on PostgreSQL', (
     );
     const revoked = await readCalendarFeed(sql, feedRequest(), { cache });
     expect(revoked.status).toBe(404);
+  });
+
+  it('GET /calendars: feeds that keep failing do not hold up the others', async () => {
+    const reader = crypto.randomUUID();
+    await insertUser(sql, { id: reader });
+    const url = (/** @type {string} */ name) =>
+      `https://calendar.google.com/calendar/ical/${name}/public/basic.ics`;
+    const feeds = [
+      ['broken-1', url('broken-1'), 5],
+      ['broken-2', url('broken-2'), 4],
+      ['host-no-longer-allowed', 'https://feeds.example.com/x.ics', 6],
+      ['working', url('working'), 1],
+    ];
+    for (const [name, feedUrl, days] of feeds) {
+      await sql`INSERT INTO calendars (user_id, name, color, subscription_url, subscription_synced_at)
+        VALUES (${reader}, ${name}, '#1a73e8', ${feedUrl}, now() - make_interval(days => ${days}))`;
+    }
+    /** @type {string[]} */
+    let tried = [];
+    const sync = async (/** @type {any[]} */ ...[, , , feedUrl]) => {
+      tried.push(feedUrl);
+      return { ok: false, error: 'down' };
+    };
+    const load = async (now = Date.now()) => {
+      tried = [];
+      /** @type {((sql: any) => Promise<void>)[]} */
+      const deferred = [];
+      const response = await listCalendars(sql, reader, /** @type {any} */ ({}), {
+        defer: (task) => deferred.push(task),
+        now: () => now,
+        sync: /** @type {any} */ (sync),
+        timeZone: 'Europe/London',
+      });
+      for (const task of deferred) await task(sql);
+      expect(JSON.stringify(await response.json())).not.toContain('ttempted');
+      return tried;
+    };
+
+    expect(await load()).toEqual([url('broken-1'), url('broken-2')]);
+    expect(await load()).toEqual([url('working')]);
+    // All were just tried, so nothing is asked again until the retry is due.
+    expect(await load()).toEqual([]);
+    expect(await load(Date.now() + 2 * 3_600_000)).toEqual([url('broken-1'), url('broken-2')]);
   });
 });

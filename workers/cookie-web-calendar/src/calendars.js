@@ -69,6 +69,9 @@ const SYNC_RATE_LIMIT = { limit: 5, windowMs: 60_000 };
 // refresh of the feeds last synced longer ago than this, the stalest first and
 // at most a couple per request, under the same per-user sync quota.
 const SUBSCRIPTION_REFRESH_MS = 12 * 60 * 60 * 1000;
+// A feed tried in the background waits this long for its next turn, so one that
+// keeps failing does not hold up the others.
+const SUBSCRIPTION_RETRY_MS = 60 * 60 * 1000;
 const MAX_LAZY_REFRESHES = 2;
 
 /**
@@ -99,6 +102,7 @@ async function fetchCalendarsAndDefault(sql, userId) {
   const rows = await sql`
     SELECT c.id, c.name, c.color, c.subscription_url AS "subscriptionUrl",
            c.subscription_synced_at AS "subscriptionSyncedAt", c.subscription_error AS "subscriptionError",
+           c.subscription_attempted_at AS "attemptedAt",
            u.prefs ->> 'defaultCalendarId' AS "defaultCalendarId",
            u.prefs -> 'workingHours' AS "workingHours"
     FROM users u
@@ -159,20 +163,31 @@ async function ensureDefaultCalendars(sql, userId, existing) {
  * @param {import('./sentry.js').CalendarEnv} [env]
  */
 /**
- * The subscribed calendars due a refresh, stalest (or never synced) first.
+ * The subscribed calendars due a refresh, the longest since synced or tried (or
+ * never) first. A host no longer allowed is not due: it would only take a turn.
  *
- * @param {{id: string, subscriptionUrl?: string | null, subscriptionSyncedAt?: Date | string | null}[]} calendars
+ * @param {{id: string, subscriptionUrl?: string | null, subscriptionSyncedAt?: Date | string | null, attemptedAt?: Date | string | null}[]} calendars
  * @param {number} now
+ * @param {string[]} allowlist
  */
-function staleSubscriptions(calendars, now) {
-  const syncedAt = (/** @type {{subscriptionSyncedAt?: Date | string | null}} */ calendar) =>
-    calendar.subscriptionSyncedAt ? new Date(calendar.subscriptionSyncedAt).getTime() : 0;
+function staleSubscriptions(calendars, now, allowlist) {
+  const time = (/** @type {Date | string | null | undefined} */ value) =>
+    value ? new Date(value).getTime() : 0;
   return calendars
+    .map((calendar) => ({
+      calendar,
+      synced: time(calendar.subscriptionSyncedAt),
+      tried: time(calendar.attemptedAt),
+    }))
     .filter(
-      (calendar) => calendar.subscriptionUrl && now - syncedAt(calendar) > SUBSCRIPTION_REFRESH_MS,
+      ({ calendar, synced, tried }) =>
+        now - synced > SUBSCRIPTION_REFRESH_MS &&
+        now - tried > SUBSCRIPTION_RETRY_MS &&
+        validSubscriptionUrl(calendar.subscriptionUrl, allowlist),
     )
-    .sort((a, b) => syncedAt(a) - syncedAt(b))
-    .slice(0, MAX_LAZY_REFRESHES);
+    .sort((a, b) => Math.max(a.synced, a.tried) - Math.max(b.synced, b.tried))
+    .slice(0, MAX_LAZY_REFRESHES)
+    .map(({ calendar }) => calendar);
 }
 
 /**
@@ -204,6 +219,11 @@ export async function refreshSubscriptions(
   timeZone = null,
 ) {
   if (await claimSyncQuota(sql, userId)) return;
+  // Before the feeds are read, so one that never finishes loses its turn too.
+  await sql`
+    UPDATE calendars SET subscription_attempted_at = now()
+    WHERE user_id = ${userId} AND id = ANY(${calendars.map(({ id }) => id)}::uuid[])
+  `;
   const allowlist = calendarSubscriptionAllowlist(env);
   for (const calendar of calendars) {
     // Re-validated like a manual sync, so a host no longer allowed is skipped.
@@ -235,7 +255,14 @@ export async function listCalendars(sql, userId, env = /** @type {any} */ ({}), 
   let calendars = await ensureDefaultCalendars(sql, userId, existing);
   const timeZone = readerTimeZone(options.timeZone);
   const stale =
-    options.defer && timeZone ? staleSubscriptions(calendars, (options.now ?? Date.now)()) : [];
+    options.defer && timeZone
+      ? staleSubscriptions(
+          calendars,
+          (options.now ?? Date.now)(),
+          calendarSubscriptionAllowlist(env),
+        )
+      : [];
+  calendars = calendars.map(({ attemptedAt: _attemptedAt, ...calendar }) => calendar);
   if (stale.length) {
     options.defer?.((background) =>
       refreshSubscriptions(background, userId, stale, env, options.sync, timeZone),
