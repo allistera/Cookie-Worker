@@ -11,6 +11,7 @@ import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/
 import { parseCalendarInvitation } from '../../cookie-web-messages/src/calendarInvite.js';
 import { invitationView, syncInvitation } from '../../cookie-web-messages/src/invitations.js';
 import { handleInvitationReply } from '../src/invitationReply.js';
+import { reconcileOutboundDeliveries } from '../src/outbound.js';
 
 const OWNER = '11111111-1111-4111-8111-111111111111';
 const CALENDAR = '22222222-2222-4222-8222-222222222222';
@@ -289,6 +290,53 @@ describe.skipIf(!hasTestDatabase())('calendar invitations on PostgreSQL', () => 
     expect(sent[1].payload).toEqual(sent[0].payload);
     expect(await sql`SELECT id FROM outbound_deliveries`).toHaveLength(1);
     expect((await entries())[0]).toMatchObject({ tone: 'suggested' });
+  });
+
+  it('never sends an answer that a later one replaced', async () => {
+    const { view } = await readInvitationMail(invitationIcs());
+    const outcomes = [{ status: 'not_sent' }];
+    const { services, sent } = sendServices(
+      () => /** @type {any} */ (outcomes.shift() ?? { status: 'sent' }),
+    );
+
+    expect((await reply(services, view.id, 'accepted')).status).toBe(503);
+    expect((await reply(services, view.id, 'declined')).status).toBe(200);
+    await reconcileOutboundDeliveries(sql, services);
+
+    expect(sent.map(({ payload }) => payload.subject)).toEqual([
+      'Accepted: Team sync',
+      'Declined: Team sync',
+    ]);
+    expect((await sql`SELECT response FROM calendar_invitations`)[0].response).toBe('declined');
+  });
+
+  it('drops a waiting change of mind when the recorded answer is given again', async () => {
+    const { view } = await readInvitationMail(invitationIcs());
+    const outcomes = [{ status: 'sent' }, { status: 'not_sent' }];
+    const { services, sent } = sendServices(
+      () => /** @type {any} */ (outcomes.shift() ?? { status: 'sent' }),
+    );
+
+    expect((await reply(services, view.id, 'accepted')).status).toBe(200);
+    expect((await reply(services, view.id, 'declined')).status).toBe(503);
+    expect((await reply(services, view.id, 'accepted')).status).toBe(200);
+    await reconcileOutboundDeliveries(sql, services);
+
+    expect(sent).toHaveLength(2);
+  });
+
+  it('asks for another try while an earlier answer is on its way', async () => {
+    const { view } = await readInvitationMail(invitationIcs());
+    const { services, sent } = sendServices(() => ({ status: 'not_sent' }));
+    await reply(services, view.id, 'accepted');
+    await sql`UPDATE outbound_deliveries SET claimed_at = now(), claim_token = gen_random_uuid(),
+      attempts = 1`;
+
+    const response = await reply(services, view.id, 'declined');
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: 'DELIVERY_PENDING' });
+    expect(sent).toHaveLength(1);
+    expect(await sql`SELECT id FROM outbound_deliveries`).toHaveLength(1);
   });
 
   it('does not send again when the answer was delivered but could not be recorded', async () => {

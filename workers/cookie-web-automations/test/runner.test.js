@@ -55,7 +55,7 @@ describe('runDueAutomations', () => {
         {
           TASKS: createTasksService(),
           OPENAI_API_KEY: 'test-key',
-          AUTOMATION_WORKFLOW: { create },
+          AUTOMATION_WORKFLOW: { create, get: vi.fn() },
         },
         NOW,
         report,
@@ -90,7 +90,7 @@ describe('runDueAutomations', () => {
         {
           TASKS: createTasksService(),
           OPENAI_API_KEY: 'test-key',
-          AUTOMATION_WORKFLOW: { create },
+          AUTOMATION_WORKFLOW: { create, get: vi.fn() },
         },
         NOW,
         report,
@@ -209,6 +209,49 @@ describe('runDueAutomations', () => {
     );
     expect(sql.calls[2].text).toContain('DELETE FROM automation_events');
     expect(sql.calls[3].text).toContain('FROM todoist_connections');
+  });
+
+  test.each([
+    ['running', async () => ({ status: 'running' }), false],
+    ['waiting', async () => ({ status: 'waiting' }), false],
+    ['errored', async () => ({ status: 'errored' }), true],
+    ['complete', async () => ({ status: 'complete' }), true],
+    [
+      'missing',
+      async () => {
+        throw new Error('(instance.not_found) Instance does not exist');
+      },
+      true,
+    ],
+    [
+      'unreadable',
+      async () => {
+        throw new Error('internal error');
+      },
+      false,
+    ],
+  ])('settles a run past 15 minutes by its workflow: %s', async (_name, status, fails) => {
+    const sql = createMockSql([[{ id: 'run-long' }]]);
+    const get = vi.fn(async () => ({ status }));
+
+    await runDueAutomations(
+      sql,
+      {
+        TASKS: createTasksService(),
+        OPENAI_API_KEY: 'test-key',
+        AUTOMATION_WORKFLOW: { create: vi.fn(), get },
+      },
+      NOW,
+      vi.fn(),
+    );
+
+    expect(get).toHaveBeenCalledExactlyOnceWith('run-long');
+    const failed = sql.calls.filter((/** @type {any} */ call) =>
+      call.text.includes("SET status = 'failed'"),
+    );
+    expect(failed.map((/** @type {any} */ call) => call.values)).toEqual(
+      fails ? [[['run-long']]] : [],
+    );
   });
 
   test('claims each automation in a transaction of its own, only when its turn comes', async () => {
@@ -815,7 +858,7 @@ describe('executeRun', () => {
       sql,
       {
         ...runnerEnv(createTasksService(), model),
-        AUTOMATION_WORKFLOW: { create },
+        AUTOMATION_WORKFLOW: { create, get: vi.fn() },
       },
       { ...AUTOMATION, id: parentId, name: 'Step one' },
       'run-1',

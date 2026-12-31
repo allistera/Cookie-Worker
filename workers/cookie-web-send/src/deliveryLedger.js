@@ -82,7 +82,8 @@ export async function claimDelivery(sql, delivery) {
   const result = await sql.begin(async (/** @type {any} */ tx) => {
     const [row] = await tx`SELECT *, clock_timestamp() AS clock FROM outbound_deliveries
       WHERE id = ${delivery.id} AND user_id = ${delivery.user_id} FOR UPDATE`;
-    if (!row) throw new Error('Delivery record is unavailable');
+    // Dropped by a later choice (dropUnsentDeliveries) before it was claimed.
+    if (!row) return { error: 'DELIVERY_NOT_SENT' };
     const now = new Date(row.clock).getTime();
     // Older clients did not identify logical messages. Within the original
     // provider window an identical payload remains a retry. After it closes,
@@ -192,4 +193,26 @@ export async function stopUnconfirmedDelivery(sql, userId, key) {
     claimed_at = NULL, claim_token = NULL, last_error = 'confirmation_required', updated_at = now()
     WHERE user_id = ${userId} AND source_key = ${key}
       AND provider_id IS NULL AND status IN ('pending', 'sending')`;
+}
+
+/**
+ * Drops the deliveries under a key prefix that a newer choice replaces, so
+ * that the recovery pass cannot send them after it. Only ones that certainly
+ * sent nothing go. Answers whether one is being sent right now, in which case
+ * the newer choice has to wait to learn how it ended.
+ *
+ * @param {any} sql @param {string} userId @param {string} prefix @param {string} keepKey
+ * @returns {Promise<boolean>}
+ */
+export async function dropUnsentDeliveries(sql, userId, prefix, keepKey) {
+  await sql`DELETE FROM outbound_deliveries
+    WHERE user_id = ${userId} AND starts_with(source_key, ${prefix}) AND source_key <> ${keepKey}
+      AND status IN ('pending', 'sending') AND provider_id IS NULL
+      AND attempts = 0 AND claimed_at IS NULL`;
+  const inFlight = await sql`SELECT 1 FROM outbound_deliveries
+    WHERE user_id = ${userId} AND starts_with(source_key, ${prefix}) AND source_key <> ${keepKey}
+      AND status = 'sending' AND provider_id IS NULL
+      AND claimed_at > now() - make_interval(secs => ${DELIVERY_LEASE_MS / 1000})
+    LIMIT 1`;
+  return inFlight.length > 0;
 }

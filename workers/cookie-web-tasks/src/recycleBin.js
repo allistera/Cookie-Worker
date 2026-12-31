@@ -703,8 +703,25 @@ export async function restoreRecycleBinItem(sql, userId, body, env = {}) {
 }
 
 /**
+ * Deleting an email for good takes its attachments with it. One that a
+ * scheduled email has yet to send stays until that has gone, or the scheduled
+ * email would go out without its file.
+ *
+ * @param {import('postgres').Sql} sql
+ */
+function attachedToWaitingSend(sql) {
+  return sql`EXISTS (
+    SELECT 1 FROM attachments a
+    JOIN scheduled_send_attachments ssa ON ssa.attachment_id = a.id
+    JOIN scheduled_sends s ON s.id = ssa.scheduled_send_id
+    WHERE a.message_id = messages.id AND s.status IN ('pending', 'sending')
+  )`;
+}
+
+/**
  * DELETE /recycle-bin — permanently deletes one item ({ type, id }) or empties
- * the bin ({ empty: true, type?: 'all' | itemType }).
+ * the bin ({ empty: true, type?: 'all' | itemType }). Emptying skips an email
+ * that a scheduled one still attaches a file from; alone, that is a 409.
  *
  * @param {import('postgres').Sql} sql
  * @param {string} userId
@@ -724,7 +741,7 @@ export async function deleteRecycleBinItems(sql, userId, body, env = {}) {
     if (scope === 'all' || scope === 'email') {
       const removedEmails = await sql`
         DELETE FROM messages
-        WHERE user_id = ${userId} AND is_deleted
+        WHERE user_id = ${userId} AND is_deleted AND NOT ${attachedToWaitingSend(sql)}
         RETURNING id
       `;
       deleted += removedEmails.length;
@@ -761,9 +778,17 @@ export async function deleteRecycleBinItems(sql, userId, body, env = {}) {
     const [removed] = await sql`
       DELETE FROM messages
       WHERE id = ${id} AND user_id = ${userId} AND is_deleted
+        AND NOT ${attachedToWaitingSend(sql)}
       RETURNING id
     `;
-    if (!removed) return fail('Email not found in recycle bin', 404);
+    if (!removed) {
+      const [held] = await sql`
+        SELECT 1 FROM messages WHERE id = ${id} AND user_id = ${userId} AND is_deleted
+      `;
+      return held
+        ? fail('A scheduled email attaches a file from this one. Try again once it is sent.', 409)
+        : fail('Email not found in recycle bin', 404);
+    }
     return Response.json({ deleted: 1 }, { headers: NO_STORE });
   }
 
@@ -805,6 +830,7 @@ export async function purgeExpiredRecycleBin(sql, env = {}) {
       SELECT id FROM messages
       WHERE is_deleted
         AND COALESCE(deleted_at, expired_at, sent_at) <= now() - interval '30 days'
+        AND NOT ${attachedToWaitingSend(sql)}
       ORDER BY COALESCE(deleted_at, expired_at, sent_at) ASC
       LIMIT ${PURGE_BATCH_LIMIT}
     )

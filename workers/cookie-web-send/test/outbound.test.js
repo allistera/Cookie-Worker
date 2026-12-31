@@ -25,8 +25,8 @@ import {
   validateOutboundMessage,
   withAttachmentPayloadSlot,
   AttachmentSlotBusyError,
-  sentCopyMessageId,
 } from '../src/outbound.js';
+import { sentCopyMessageId } from '../../../shared/sentCopyMessageId.js';
 import { parseScheduledFor } from '../src/scheduled.js';
 import { createMockSql } from './helpers.js';
 

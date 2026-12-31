@@ -310,6 +310,7 @@ describe('deleteRecycleBinItems and purgeExpiredRecycleBin', () => {
   test('empties the whole recycle bin across messages and snapshots', async () => {
     const env = { FILES: /** @type {any} */ ({ delete: vi.fn(async () => {}) }) };
     const sql = createMockSql([
+      [], // the condition on scheduled emails, a fragment
       [{ id: ORIG_ID }],
       [
         { id: ITEM_ID, objectKey: null },
@@ -326,6 +327,7 @@ describe('deleteRecycleBinItems and purgeExpiredRecycleBin', () => {
     const env = { FILES: /** @type {any} */ ({ delete: vi.fn(async () => {}) }) };
     const sql = createMockSql([
       [{ id: ITEM_ID, objectKey: `${USER}/expired-file` }],
+      [], // the condition on scheduled emails, a fragment
       [{ id: ORIG_ID }, { id: SUB_ID }],
     ]);
     const result = await purgeExpiredRecycleBin(sql, env);

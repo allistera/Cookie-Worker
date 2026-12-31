@@ -12,6 +12,7 @@ import { hasControlChars, isValidEmailAddress } from '../../../shared/email-vali
 import { validId } from '../../../shared/pagination.js';
 import { allowRequest } from '../../../shared/rate-limit.js';
 import { parseSender } from '../../../shared/emailSender.js';
+import { sentCopyMessageId } from '../../../shared/sentCopyMessageId.js';
 import {
   acceptDelivery,
   claimDelivery,
@@ -539,18 +540,6 @@ export async function withAttachmentPayloadSlot(operation) {
 
 // Thrown inside the sent-copy transaction only to roll it back.
 const LOST_SENT_COPY_RACE = new Error('lost sent-copy race');
-
-// A sent copy is keyed on the provider's id under a placeholder domain. The
-// real Message-ID is not used: mail sent to the mailbox itself also arrives
-// inbound under that id, and the two rows would collide. Cloudflare ids are
-// whole Message-IDs, "<id@domain>"; Resend's, still being repaired, are bare.
-/** @param {string} providerId */
-export function sentCopyMessageId(providerId) {
-  const cloudflareId = /^<(.+)>$/.exec(providerId)?.[1];
-  return cloudflareId
-    ? `<${cloudflareId.replaceAll('@', '.')}@cloudflare.cookie-web>`
-    : `<${providerId}@resend.cookie-web>`;
-}
 
 // Stores the sent copy in the existing tables (is_sent=true, excluded from
 // the inbox list, included in search). Threads with the replied-to message

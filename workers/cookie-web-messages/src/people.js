@@ -297,10 +297,10 @@ function fetchPeopleDirectory(sql, userId, queryPattern = null) {
     LEFT JOIN contact_insights i ON i.user_id = ${userId} AND i.address = a.address
     WHERE (
       ${queryPattern}::text IS NULL
-      OR a.address ILIKE ${queryPattern} ESCAPE '\'
-      OR coalesce(ms.name, '') ILIKE ${queryPattern} ESCAPE '\'
-      OR coalesce(i.company, '') ILIKE ${queryPattern} ESCAPE '\'
-      OR coalesce(i.role, '') ILIKE ${queryPattern} ESCAPE '\'
+      OR a.address ILIKE ${queryPattern}
+      OR coalesce(ms.name, '') ILIKE ${queryPattern}
+      OR coalesce(i.company, '') ILIKE ${queryPattern}
+      OR coalesce(i.role, '') ILIKE ${queryPattern}
     )
     ORDER BY ms.last_contact_at DESC NULLS LAST, ms.name NULLS LAST, a.address ASC
     LIMIT ${MAX_PEOPLE}

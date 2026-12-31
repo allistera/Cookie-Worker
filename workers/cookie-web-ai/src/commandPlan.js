@@ -588,7 +588,7 @@ async function hydrateMoveTasks(sql, userId, raw, today, projects) {
         )
       )
       AND (${project === null}::boolean OR t.project_id = ${project?.id ?? null}::uuid)
-      AND (${textPattern === null}::boolean OR t.content ILIKE ${textPattern} ESCAPE '\')
+      AND (${textPattern === null}::boolean OR t.content ILIKE ${textPattern})
       AND (${excludeTargetDate === null}::boolean OR t.due_date IS DISTINCT FROM ${excludeTargetDate}::date)
     ORDER BY t.due_date ASC NULLS LAST, t.position ASC, t.created_at ASC
     LIMIT ${MAX_PREVIEW_TASKS}
