@@ -15,9 +15,16 @@ const MAX_FEED_BYTES = 5 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
 const MAX_REDIRECTS = 5;
 const MAX_ERROR_CHARS = 500;
-const SYNC_BATCH_SIZE = 20;
+// One cron run refreshes every feed that is due, up to this many. A feed takes
+// three subrequests (two DNS checks and the fetch) and up to 18 with redirects,
+// so this stays under the 10,000 a Worker may make in one invocation.
+const SYNC_MAX_FEEDS = 500;
 const SYNC_CONCURRENCY = 5;
-const SYNC_INTERVAL_MINUTES = 30;
+// No feed is started after this long: a cron run is stopped at 15 minutes.
+const SYNC_TIME_BUDGET_MS = 10 * 60_000;
+// Shorter than the half hour between runs. A feed is fetched a little after
+// its run begins, so at 30 minutes it would miss every other run.
+const SYNC_INTERVAL_MINUTES = 20;
 const RETENTION_DAYS = 90;
 const MAX_ITEMS_RESPONSE = 200;
 const FEED_ACCEPT =
@@ -470,12 +477,15 @@ export async function updateFeedItem(sql, userId, input) {
 
 /**
  * Scheduled refresh: polls feeds that have not been fetched in the last
- * SYNC_INTERVAL_MINUTES, oldest first, with bounded concurrency.
+ * SYNC_INTERVAL_MINUTES, oldest first, with bounded concurrency. Feeds left
+ * over when the time is up are the first ones of the next run.
  *
  * @param {import('./sentry.js').MessagesEnv} env
- * @param {{fetchHttps?: typeof requestPublicHttps}} [options]
+ * @param {{fetchHttps?: typeof requestPublicHttps, now?: () => number}} [options]
  */
 export async function refreshDueFeeds(env, options = {}) {
+  const now = options.now ?? Date.now;
+  const deadline = now() + SYNC_TIME_BUDGET_MS;
   const sql = createSql(env.HYPERDRIVE.connectionString);
   try {
     const due = await sql`
@@ -484,26 +494,36 @@ export async function refreshDueFeeds(env, options = {}) {
       WHERE last_fetched_at IS NULL
          OR last_fetched_at < now() - make_interval(mins => ${SYNC_INTERVAL_MINUTES})
       ORDER BY last_fetched_at ASC NULLS FIRST, id ASC
-      LIMIT ${SYNC_BATCH_SIZE}
+      LIMIT ${SYNC_MAX_FEEDS}
     `;
     if (!due.length) return { attempted: 0, succeeded: 0, failed: 0 };
 
     let succeeded = 0;
     let failed = 0;
-    for (let i = 0; i < due.length; i += SYNC_CONCURRENCY) {
-      const batch = due.slice(i, i + SYNC_CONCURRENCY);
-      const results = await Promise.all(
-        batch.map((row) => syncFeedRow(sql, row, { fetchHttps: options.fetchHttps })),
-      );
-      for (const result of results) {
+    let next = 0;
+    // Each lane takes the next feed as it finishes one, so a slow feed holds up
+    // its own lane only.
+    const lane = async () => {
+      while (next < due.length && now() < deadline) {
+        const row = due[next];
+        next += 1;
+        const result = await syncFeedRow(sql, row, { fetchHttps: options.fetchHttps });
         if (result.ok) succeeded += 1;
         else failed += 1;
       }
-    }
+    };
+    await Promise.all(Array.from({ length: SYNC_CONCURRENCY }, lane));
+    const attempted = succeeded + failed;
     console.log(
-      JSON.stringify({ event: 'rss_feeds_refreshed', attempted: due.length, succeeded, failed }),
+      JSON.stringify({
+        event: 'rss_feeds_refreshed',
+        attempted,
+        succeeded,
+        failed,
+        left: due.length - attempted,
+      }),
     );
-    return { attempted: due.length, succeeded, failed };
+    return { attempted, succeeded, failed };
   } finally {
     await endSql(sql);
   }
