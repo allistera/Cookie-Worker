@@ -16,6 +16,7 @@ import { trimText } from '../../../../shared/text.js';
 
 import { escapeFilter } from '../../../../shared/meili.js';
 import { DOCUMENTS_INDEX } from '../../../../shared/meili/documents.js';
+import { primaryTab } from '../../../../shared/documentTabs.js';
 import { normalizeDocumentColor, normalizeDocumentProperties } from './documentProperties.js';
 import { normalizeDocumentTags } from './documentTags.js';
 import { resolveDailyNoteEventDate, syncDailyNoteEvents } from './dailyEventSync.js';
@@ -622,7 +623,9 @@ const documentRow = ({
  * document_versions (documentVersions.js), inside the same transaction. A
  * body that changes nothing writes nothing and answers 200 with the current
  * row and its unchanged updated_at — or 409 when its updatedAt is stale, as
- * for any other save. `options.source` is set only by restore; otherwise the
+ * for any other save. The answer's previousUpdatedAt is the version the write
+ * was applied to, so a client that sent no updatedAt (a star, a move) can tell
+ * whether it still holds the current content. `options.source` is set only by restore; otherwise the
  * writer comes from resolveWriteSource.
  *
  * @param {import('postgres').Sql} sql
@@ -765,6 +768,8 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
   let document;
   /** True when the body matched the stored row and nothing was written. */
   let unchanged = false;
+  /** @type {Date | string | undefined} */
+  let previousUpdatedAt;
   try {
     [document] = await sql.begin(
       async (/** @type {import('postgres').TransactionSql<any>} */ sql) => {
@@ -790,6 +795,18 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
           FOR UPDATE
         `;
         if (!previous) return [];
+        previousUpdatedAt = previous.updated_at;
+
+        // In a document with tabs the body lives in the tabs, and `blocks`
+        // mirrors the first. A writer that knows only blocks (the Cookie
+        // connector) means that tab: written to `blocks` alone, its edit would
+        // never be shown, and the next save from the editor would drop it.
+        const mainTab = values.blocks && !values.tabs ? primaryTab(previous.tabs) : undefined;
+        if (mainTab) {
+          values.tabs = previous.tabs.map((/** @type {any} */ tab) =>
+            tab === mainTab ? { ...tab, blocks: values.blocks } : tab,
+          );
+        }
 
         // A field counts only when its value differs from the stored one. A
         // client that re-sends what it loaded (Cookie-Web once did, comparing
@@ -928,7 +945,7 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
   // above has committed, never from inside it. A no-op changed nothing to
   // index.
   if (!unchanged) await syncDocumentToMeili(sql, env, document.id);
-  return Response.json({ document });
+  return Response.json({ document, previousUpdatedAt });
 }
 
 /**

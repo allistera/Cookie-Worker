@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { primaryTab } from '../../documentTabs.js';
 import { blocksToText, boundBlocks, textToBlocks } from '../blocks.js';
 import { ToolInputError, truncateText } from '../results.js';
 import { provided, READ_ONLY, UNTRUSTED } from './common.js';
@@ -55,6 +56,19 @@ function contentBlocks({ text, blocks }) {
     throw new ToolInputError('Pass either text or blocks, not both');
   }
   return text !== undefined ? textToBlocks(text) : blocks;
+}
+
+// All the other tabs of a document together get as much text as its body.
+const OTHER_TABS_TEXT_LIMIT = 20_000;
+
+/** @param {any[]} tabs */
+function tabTexts(tabs) {
+  let room = OTHER_TABS_TEXT_LIMIT;
+  return tabs.map(({ id, parentId, title, blocks }) => {
+    const { text, truncated } = truncateText(blocksToText(blocks), room);
+    room -= text.length;
+    return { id, parentId: parentId ?? null, title: title ?? '', text, truncated };
+  });
 }
 
 /** @type {import('./types.js').ToolDefinition[]} */
@@ -125,7 +139,8 @@ export const tools = [
       `Reads one document as plain text (headings as #, bullets as -). ${UNTRUSTED} ` +
       'Set includeBlocks to also get the raw Editor.js blocks for precise edits. If blocksLossy is ' +
       'true, embedded data was left out or the blocks were too large to return: do not send those ' +
-      'blocks back to cookie_update_document, or the omitted content is lost.',
+      'blocks back to cookie_update_document, or the omitted content is lost. In a document with ' +
+      'tabs, text and blocks are its first tab and otherTabs holds the text of the rest.',
     inputSchema: z.object({ id, includeBlocks: z.boolean().default(false) }),
     outputSchema: z.object({
       id: z.string(),
@@ -142,11 +157,26 @@ export const tools = [
       truncated: z.boolean(),
       blocks: z.array(z.unknown()).optional(),
       blocksLossy: z.boolean().optional(),
+      otherTabs: z
+        .array(
+          z.object({
+            id: z.string(),
+            parentId: z.string().nullable(),
+            title: z.string(),
+            text: z.string(),
+            truncated: z.boolean(),
+          }),
+        )
+        .optional(),
     }),
     annotations: READ_ONLY,
     async run({ id: documentId, includeBlocks }, api) {
       const { document } = await api.tasks.get('/documents', { id: documentId });
-      const { text, truncated } = truncateText(blocksToText(document.blocks));
+      /** @type {any} */
+      const mainTab = primaryTab(document.tabs);
+      const blocks = (mainTab ? mainTab.blocks : document.blocks) ?? [];
+      const otherTabs = (document.tabs ?? []).filter((/** @type {any} */ tab) => tab !== mainTab);
+      const { text, truncated } = truncateText(blocksToText(blocks));
       return {
         id: document.id,
         title: document.title,
@@ -158,7 +188,8 @@ export const tools = [
         updatedAt: document.updated_at,
         text,
         truncated,
-        ...(includeBlocks ? boundBlocks(document.blocks ?? []) : {}),
+        ...(includeBlocks ? boundBlocks(blocks) : {}),
+        ...(otherTabs.length ? { otherTabs: tabTexts(otherTabs) } : {}),
       };
     },
   },
@@ -226,6 +257,7 @@ export const tools = [
     description:
       'Changes only the fields you pass. `text` (plain text with `#` headings and `- ` bullets) or ' +
       '`blocks` replaces the whole body; use includeBlocks + blocks to edit rich content precisely. ' +
+      'In a document with tabs that is the first tab: the other tabs cannot be changed here. ' +
       '`properties` replaces the whole list of properties, so send the ones to keep as well. ' +
       'Pass expectedUpdatedAt from cookie_get_document to avoid overwriting concurrent edits.',
     inputSchema: z.object({
