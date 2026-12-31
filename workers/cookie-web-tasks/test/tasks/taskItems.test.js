@@ -537,22 +537,29 @@ describe('PATCH /task-items', () => {
 });
 
 describe('DELETE /task-items', () => {
+  const TREE_ROW = { id: ITEM_ID, kind: 'task', parentId: null, row: { content: 'Task' } };
+
   it('deletes an owned task', async () => {
     // The owner's attachment keys are read first, so a cascaded thread's
     // objects can be removed afterwards; none here, so nothing is read back.
-    const sql = createMockSql([[], [{ id: ITEM_ID }]]);
+    const sql = createMockSql([[], [TREE_ROW], [{ id: 'bin' }], [], [{ id: ITEM_ID }]]);
     const response = await deleteTaskItem(sql, USER_ID, { id: ITEM_ID });
 
     expect(response.status).toBe(200);
     expect((await response.json()).ok).toBe(true);
     expect(sql.calls[0].text).toContain('FROM task_comments');
-    expect(sql.calls[1].text).toContain('DELETE FROM task_items');
-    expect(sql.calls).toHaveLength(2);
+    // The copy goes to the Recycle Bin before the row goes.
+    expect(sql.calls[2].text).toContain('INSERT INTO recycle_bin');
+    expect(sql.calls[4].text).toContain('DELETE FROM task_items');
+    expect(sql.calls).toHaveLength(5);
   });
 
   it('removes the attachment objects of the threads that cascaded', async () => {
     const sql = createMockSql([
       [{ object_key: 'u/kept' }, { object_key: 'u/gone' }],
+      [TREE_ROW],
+      [{ id: 'bin' }],
+      [],
       [{ id: ITEM_ID, kind: 'task', parentId: null }],
       [{ object_key: 'u/kept' }],
     ]);
@@ -1148,14 +1155,15 @@ describe('dividers', () => {
 
   it('deletes a divider without touching the search index', async () => {
     // The attachment-key read comes first (no keys, so nothing is read back).
-    const sql = createMockSql([[], [{ id: ITEM_ID, kind: 'divider', parentId: null }]]);
+    const divider = { id: ITEM_ID, kind: 'divider', parentId: null };
+    const sql = createMockSql([[], [divider], [divider]]);
     vi.stubGlobal('fetch', vi.fn());
 
     const response = await deleteTaskItem(sql, USER_ID, { id: ITEM_ID }, env);
 
     expect(response.status).toBe(200);
     expect(fetch).not.toHaveBeenCalled();
-    expect(sql.calls).toHaveLength(2);
+    expect(sql.calls.some((call) => call.text.includes('recycle_bin'))).toBe(false);
     vi.unstubAllGlobals();
   });
 

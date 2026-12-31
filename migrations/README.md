@@ -667,3 +667,8 @@ right too. `0155_attachment_is_inline_backfill.sql` fills in the rows already
 stored. Apply both before deploying `cookie-web-messages` from the same
 change, which reads the column; merging to `main` runs them before the Worker
 is deployed.
+
+`0168_recycle_bin_projects_and_attachments.sql` lets a deleted project go to
+the Recycle Bin, and adds `recycle_bin_attachments`, which keeps the files on a
+deleted task's comments until its entry is restored or deleted for good. Apply
+it before deploying `cookie-web-tasks` from the same change.

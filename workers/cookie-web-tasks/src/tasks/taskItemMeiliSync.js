@@ -90,11 +90,21 @@ export async function syncTaskItemToMeili(sql, env, taskId, deps = {}) {
  * @param {string} taskId
  * @param {{deleteDocuments?: Function}} [deps]
  */
-export async function removeTaskItemFromMeili(env, taskId, deps = {}) {
+export function removeTaskItemFromMeili(env, taskId, deps = {}) {
+  return removeTaskItemsFromMeili(env, [taskId], deps);
+}
+
+/**
+ * @param {any} env
+ * @param {string[]} taskIds
+ * @param {{deleteDocuments?: Function}} [deps]
+ */
+export async function removeTaskItemsFromMeili(env, taskIds, deps = {}) {
+  if (!taskIds.length) return;
   if (env?.deferSearchSync) {
     env.deferSearchSync(
-      () => removeTaskItemFromMeili({ ...env, deferSearchSync: undefined }, taskId, deps),
-      `task-remove:${taskId}`,
+      () => removeTaskItemsFromMeili({ ...env, deferSearchSync: undefined }, taskIds, deps),
+      `task-remove:${taskIds[0]}`,
     );
     return;
   }
@@ -102,12 +112,13 @@ export async function removeTaskItemFromMeili(env, taskId, deps = {}) {
   const removeDocs = deps.deleteDocuments ?? deleteDocumentsDefault;
 
   try {
-    await removeDocs(env, TASKS_INDEX, [taskId]);
+    await removeDocs(env, TASKS_INDEX, taskIds);
   } catch (error) {
     console.log(
       JSON.stringify({
         event: 'task_item_meili_delete_failed',
-        task_item_id: taskId,
+        task_item_id: taskIds[0],
+        count: taskIds.length,
         message: /** @type {Error} */ (error).message,
       }),
     );

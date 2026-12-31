@@ -210,7 +210,7 @@ function fetchSearchDocuments(sql, userId, ids) {
  * @param {any[]} blocks
  * @param {any[]} [tabs]
  */
-function computeSearchFields(title, blocks, tabs = []) {
+export function computeSearchFields(title, blocks, tabs = []) {
   return { content_text: flattenBlocksToText(title, blocks, tabs) };
 }
 
