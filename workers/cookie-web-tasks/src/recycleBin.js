@@ -307,6 +307,10 @@ async function restoreDocument(sql, userId, id, env) {
       )
     `;
     await replaceDocumentLinks(tx, userId, restoredId, linkBlocks, { isNew: true });
+    await tx`
+      UPDATE document_versions SET document_id = ${restoredId}, recycle_bin_id = NULL
+      WHERE recycle_bin_id = ${entry.id} AND user_id = ${userId}
+    `;
     await tx`DELETE FROM recycle_bin WHERE id = ${entry.id} AND user_id = ${userId}`;
     return {
       id: restoredId,

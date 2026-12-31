@@ -293,7 +293,7 @@ export async function restoreDocumentVersion(sql, userId, body, deps, env) {
   const [version] = await sql`
     SELECT v.document_id, v.title, v.emoji, v.color, v.blocks, v.tabs
     FROM document_versions v
-    WHERE v.id = ${body.id} AND v.user_id = ${userId}
+    WHERE v.id = ${body.id} AND v.user_id = ${userId} AND v.document_id IS NOT NULL
   `;
   if (!version) return versionNotFound();
   /** @type {any[] | null} */

@@ -672,3 +672,13 @@ is deployed.
 the Recycle Bin, and adds `recycle_bin_attachments`, which keeps the files on a
 deleted task's comments until its entry is restored or deleted for good. Apply
 it before deploying `cookie-web-tasks` from the same change.
+
+`0169_calendar_subscription_attempts.sql` adds
+`calendars.subscription_attempted_at`, when a subscribed feed was last tried in
+the background. Apply it before deploying `cookie-web-calendar` from the same
+change.
+
+`0170_recycle_bin_document_versions.sql` lets a deleted document's versions
+wait in the Recycle Bin with it: `document_versions.document_id` becomes
+nullable, and `recycle_bin_id` names the entry that holds them meanwhile. Apply
+it before deploying `cookie-web-tasks` from the same change.
