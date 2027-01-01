@@ -242,8 +242,8 @@ function newsItems(items) {
     }));
 }
 
-// Picks are built daily. Yesterday's stay until the next run has had its
-// chance, then go, so a failed run never leaves old stories behind.
+// Every run replaces the picks. They go once they are a day old, so that failed
+// runs, or a switched-off automation, never leave old stories behind.
 const PICKS_MAX_AGE_MS = 26 * 3_600_000;
 
 /** @param {string} url */

@@ -54,12 +54,12 @@ The method is adapted from [Horizon](https://github.com/Thysrael/Horizon)
 - **Summaries:** the chosen articles are fetched, then one model call writes at
   most two sentences for each from that text. If this call fails, the stories
   are stored with their feed descriptions.
-- **Schedule:** 06:00 Europe/London daily. It is added **switched off**, so one
-  run can be measured before the schedule is turned on.
+- **Schedule:** every hour (first planned as daily at 06:00; changed by the owner
+  before release). It is added **switched off**, so one run can be measured
+  before the schedule is turned on.
 - **Display:** the section is added to the news `GET /tasks` already returns. A
-  story already in another section is left out. Picks older than 26 hours are
-  hidden: yesterday's stay until just after the next run is due, then go if it
-  failed.
+  story already in another section is left out. Each run
+  replaces the last picks. Picks older than 26 hours are hidden.
 - **Nothing good enough:** the run succeeds, says so, and stores an empty list.
 
 ## Constraints

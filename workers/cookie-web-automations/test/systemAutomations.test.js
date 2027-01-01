@@ -153,7 +153,7 @@ describe('the AI Today automation', () => {
 });
 
 describe('the News Picks automation', () => {
-  test('is added for the owner, switched off: daily at 06:00 UK time', async () => {
+  test('is added for the owner, switched off: every hour', async () => {
     const sql = createMockSql([[], [{ userId: USER }], [row({ handler: 'ai_today' })]]);
 
     await expect(syncSystemAutomations(sql, OWNER, NOW)).resolves.toEqual({
@@ -165,7 +165,7 @@ describe('the News Picks automation', () => {
       'News Picks',
       'news_picks',
       'Refresh my news picks.',
-      { type: 'cron', expression: '0 6 * * *', timeZone: 'Europe/London' },
+      { type: 'cron', expression: '0 * * * *', timeZone: 'Europe/London' },
       false,
       null,
     ]);

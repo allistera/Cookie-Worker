@@ -5,8 +5,8 @@
 //                 07:00 to 20:00 in the connection's time zone to begin with.
 //   ai_today      one, for the OWNER_EMAIL mailbox: rebuilds AI Today, hourly
 //                 from 09:00 to 19:00 UK time to begin with.
-//   news_picks    one, for the OWNER_EMAIL mailbox: picks the day's news, at
-//                 06:00 UK time. It starts switched off.
+//   news_picks    one, for the OWNER_EMAIL mailbox: picks the last day's news,
+//                 every hour. It starts switched off.
 //
 // Each starts with that AI Task and schedule and is the person's from then
 // on: its task, schedule and switch are changed in Automations like any
@@ -33,7 +33,7 @@ const SYSTEM_JOBS = {
   news_picks: {
     name: 'News Picks',
     instruction: 'Refresh my news picks.',
-    expression: '0 6 * * *',
+    expression: '0 * * * *',
   },
 };
 
@@ -92,7 +92,7 @@ async function wantedAutomations(sql, env, userId) {
       const userId = String(owner.userId);
       wanted.push(
         { userId, handler: 'ai_today', timeZone: DEFAULT_TIME_ZONE, enabled: true },
-        // Switched off, so its owner sees what a run costs before it is daily.
+        // Switched off, so its owner sees what a run costs before it is hourly.
         { userId, handler: 'news_picks', timeZone: DEFAULT_TIME_ZONE, enabled: false },
       );
     }

@@ -767,7 +767,7 @@ tick and recorded in the same run log.
 | -------------- | ------------------------------ | ------------------------------------------------------------------------------------ |
 | `todoist_sync` | Each Todoist connection        | "Sync my Todoist account with Cookie.", `0 7-20 * * *` in the connection's time zone |
 | `ai_today`     | The `OWNER_EMAIL` mailbox only | "Rebuild AI Today.", `0 9-19 * * *` in Europe/London                                 |
-| `news_picks`   | The `OWNER_EMAIL` mailbox only | "Refresh my news picks.", `0 6 * * *` in Europe/London, switched off                 |
+| `news_picks`   | The `OWNER_EMAIL` mailbox only | "Refresh my news picks.", `0 * * * *` in Europe/London, switched off                 |
 
 From then on each is the person's: its AI Task, schedule and switch are changed
 in Automations like any other, with `PATCH /automations`.

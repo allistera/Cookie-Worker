@@ -260,7 +260,7 @@ async function refreshNewsPicks({ services, identity }) {
   const parts = [
     count > 0
       ? `Picked ${count} ${count === 1 ? 'story' : 'stories'}.`
-      : 'No stories were worth picking today.',
+      : 'No stories were worth picking.',
   ];
   if (summariesFailed) parts.push('Their summaries could not be written.');
   if (failedSources?.length > 0) parts.push(`Could not read ${failedSources.join(', ')}.`);

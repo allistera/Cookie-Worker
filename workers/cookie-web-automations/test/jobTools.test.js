@@ -264,7 +264,7 @@ describe('cookie_refresh_news_picks', () => {
       { stories: 8, failedSources: [], summariesFailed: true },
       'Picked 8 stories. Their summaries could not be written.',
     ],
-    [{ stories: 0, failedSources: [] }, 'No stories were worth picking today.'],
+    [{ stories: 0, failedSources: [] }, 'No stories were worth picking.'],
   ])('reports what it picked: %j', async (body, message) => {
     await expect(refresh(200, body).result).resolves.toBe(message);
   });

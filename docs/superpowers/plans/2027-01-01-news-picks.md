@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add a "Picked for you" section to The World Today, built daily by a News Picks automation.
+**Goal:** Add a "Picked for you" section to The World Today, built hourly by a News Picks automation.
 
 **Architecture:** `data-enricher` gains a `news_picks` phase that collects, scores and summarises stories and stores them as their own `summaries` row. The automation reaches it through `cookie-web-tasks`, as AI Today Refresh does. `GET /tasks` appends the picks to the news it already returns.
 
@@ -15,7 +15,7 @@
 - At most 10 picks, minimum score 6, window 24 hours, hidden after 26 hours.
 - Hacker News minimum: 100 points.
 - Summary kind `news_picks`; automation handler `news_picks`; tool `cookie_refresh_news_picks`.
-- Section title `Picked for you`, emoji `✨`. Automation name `News Picks`, AI Task `Refresh my news picks.`, schedule `0 6 * * *` Europe/London, added switched off.
+- Section title `Picked for you`, emoji `✨`. Automation name `News Picks`, AI Task `Refresh my news picks.`, schedule `0 * * * *` Europe/London, added switched off.
 - The existing news sections and the `today` and `digest` phases do not change.
 - No migration: `summaries.kind` has no check constraint.
 - Nothing is merged, deployed or switched on without the owner's approval.
@@ -130,7 +130,7 @@
 - Consumes: `POST /tasks/news-picks/refresh`.
 - Produces: handler `news_picks`; tool `cookie_refresh_news_picks`.
 
-- [ ] **Step 1: Write failing tests:** `adds News Picks for the owner, switched off` (`enabled` false, `next_run_at` null); `leaves a News Picks the owner changed as it is`; `reports how many stories it picked` expects `Picked 8 stories.`; `names sources that failed` expects `Picked 8 stories. Could not read GitHub Blog.`; `says when nothing was good enough` expects `No stories were worth picking today.`; `explains a failure` expects `None of the news sources could be read.` and `The stories could not be scored.`
+- [ ] **Step 1: Write failing tests:** `adds News Picks for the owner, switched off` (`enabled` false, `next_run_at` null); `leaves a News Picks the owner changed as it is`; `reports how many stories it picked` expects `Picked 8 stories.`; `names sources that failed` expects `Picked 8 stories. Could not read GitHub Blog.`; `says when nothing was good enough` expects `No stories were worth picking.`; `explains a failure` expects `None of the news sources could be read.` and `The stories could not be scored.`
 - [ ] **Step 2: Implement.** Check that Run now works while the automation is switched off; if it does not, stop and report.
 - [ ] **Step 3: Update the README** (Worker table, job tools, system automations) **and RUNBOOK** (the phase and its log events).
 - [ ] **Step 4: Run** the three files, then `npm run lint`, `format:check`, `knip`, `typecheck`, `npm run types -- --all --check`, `npm run dry-run -- --all` and `npm audit`. **Commit** `Add the News Picks automation`.
