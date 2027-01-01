@@ -1101,7 +1101,9 @@ Refresh and access tokens are stored per user in `google_calendar_connections` (
 
 Migration `0102_google_calendar_browser_binding.sql` adds the ten-minute linking transaction. `action=authorize` returns a verifier which the SPA saves in `sessionStorage`, separately from the Google consent URL. The callback stages the code encrypted and redirects with a new random completion handle in the fragment. Only an authenticated `action=complete` matching the original user, verifier, and completion handle can atomically consume the transaction and exchange the code. A forwarded consent URL, another tab without the verifier, replay, or an account switch cannot complete linking. Old in-flight transactions must be restarted after the migration. Deploy migration 0102, the calendar Worker, and the updated SPA together; previously loaded clients must reload before linking.
 
-The Worker needs three secrets, set once with `wrangler secret put` (they are deliberately not listed in the `Deploy` workflow, like `EMAIL_FROM`, so an account without them can still deploy — the feature then reports itself as not configured):
+`cookie-web-search` uses the same three secrets so calendar event search and the assistant can include matching events from the selected Google calendars. Without them, native event search still works. A Google outage or a truncated Google listing still returns native hits and reports `googleError` or `truncated` the way `GET /calendar-events` does.
+
+The Worker needs three secrets, set once with `wrangler secret put` (they are deliberately not listed in the `Deploy` workflow, like `EMAIL_FROM`, so an account without them can still deploy — the feature then reports itself as not configured). Set the same three on `cookie-web-search` if event search should include Google calendars:
 
 | Name                          | Purpose                                                                                                                              |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |

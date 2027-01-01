@@ -295,6 +295,8 @@ export function mapGoogleEvent(item, calendar, timeZone, range) {
     googleCalendarId: calendar.id,
     googleEventId: item.id,
     recurring: typeof item.recurringEventId === 'string',
+    googleRecurringEventId:
+      typeof item.recurringEventId === 'string' ? item.recurringEventId : null,
     readOnly: calendar.readOnly,
     htmlLink: typeof item.htmlLink === 'string' ? item.htmlLink : null,
   };
@@ -339,7 +341,7 @@ export function mapGoogleEvent(item, calendar, timeZone, range) {
  * @param {{from: string, to: string}} range
  * @param {string} timeZone
  */
-async function fetchCalendarEvents(client, calendar, range, timeZone) {
+async function fetchCalendarEvents(client, calendar, range, timeZone, q) {
   const timeMin = instantOf(range.from, '00:00', timeZone).toISOString();
   const timeMax = instantOf(addDays(range.to, 1), '00:00', timeZone).toISOString();
   const events = [];
@@ -353,6 +355,7 @@ async function fetchCalendarEvents(client, calendar, range, timeZone) {
       orderBy: 'startTime',
       maxResults: String(PAGE_SIZE),
     });
+    if (q) params.set('q', q);
     if (pageToken) params.set('pageToken', pageToken);
     const body = await googleRequest(client, `${calendarPath(calendar.id)}/events?${params}`);
     for (const item of body?.items ?? []) {
@@ -378,7 +381,7 @@ async function fetchCalendarEvents(client, calendar, range, timeZone) {
  * @param {{from: string, to: string}} range
  * @param {string} timeZone
  * @param {GoogleCalendarEnv} env
- * @param {Overrides & {calendar?: string | null}} [overrides]
+ * @param {Overrides & {calendar?: string | null, q?: string}} [overrides]
  * @returns {Promise<{events: any[], error: string | null, truncated: boolean}>}
  */
 export async function listGoogleEvents(sql, userId, range, timeZone, env, overrides = {}) {
@@ -412,7 +415,9 @@ export async function listGoogleEvents(sql, userId, range, timeZone, env, overri
     // Any other failure is met again, and reported, by each calendar's request.
   }
   const results = await Promise.allSettled(
-    calendars.map((calendar) => fetchCalendarEvents(client, calendar, range, timeZone)),
+    calendars.map((calendar) =>
+      fetchCalendarEvents(client, calendar, range, timeZone, overrides.q),
+    ),
   );
   const events = [];
   let truncated = false;
