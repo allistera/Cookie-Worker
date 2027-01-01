@@ -521,7 +521,7 @@ describe('calendar tools', () => {
     expect(byName(tools, 'cookie_delete_event').description).toMatch(/series/i);
   });
 
-  test('cookie_get_availability auto-selects Cookie calendars and computes free windows', async () => {
+  test('cookie_get_availability auto-selects Cookie and Google calendars and computes free windows', async () => {
     const api = fakeApi();
     api.calendar.get.mockResolvedValue({
       calendars: [
@@ -548,7 +548,7 @@ describe('calendar tools', () => {
     );
 
     expect(api.calendar.post).toHaveBeenCalledWith('/calendar-availability', {
-      calendarIds: [CAL],
+      calendarIds: [CAL, 'google:primary'],
       from: '2026-10-05',
       to: '2026-10-05',
       timeZone: 'UTC',
@@ -580,6 +580,75 @@ describe('calendar tools', () => {
         durationMinutes: 810,
       },
     ]);
+  });
+
+  test('cookie_get_availability accepts google calendar ids and caps an omitted list at 10', async () => {
+    const api = fakeApi();
+    api.calendar.post.mockResolvedValue({
+      complete: true,
+      busy: [],
+      sources: [],
+      window: {
+        start: Date.parse('2026-10-05T00:00:00Z'),
+        end: Date.parse('2026-10-06T00:00:00Z'),
+      },
+      checkedAt: '2026-10-05T08:00:00.000Z',
+    });
+    await call(
+      'cookie_get_availability',
+      {
+        from: '2026-10-05',
+        to: '2026-10-05',
+        timeZone: 'UTC',
+        calendarIds: ['google:me@example.com'],
+      },
+      api,
+    );
+    expect(api.calendar.post).toHaveBeenCalledWith(
+      '/calendar-availability',
+      expect.objectContaining({ calendarIds: ['google:me@example.com'] }),
+    );
+
+    api.calendar.get.mockResolvedValue({
+      calendars: [
+        { id: CAL, name: 'Work' },
+        ...Array.from({ length: 10 }, (_, index) => ({
+          id: `google:cal-${index}@example.com`,
+          name: `Google ${index}`,
+        })),
+      ],
+    });
+    await call(
+      'cookie_get_availability',
+      { from: '2026-10-05', to: '2026-10-05', timeZone: 'UTC' },
+      api,
+    );
+    expect(api.calendar.post).toHaveBeenLastCalledWith(
+      '/calendar-availability',
+      expect.objectContaining({
+        calendarIds: [
+          CAL,
+          ...Array.from({ length: 9 }, (_, index) => `google:cal-${index}@example.com`),
+        ],
+      }),
+    );
+
+    expect(() =>
+      byName(tools, 'cookie_get_availability').inputSchema.parse({
+        from: '2026-10-05',
+        to: '2026-10-05',
+        timeZone: 'UTC',
+        calendarIds: ['google:'],
+      }),
+    ).toThrow();
+    expect(() =>
+      byName(tools, 'cookie_get_availability').inputSchema.parse({
+        from: '2026-10-05',
+        to: '2026-10-05',
+        timeZone: 'UTC',
+        calendarIds: ['google:me@example.com:evt'],
+      }),
+    ).toThrow();
   });
 
   test('cookie_get_availability rejects ranges longer than 31 days or invalid time zones', async () => {

@@ -119,6 +119,23 @@ describe('document AI validation and proposals', () => {
       }),
     ).toThrow('too large');
   });
+  test('rejects a later tab that pushes the combined draft over the size limit', () => {
+    expect(() =>
+      validateChat({
+        instruction: 'shorten',
+        document: {
+          ...document,
+          tabs: [
+            { title: 'Open', blocks: document.blocks },
+            {
+              title: 'Later',
+              blocks: [{ type: 'paragraph', data: { text: 'a'.repeat(250001) } }],
+            },
+          ],
+        },
+      }),
+    ).toThrow('too large');
+  });
   test('escapes model markup and refuses more than 500 generated blocks', () => {
     const parts = [{ existingBlock: null, markdown: '<script>alert(1)</script>' }];
     expect(
@@ -163,6 +180,33 @@ describe('document AI handler', () => {
     expect(input.instruction).toBe('Make this clearer');
     expect(input.history[0].content).toBe('Use UK English');
     expect(sql.mock.calls.at(-1)?.slice(1)).toEqual([ID, 'user-1']);
+  });
+  test('sends later-tab notes with their titles', async () => {
+    const fetchMock = mockAi();
+    const later = [{ type: 'paragraph', data: { text: 'Notes on the second tab' } }];
+    const response = await handleDocumentChat(
+      sql,
+      'user-1',
+      {
+        instruction: 'What is on the other tab?',
+        document: {
+          ...document,
+          tabs: [
+            { title: 'Overview', blocks: document.blocks },
+            { title: 'Details', blocks: later },
+          ],
+        },
+      },
+      ENV,
+    );
+    expect(response.status).toBe(200);
+    const payload = JSON.parse(/** @type {string} */ (fetchMock.mock.calls[0]?.[1]?.body));
+    const input = JSON.parse(payload.input[1].content);
+    expect(input.document.tabs).toEqual([
+      { title: 'Overview', blocks: document.blocks },
+      { title: 'Details', blocks: later },
+    ]);
+    expect(payload.input[0].content).toContain('read every tab');
   });
   test('does not send a document owned by another user to OpenAI', async () => {
     const fetchMock = mockAi();

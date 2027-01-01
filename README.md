@@ -85,10 +85,11 @@ needed.
 `cookie-web-ai` also provides authenticated `POST /meeting-follow-through` for
 Cookie-Web's Meeting Follow-through, which reads the notes in a document and
 suggests what should happen next. The body is
-`{ "document": { "id": "…", "title": "…", "blocks": [...] }, "today": "YYYY-MM-DD" }`:
-the editor's current draft of a document the caller owns (up to 500 blocks, 1 MB
-and 40,000 characters of text; longer notes are refused with 400 rather than
-cut). It returns
+`{ "document": { "id": "…", "title": "…", "blocks": [...], "tabs": [{ "title", "blocks" }] }, "today": "YYYY-MM-DD" }`:
+the editor's current draft of a document the caller owns (up to 500 blocks per
+tab, 1 MB and 40,000 characters of text across every tab; longer notes are
+refused with 400 rather than cut). When `tabs` names more than one tab, the
+notes include every tab under its title. It returns
 `{ "tasks": [{ "title", "owner", "mine", "dueDate" }], "decisions": ["…"], "emails": [{ "to": ["…"], "subject", "body" }] }`:
 at most 20 tasks, 15 decisions and 5 emails. `owner` is the name the notes give,
 `mine` says whether the task is the note-taker's (always true when no owner is
@@ -1095,13 +1096,15 @@ Logpush exports for this endpoint without redacting `token` first.
 
 ### Google Calendar
 
-`cookie-web-calendar` lets a Cookie user sign in with Google from Settings → Calendars, choose which Google calendars appear in Cookie, and view, create, edit and delete their events from the Calendar view. Nothing is mirrored: each `GET /calendar-events` window asks the Google Calendar API for the selected calendars' events (expanded instances, in the `timeZone` query parameter's zone) and merges them with the stored rows; a `google:<calendarId>:<eventId>` id on `POST/PATCH/DELETE /calendar-events` goes straight to Google. A Google outage returns the stored events with a `googleError` message rather than failing the request. A connection with no calendar chosen (a first connection, or one to a different Google account) starts with every calendar on the account selected, up to the 50 a selection holds; `action=complete` answers `selectedAll: true` when it did that, and reconnecting an account keeps the selection it had. `PATCH /google-calendar` with `calendarId` and `color` gives a selected calendar its own colour in Cookie (a hex value, or `null` for Google's again); it is kept in the selection snapshot beside the Google colour, nothing is written to Google, and it lasts for as long as the calendar stays selected. The save answers `409` if the selection changed since it was read. Repeating events can be edited one occurrence at a time; changing how one repeats, and attendees, stay in Google Calendar.
+`cookie-web-calendar` lets a Cookie user sign in with Google from Settings → Calendars, choose which Google calendars appear in Cookie, and view, create, edit and delete their events from the Calendar view. Nothing is mirrored: each `GET /calendar-events` window asks the Google Calendar API for the selected calendars' events (expanded instances, in the `timeZone` query parameter's zone) and merges them with the stored rows; a `google:<calendarId>:<eventId>` id on `POST/PATCH/DELETE /calendar-events` goes straight to Google. `POST /calendar-availability` accepts those selected `google:<calendarId>` ids and treats a failed or truncated Google read as incomplete, so no times are suggested. A Google outage returns the stored events with a `googleError` message rather than failing the request. A connection with no calendar chosen (a first connection, or one to a different Google account) starts with every calendar on the account selected, up to the 50 a selection holds; `action=complete` answers `selectedAll: true` when it did that, and reconnecting an account keeps the selection it had. `PATCH /google-calendar` with `calendarId` and `color` gives a selected calendar its own colour in Cookie (a hex value, or `null` for Google's again); it is kept in the selection snapshot beside the Google colour, nothing is written to Google, and it lasts for as long as the calendar stays selected. The save answers `409` if the selection changed since it was read. Repeating events can be edited one occurrence at a time; changing how one repeats, and attendees, stay in Google Calendar.
 
 Refresh and access tokens are stored per user in `google_calendar_connections` (migration `0091`), encrypted with AES-256-GCM under `GOOGLE_TOKEN_ENCRYPTION_KEY`; the browser never receives a Google token. Disconnecting revokes the grant with Google and deletes the row. A refresh refused with `invalid_grant` marks the row `needs_reauth` so Settings can offer "Reconnect" while keeping the calendar selection.
 
 Migration `0102_google_calendar_browser_binding.sql` adds the ten-minute linking transaction. `action=authorize` returns a verifier which the SPA saves in `sessionStorage`, separately from the Google consent URL. The callback stages the code encrypted and redirects with a new random completion handle in the fragment. Only an authenticated `action=complete` matching the original user, verifier, and completion handle can atomically consume the transaction and exchange the code. A forwarded consent URL, another tab without the verifier, replay, or an account switch cannot complete linking. Old in-flight transactions must be restarted after the migration. Deploy migration 0102, the calendar Worker, and the updated SPA together; previously loaded clients must reload before linking.
 
-The Worker needs three secrets, set once with `wrangler secret put` (they are deliberately not listed in the `Deploy` workflow, like `EMAIL_FROM`, so an account without them can still deploy — the feature then reports itself as not configured):
+`cookie-web-search` uses the same three secrets so calendar event search and the assistant can include matching events from the selected Google calendars. Without them, native event search still works. A Google outage or a truncated Google listing still returns native hits and reports `googleError` or `truncated` the way `GET /calendar-events` does.
+
+The Calendar Worker needs three secrets, set once with `wrangler secret put` (they are deliberately not listed in the `Deploy` workflow, like `EMAIL_FROM`, so an account without them can still deploy — the feature then reports itself as not configured). `cookie-web-ai` needs the same three secrets so `POST /command-plan` can treat selected Google calendars as busy time when it proposes a slot. Set the same three on `cookie-web-search` if event search should include Google calendars:
 
 | Name                          | Purpose                                                                                                                              |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -1586,7 +1589,7 @@ New inbound emails are included in the inbox and unread badge only once `message
 
 ### Document AI chat
 
-`POST /document-chat` on `cookie-web-ai` accepts `{ instruction, document, history, includeFiles? }`, with `document` either null or the current `{ id, title, blocks }` snapshot. Auth0 authentication, document ownership, CORS and the shared AI quota apply. The default model is `gpt-6.1-sol` with medium reasoning; `OPENAI_DOCUMENT_CHAT_MODEL` overrides it independently of other AI features ([model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-sol)).
+`POST /document-chat` on `cookie-web-ai` accepts `{ instruction, document, history, includeFiles? }`, with `document` either null or the current `{ id, title, blocks, tabs? }` snapshot. When `tabs` names more than one tab, the model reads every tab; proposals still apply to `blocks`, the tab being edited. Auth0 authentication, document ownership, CORS and the shared AI quota apply. The default model is `gpt-6.1-sol` with medium reasoning; `OPENAI_DOCUMENT_CHAT_MODEL` overrides it independently of other AI features ([model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-sol)).
 
 Responses contain a conversational reply and optionally a reviewable title/block proposal. The Worker never writes documents: Cookie-Web applies accepted proposals through normal autosave, refuses stale suggestions, and preserves existing non-text blocks exactly. Model content is escaped before conversion into Editor.js text blocks. Requests include the editor's live draft and up to 12 chat messages. Requests use `store: false` at OpenAI.
 
@@ -1594,7 +1597,7 @@ With `includeFiles: true`, the Worker checks the first six unique references in 
 
 Deploy `cookie-web-tasks` to retain relative `/documents/file/<uuid>` links in editor HTML and `cookie-web-ai` to read them before releasing the browser changes. The AI Worker uses the existing `cookie-files` bucket. No database migration is needed.
 
-The route accepts bodies up to 1 MiB; each full draft is limited to 250,000 characters and 500 blocks, instructions to 8,000 characters, and history entries to 16,000 characters. Oversized drafts are rejected rather than truncated. OpenAI has a 90-second deadline and 16,000 output-token limit; incomplete responses are rejected without applying changes.
+The route accepts bodies up to 1 MiB; each full draft is limited to 250,000 characters and 500 blocks per tab, instructions to 8,000 characters, and history entries to 16,000 characters. Oversized drafts are rejected rather than truncated. OpenAI has a 90-second deadline and 16,000 output-token limit; incomplete responses are rejected without applying changes.
 
 ## Task activity and progress
 

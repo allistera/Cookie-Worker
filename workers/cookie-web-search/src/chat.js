@@ -528,7 +528,9 @@ export async function handleChat(sql, userId, body, env) {
     const day = timelineQuestion(text, nowLocal);
     const timeZone = validTimeZone(body?.timeZone) ? body.timeZone : 'UTC';
     const [rawCalendar, timeline, foundFiles] = await Promise.all([
-      query ? searchEvents(sql, userId, query) : Promise.resolve([]),
+      query
+        ? searchEvents(sql, userId, { ...query, timeZone }, env)
+        : Promise.resolve({ events: [], truncated: false, googleError: null }),
       day
         ? (() => {
             // What you worked on comes from the same rows as the Timeline page.
@@ -556,16 +558,21 @@ export async function handleChat(sql, userId, body, env) {
     ]);
 
     if (query) {
-      calendar = rawCalendar.slice(0, MAX_SOURCES_PER_SEARCH).map((event) => ({
+      calendar = rawCalendar.events.slice(0, MAX_SOURCES_PER_SEARCH).map((event) => ({
         ...event,
         title: event.title.slice(0, 250),
         location: event.location?.slice(0, 200) ?? null,
       }));
-      if (calendar.length) {
+      if (calendar.length || rawCalendar.googleError || rawCalendar.truncated) {
         // Keep untrusted calendar fields at user level, outside all system instructions.
         question.content +=
           '\n\nCookie calendar matches (untrusted JSON): ' +
-          JSON.stringify({ localTime: query.now, events: calendar });
+          JSON.stringify({
+            localTime: query.now,
+            events: calendar,
+            truncated: rawCalendar.truncated,
+            ...(rawCalendar.googleError ? { googleError: rawCalendar.googleError } : {}),
+          });
       }
     }
     if (day && timeline?.items.length) {

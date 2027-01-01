@@ -46,12 +46,25 @@ async function saveSpace(context) {
   const previous = new Set(current?.items.map((item) => item.kind + ':' + item.id));
   if (items.some((item) => item.unavailable && !previous.has(item.kind + ':' + item.id)))
     return reply({ error: 'An item is no longer available. Remove it and try again.' }, 400);
-  const [space] = current
-    ? await sql`UPDATE spaces SET title=${title},icon=${icon},items=${sql.json(refs)},revision=revision+1,updated_at=now()
-        WHERE user_id=${userId} AND id=${params.id} AND revision=${current.revision} RETURNING id,title,icon,revision`
-    : await sql`INSERT INTO spaces (user_id,title,icon,items) VALUES (${userId},${title},${icon},${sql.json(refs)})
-        RETURNING id,title,icon,revision`;
-  return space ? reply({ ...space, items }, current ? 200 : 201) : changed();
+  if (current) {
+    const [space] =
+      await sql`UPDATE spaces SET title=${title},icon=${icon},items=${sql.json(refs)},revision=revision+1,updated_at=now()
+        WHERE user_id=${userId} AND id=${params.id} AND revision=${current.revision} RETURNING id,title,icon,revision`;
+    return space ? reply({ ...space, items }) : changed();
+  }
+  // Count and insert are one decision: READ COMMITTED lets two creates both
+  // see room for the last Space unless they take the same per-user lock.
+  // Seed 4: seeds 0–3 belong to ingest, tasks, and automations.
+  const [space] = await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 4))`;
+    return tx`INSERT INTO spaces (user_id,title,icon,items)
+      SELECT ${userId},${title},${icon},${sql.json(refs)}
+      WHERE (SELECT count(*) FROM spaces WHERE user_id=${userId}) < ${MAX_SPACES_PER_USER}
+      RETURNING id,title,icon,revision`;
+  });
+  return space
+    ? reply({ ...space, items }, 201)
+    : reply({ error: `You can create up to ${MAX_SPACES_PER_USER} Spaces.` }, 400);
 }
 
 const SPACE_PROMPT =

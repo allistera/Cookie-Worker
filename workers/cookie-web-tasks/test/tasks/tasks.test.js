@@ -92,6 +92,16 @@ describe('fetchTasks', () => {
     expect(sql.calls[0].text).toContain("to_char(t.due_time, 'HH24:MI') AS due_time");
     expect(sql.calls[0].text).toContain('t.duration_minutes');
   });
+
+  // postgres.js parses OID 1082 (date) with `new Date(x)`, so an unqualified
+  // due_date leaves GET /tasks as "2026-09-01T00:00:00.000Z" once JSON has had
+  // it. iOS parseISODate requires three integer parts split on `-`.
+  it('renders due_date to YYYY-MM-DD text on both branches', () => {
+    const sql = createMockSql();
+    fetchTasks(sql, USER_ID, null);
+    expect(sql.calls[0].text).toContain(`to_char(t.due_date, 'YYYY-MM-DD') AS due_date`);
+    expect(sql.calls[0].text).not.toMatch(/t\.description, t\.due_date/);
+  });
 });
 
 describe('live signals', () => {
@@ -620,7 +630,9 @@ describe('updateTaskDueDate', () => {
     updateTaskDueDate(sql, TASK_ID, USER_ID, '2026-08-25');
 
     expect(sql.calls[0].text).toContain('UPDATE tasks t SET due_date =');
-    expect(sql.calls[0].text).toContain('RETURNING t.id, t.due_date');
+    expect(sql.calls[0].text).toContain(
+      `RETURNING t.id, to_char(t.due_date, 'YYYY-MM-DD') AS due_date`,
+    );
     expect(sql.calls[0].values).toEqual(['2026-08-25', TASK_ID, USER_ID]);
   });
 });

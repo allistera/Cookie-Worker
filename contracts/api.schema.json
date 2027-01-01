@@ -2096,11 +2096,15 @@
             ],
             "additionalProperties": {}
           }
+        },
+        "truncated": {
+          "type": "boolean"
         }
       },
       "required": [
         "folders",
-        "documents"
+        "documents",
+        "truncated"
       ],
       "additionalProperties": {}
     },
@@ -5365,6 +5369,12 @@
         },
         "scanLimitReached": {
           "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "googleError": {
+          "type": "string"
         }
       },
       "required": [

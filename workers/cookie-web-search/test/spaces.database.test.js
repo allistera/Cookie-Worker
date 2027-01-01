@@ -138,4 +138,61 @@ describe.skipIf(!hasTestDatabase())('Spaces', () => {
     expect((await call('GET', path)).status).toBe(404);
     expect(await sql`SELECT id FROM messages WHERE id=${mail.received}`).toHaveLength(1);
   });
+
+  it('refuses a create once the account already has 100 Spaces', async () => {
+    const capped = crypto.randomUUID();
+    await insertUser(sql, { id: capped });
+    await sql`INSERT INTO spaces (user_id,title,icon,items)
+      SELECT ${capped}, 'Space ' || n, 'ms:work', '[]'::jsonb FROM generate_series(1, 100) AS n`;
+    const refused = await call('POST', '', { ...attrs, items: [] }, capped);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({ error: 'You can create up to 100 Spaces.' });
+    const [{ count }] =
+      await sql`SELECT count(*)::int AS count FROM spaces WHERE user_id=${capped}`;
+    expect(count).toBe(100);
+  });
+});
+
+describe.skipIf(!hasTestDatabase())('Space create cap', () => {
+  it('lets only one of two concurrent creates take the last slot', async () => {
+    const db = await createMigratedDatabase('space cap');
+    const admin = postgres(db.url, { max: 1, onnotice: () => undefined });
+    const connect = () => postgres(db.url, { max: 1, onnotice: () => undefined });
+    const clients = [connect(), connect()];
+    const owner = crypto.randomUUID();
+    const router = createRouter(spaceRoutes);
+    try {
+      await insertUser(admin, { id: owner });
+      await admin`INSERT INTO spaces (user_id,title,icon,items)
+        SELECT ${owner}, 'Space ' || n, 'ms:work', '[]'::jsonb FROM generate_series(1, 99) AS n`;
+      const responses = await Promise.all(
+        clients.map((sql, i) => {
+          const url = new URL('https://search.example/spaces');
+          const request = new Request(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: 'Race ' + i, icon: 'ms:work', items: [] }),
+          });
+          return router.handle({
+            sql,
+            userId: owner,
+            url,
+            request,
+            env: /** @type {any} */ ({}),
+          });
+        }),
+      );
+      expect(responses.map((response) => response.status).sort()).toEqual([201, 400]);
+      const refused = responses.find((response) => response.status === 400);
+      if (!refused) throw new Error('expected a refused Space create');
+      expect(await refused.json()).toEqual({ error: 'You can create up to 100 Spaces.' });
+      const [{ count }] =
+        await admin`SELECT count(*)::int AS count FROM spaces WHERE user_id=${owner}`;
+      expect(count).toBe(100);
+    } finally {
+      await Promise.all(clients.map((sql) => sql.end({ timeout: 2 })));
+      await admin.end({ timeout: 2 });
+      await db.drop();
+    }
+  }, 20_000);
 });

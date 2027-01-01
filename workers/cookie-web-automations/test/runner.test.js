@@ -254,6 +254,33 @@ describe('runDueAutomations', () => {
     );
   });
 
+  test('checks the oldest stale workflow run before a newer one', async () => {
+    const sql = createMockSql([[{ id: 'run-old' }, { id: 'run-new' }], [], [], [], [], []]);
+    const get = vi.fn(async () => ({ status: async () => ({ status: 'running' }) }));
+
+    await runDueAutomations(
+      sql,
+      {
+        TASKS: createTasksService(),
+        OPENAI_API_KEY: 'test-key',
+        AUTOMATION_WORKFLOW: { create: vi.fn(), get },
+      },
+      NOW,
+      vi.fn(),
+    );
+
+    const select = sql.calls.find((/** @type {any} */ call) =>
+      call.text.includes('SELECT id FROM automation_runs'),
+    );
+    expect(select.text).toContain('ORDER BY started_at ASC');
+    expect(select.text).toContain('LIMIT');
+    expect(select.values).toEqual([20]);
+    expect(get.mock.calls.map((/** @type {any} */ call) => call[0])).toEqual([
+      'run-old',
+      'run-new',
+    ]);
+  });
+
   test('claims each automation in a transaction of its own, only when its turn comes', async () => {
     const second = { ...AUTOMATION, id: 'automation-2', userId: 'user-2' };
     const sql = createMockSql([

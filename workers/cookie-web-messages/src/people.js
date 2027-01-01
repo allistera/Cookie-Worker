@@ -23,6 +23,13 @@ const MAX_SUGGESTIONS = 10;
 const MAX_CONVERSATIONS = 60;
 const MAX_FILES = 100;
 const EVENT_WINDOW_DAYS = 180;
+// Default People directory mail aggregation covers this many days before
+// `today` so opening People does not scan the caller's full history.
+// Keep-in-touch suggestions need 90 silent days, so 180 still includes that
+// quiet period. Saved contacts (contact_insights and contact_dates) still
+// appear with no mail in the window. Search (`q`) still looks across the
+// full history.
+const DIRECTORY_MAIL_WINDOW_DAYS = 180;
 
 /** @param {unknown} value */
 function validIsoDate(value) {
@@ -232,8 +239,15 @@ function safeFullNamePattern(name) {
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {string | null} [queryPattern]
+ * @param {string} today YYYY-MM-DD
  */
-function fetchPeopleDirectory(sql, userId, queryPattern = null) {
+function fetchPeopleDirectory(
+  sql,
+  userId,
+  queryPattern = null,
+  today = new Date().toISOString().slice(0, 10),
+) {
+  const recentMailOnly = queryPattern === null;
   return sql`
     WITH mail_history AS (
       SELECT p.address,
@@ -250,6 +264,10 @@ function fetchPeopleDirectory(sql, userId, queryPattern = null) {
         AND m.screening_status = 'allowed'
         AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
         AND p.address <> lower(u.email)
+        AND (
+          NOT ${recentMailOnly}
+          OR m.sent_at >= (${today}::date - (${DIRECTORY_MAIL_WINDOW_DAYS}::int * interval '1 day'))
+        )
     ),
     mail_stats AS (
       SELECT address,
@@ -389,7 +407,7 @@ export async function listPeople(sql, userId, url) {
   const queryPattern = queryText ? containsPattern(queryText) : null;
 
   const [rows, waitingRows, commitmentRows, dateRows] = await Promise.all([
-    fetchPeopleDirectory(sql, userId, queryPattern),
+    fetchPeopleDirectory(sql, userId, queryPattern, today),
     fetchWaitingCounts(sql, userId),
     fetchOpenCommitmentCounts(sql, userId),
     fetchAllContactDates(sql, userId),

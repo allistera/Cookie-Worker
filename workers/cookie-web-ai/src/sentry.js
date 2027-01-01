@@ -15,6 +15,9 @@ import { createWorkerSentry } from '../../../shared/sentry.js';
  *   OPENAI_DOCUMENT_MODEL?: string,
  *   OPENAI_DOCUMENT_CHAT_MODEL?: string,
  *   OPENAI_FOLLOW_THROUGH_MODEL?: string,
+ *   GOOGLE_CLIENT_ID?: string,
+ *   GOOGLE_CLIENT_SECRET?: string,
+ *   GOOGLE_TOKEN_ENCRYPTION_KEY?: string,
  * }} AiEnv
  */
 
@@ -22,12 +25,18 @@ export const { createSentryOptions, captureHandledException } = createWorkerSent
   service: 'cookie-web-ai',
   /**
    * The Hyperdrive connection string carries the database password and
-   * the model key is a secret. Scrub them from anything that
-   * reaches Sentry.
+   * the model key is a secret. Google Calendar client secret and token
+   * encryption key are also secrets when command-plan reads Google busy
+   * time. Scrub them from anything that reaches Sentry.
    *
    * @param {AiEnv} env
    */
-  secrets: (env) => [env.HYPERDRIVE.connectionString, env.OPENAI_API_KEY],
+  secrets: (env) => [
+    env.HYPERDRIVE.connectionString,
+    env.OPENAI_API_KEY,
+    env.GOOGLE_CLIENT_SECRET,
+    env.GOOGLE_TOKEN_ENCRYPTION_KEY,
+  ],
   // The only Worker that traces: AI spans, scrubbed by sanitizeAiSpan, with no
   // trace headers added to outgoing requests.
   overrides: {

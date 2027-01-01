@@ -133,7 +133,8 @@ function sameLine(a, b) {
 /**
  * Diffs the time-range lines in a Daily note's old vs. new blocks and
  * applies the difference to calendar_events within the caller's
- * transaction. eventDate is the note's own date
+ * transaction. Callers pass every tab's blocks: `blocks` on the document
+ * row is only the first tab. eventDate is the note's own date
  * (resolveDailyNoteEventDate), not "today".
  *
  * Only lines that are new or whose text changed are written, in one

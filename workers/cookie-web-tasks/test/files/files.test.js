@@ -3,6 +3,7 @@ import { createMockSql } from '../helpers.js';
 import {
   FILE_SEARCH_LIMIT,
   MAX_FILE_BYTES,
+  MAX_FOLDER_FILES,
   contentDisposition,
   deleteFile,
   getFile,
@@ -126,13 +127,27 @@ describe('listFiles', () => {
     const sql = createMockSql([[PUBLIC_ROW]]);
     const response = await listFiles(sql, USER, new URL('https://x/files'));
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ files: [PUBLIC_FILE] });
+    expect(await response.json()).toEqual({ files: [PUBLIC_FILE], truncated: false });
     expect(sql.calls[0].text).toContain('folder_id IS NULL');
+    expect(sql.calls[0].values).toContain(MAX_FOLDER_FILES + 1);
   });
   it('lists a folder by id', async () => {
     const sql = createMockSql([[]]);
     await listFiles(sql, USER, new URL(`https://x/files?folder=${FOLDER_ID}`));
     expect(sql.calls[0].values).toContain(FOLDER_ID);
+  });
+  it('caps a folder list and says when more files exist', async () => {
+    const rows = Array.from({ length: MAX_FOLDER_FILES + 1 }, (_, index) => ({
+      ...PUBLIC_ROW,
+      id: `33333333-3333-4333-8333-${String(index).padStart(12, '0')}`,
+    }));
+    const sql = createMockSql([rows]);
+    const body = await (
+      await listFiles(sql, USER, new URL(`https://x/files?folder=${FOLDER_ID}`))
+    ).json();
+    expect(body.files).toHaveLength(MAX_FOLDER_FILES);
+    expect(body.truncated).toBe(true);
+    expect(sql.calls[0].values).toContain(MAX_FOLDER_FILES + 1);
   });
   it('rejects a malformed folder id', async () => {
     const response = await listFiles(createMockSql(), USER, new URL('https://x/files?folder=nope'));
@@ -174,7 +189,7 @@ describe('listFiles', () => {
   it('lists the root when q is blank', async () => {
     const sql = createMockSql([[PUBLIC_ROW]]);
     const response = await listFiles(sql, USER, new URL('https://x/files?q=%20'));
-    expect(await response.json()).toEqual({ files: [PUBLIC_FILE] });
+    expect(await response.json()).toEqual({ files: [PUBLIC_FILE], truncated: false });
     expect(sql.calls[0].text).toContain('folder_id IS NULL');
   });
   it('says which email a file saved from an attachment came from', async () => {
@@ -182,6 +197,7 @@ describe('listFiles', () => {
     const response = await listFiles(sql, USER, new URL('https://x/files'));
     expect(await response.json()).toEqual({
       files: [{ ...PUBLIC_ROW, source_email: SOURCE_EMAIL }, PUBLIC_FILE],
+      truncated: false,
     });
     expect(sql.calls[1].text).toContain('FROM messages');
     expect(sql.calls[1].text).toContain('NOT m.is_deleted');

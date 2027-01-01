@@ -8,6 +8,7 @@ import {
   getDocuments,
   normalizeBlocks,
   updateDocument,
+  WORKSPACE_DOCUMENT_LIMIT,
 } from '../../src/documents/documents.js';
 import { DOCUMENTS_INDEX } from '../../../../shared/meili/documents.js';
 import { runAsInternalCaller } from '../../../../shared/internal-identity.js';
@@ -46,8 +47,46 @@ describe('GET /documents', () => {
     const body = await response.json();
     expect(body.folders).toHaveLength(1);
     expect(body.documents).toHaveLength(1);
+    expect(body.truncated).toBe(false);
     expect(sql.calls[0].text).toContain('f.user_id =');
     expect(sql.calls[1].text).toContain('d.user_id =');
+    expect(sql.calls[1].text).toContain('LIMIT');
+    expect(sql.calls[1].values).toContain(WORKSPACE_DOCUMENT_LIMIT + 1);
+  });
+
+  it('caps the default workspace list and says when more documents exist', async () => {
+    const rows = Array.from({ length: WORKSPACE_DOCUMENT_LIMIT + 1 }, (_, index) => ({
+      id: DOC_ID,
+      folder_id: FOLDER_ID,
+      title: `Notes ${index}`,
+      starred: false,
+    }));
+    const sql = createMockSql([[], rows]);
+    const response = await getDocuments(sql, USER_ID, url(), deps());
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.documents).toHaveLength(WORKSPACE_DOCUMENT_LIMIT);
+    expect(body.documents.at(-1).title).toBe(`Notes ${WORKSPACE_DOCUMENT_LIMIT - 1}`);
+    expect(body.truncated).toBe(true);
+  });
+
+  it('keeps view=meta as navigation metadata without a document list', async () => {
+    const sql = createMockSql([
+      [],
+      [{ revision: '7' }],
+      [{ id: FOLDER_ID, parent_id: null, title: 'Projects', emoji: '📁' }],
+      [{ tags: [], total: 2, starred: 0 }],
+      [],
+    ]);
+    const response = await getDocuments(sql, USER_ID, url('?view=meta'), deps());
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.folders).toHaveLength(1);
+    expect(body.documents).toBeUndefined();
+    expect(body.counts).toEqual({ total: 2, starred: 0 });
+    expect(body.truncated).toBeUndefined();
   });
 
   it('returns a single document with blocks when an id is given', async () => {
@@ -881,6 +920,73 @@ describe('PATCH /documents', () => {
   });
 
   // A title-only rename carries no blocks, but the note still changes day.
+  it('syncs a time-range line that lives on a later tab', async () => {
+    const first = { id: 'main', parentId: null, title: 'Tab 1', blocks: [] };
+    const later = {
+      id: 'later',
+      parentId: null,
+      title: 'Tab 2',
+      blocks: [{ id: 'block-2', type: 'paragraph', data: { text: '10:00 - 11:00 - Team sync' } }],
+    };
+    const sql = createMockSql([
+      [
+        {
+          content_source: 'you',
+          title: '14-08-26',
+          folder_id: FOLDER_ID,
+          blocks: [],
+          tabs: [first, { ...later, blocks: [] }],
+        },
+      ],
+      [{ id: DOC_ID, title: '14-08-26', folder_id: FOLDER_ID }],
+      [{ title: 'Daily' }],
+      [{ id: 'cal-personal' }],
+      [],
+    ]);
+    const response = await updateDocument(
+      sql,
+      USER_ID,
+      { id: DOC_ID, tabs: [first, later] },
+      deps(),
+    );
+
+    expect(response.status).toBe(200);
+    const upsert = sql.calls.find((call) =>
+      call.text.includes('ON CONFLICT (source_document_id, source_block_id)'),
+    );
+    expect(upsert).toBeDefined();
+    expect(upsert?.values).toContainEqual(['block-2']);
+  });
+
+  it('rewrites a later-tab time line when the Daily note is renamed', async () => {
+    const standup = { id: 'block-2', type: 'paragraph', data: { text: '09:00 - Standup' } };
+    const sql = createMockSql([
+      [
+        {
+          content_source: 'you',
+          title: '13-08-26',
+          folder_id: FOLDER_ID,
+          blocks: [],
+          tabs: [
+            { id: 'main', parentId: null, title: 'Tab 1', blocks: [] },
+            { id: 'later', parentId: null, title: 'Tab 2', blocks: [standup] },
+          ],
+        },
+      ],
+      [{ id: DOC_ID, title: '14-08-26', folder_id: FOLDER_ID }],
+      [{ title: 'Daily' }],
+      [{ title: 'Daily' }],
+      [{ id: 'cal-personal' }],
+      [],
+    ]);
+    const response = await updateDocument(sql, USER_ID, { id: DOC_ID, title: '14-08-26' }, deps());
+
+    expect(response.status).toBe(200);
+    expect(sql.calls.at(-1)?.text).toContain('INSERT INTO calendar_events');
+    expect(sql.calls.at(-1)?.values).toContainEqual(['block-2']);
+    expect(sql.calls.at(-1)?.values).toContain('2026-08-14');
+  });
+
   it('moves the events of a Daily note renamed to another date without blocks', async () => {
     const standup = { id: 'block-1', type: 'paragraph', data: { text: '09:00 - Standup' } };
     const sql = createMockSql([

@@ -17,6 +17,8 @@ import {
   wallTimeToInstant,
 } from '../../../shared/availabilityTime.js';
 import { validId } from '../../../shared/pagination.js';
+import { isGoogleConfigured, loadConnection } from './googleAuth.js';
+import { googleCalendarKey, listGoogleEvents, parseGoogleCalendarId } from './googleCalendar.js';
 
 const MAX_ROWS = 1000;
 const MAX_BUSY = 5000;
@@ -52,13 +54,18 @@ export async function mapWithConcurrency(items, limit, callback) {
   return results;
 }
 
+/** @param {unknown} id */
+function validAvailabilityCalendarId(id) {
+  return typeof id === 'string' && (validId(id) || parseGoogleCalendarId(id) !== null);
+}
+
 /** @param {any} body */
 export function validateAvailabilityRequest(body) {
   return (
     Array.isArray(body?.calendarIds) &&
     body.calendarIds.length > 0 &&
     body.calendarIds.length <= 10 &&
-    body.calendarIds.every((/** @type {unknown} */ id) => typeof id === 'string' && validId(id)) &&
+    body.calendarIds.every(validAvailabilityCalendarId) &&
     new Set(body.calendarIds).size === body.calendarIds.length &&
     validDate(body.from) &&
     validDate(body.to) &&
@@ -344,14 +351,66 @@ export function subscriptionBusyIntervals(text, body, window) {
 }
 
 /**
+ * Busy intervals from Google events already mapped by listGoogleEvents in UTC.
+ * Timed rows keep their source instant; all-day rows use the confirmed zone.
+ * @param {any[]} events
+ * @param {any} body
+ * @param {{start: number, end: number}} window
+ */
+export function googleBusyIntervals(events, body, window) {
+  if (events.length > MAX_ROWS) throw new Error('Too many events');
+  return events.flatMap((event) => {
+    if (
+      !validDate(event.date) ||
+      !Number.isInteger(event.duration) ||
+      event.duration <= 0 ||
+      event.duration * 60_000 > MAX_DURATION
+    )
+      throw new Error('Unknown event timing');
+    let start;
+    let end;
+    if (event.allDay) {
+      start = wallTimeToInstant(event.date, '00:00', body.interpretationTimeZone);
+      end = wallTimeToInstant(
+        addDays(event.date, Math.max(1, Math.ceil(event.duration / 1440))),
+        '00:00',
+        body.interpretationTimeZone,
+      );
+    } else {
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(event.start)) throw new Error('Unknown event timing');
+      start = Date.parse(`${event.date}T${event.start}:00Z`);
+      end = start + event.duration * 60_000;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)
+        throw new Error('Unknown busy interval');
+    }
+    return start < window.end && end > window.start ? [{ start, end }] : [];
+  });
+}
+
+/** @param {any} body */
+function googleRange(body) {
+  // Cover the availability window in every timezone, including events that
+  // start before `from` or finish after `to`.
+  return { from: addDays(body.from, -2), to: addDays(body.to, 2) };
+}
+
+/**
  * Authenticated read only. No event details or private feed URLs are returned.
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {any} body
  * @param {import('./sentry.js').CalendarEnv} env
  * @param {typeof requestPublicHttps} [request]
+ * @param {import('./googleCalendar.js').Overrides} [googleOverrides]
  */
-export async function calendarAvailability(sql, userId, body, env, request = requestPublicHttps) {
+export async function calendarAvailability(
+  sql,
+  userId,
+  body,
+  env,
+  request = requestPublicHttps,
+  googleOverrides = {},
+) {
   const response = (/** @type {any} */ value, status = 200) =>
     Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
   if (!validateAvailabilityRequest(body))
@@ -376,12 +435,31 @@ export async function calendarAvailability(sql, userId, body, env, request = req
   }
   if (!(await allowRequest(sql, userId, 'calendar-availability', { limit: 10, windowMs: 60_000 })))
     return response({ error: 'Too many availability checks. Try again in a minute.' }, 429);
-  const calendars = await sql`
+  const localIds = body.calendarIds.filter((/** @type {string} */ id) => validId(id));
+  const googleIds = body.calendarIds.filter(
+    (/** @type {string} */ id) => parseGoogleCalendarId(id) !== null,
+  );
+  const calendars = localIds.length
+    ? await sql`
     SELECT id, subscription_url AS "subscriptionUrl", subscription_synced_at AS "subscriptionSyncedAt", subscription_error AS "subscriptionError"
-    FROM calendars WHERE user_id = ${userId} AND id = ANY(${body.calendarIds}::uuid[])
-  `;
-  if (calendars.length !== body.calendarIds.length)
+    FROM calendars WHERE user_id = ${userId} AND id = ANY(${localIds}::uuid[])
+  `
+    : [];
+  if (calendars.length !== localIds.length)
     return response({ error: 'Selected calendars are unavailable.' }, 404);
+  if (googleIds.length) {
+    let connection;
+    try {
+      connection = await loadConnection(sql, userId);
+    } catch {
+      return response({ error: 'Selected calendars are unavailable.' }, 404);
+    }
+    const selected = new Set(
+      (connection?.selectedCalendars ?? []).map((calendar) => googleCalendarKey(calendar.id)),
+    );
+    if (googleIds.some((/** @type {string} */ id) => !selected.has(id)))
+      return response({ error: 'Selected calendars are unavailable.' }, 404);
+  }
   const nativeIds = calendars.filter((c) => !c.subscriptionUrl).map((c) => c.id);
   /** @type {{start: number, end: number}[]} */
   const busy = [];
@@ -436,6 +514,28 @@ export async function calendarAvailability(sql, userId, body, env, request = req
   for (const feed of feeds) {
     sources.push(feed.status);
     busy.push(...feed.intervals);
+  }
+  const googleSources = await mapWithConcurrency(googleIds, FEED_CONCURRENCY, async (id) => {
+    const status = { id, kind: 'google' };
+    try {
+      // UTC mapping keeps timed Google instants unambiguous across DST.
+      if (!isGoogleConfigured(env)) throw new Error('Google Calendar is not configured');
+      const google = await listGoogleEvents(sql, userId, googleRange(body), 'UTC', env, {
+        ...googleOverrides,
+        calendar: id,
+      });
+      if (google.error || google.truncated) throw new Error('Incomplete Google read');
+      return {
+        status: { ...status, complete: true, checkedAt: new Date().toISOString() },
+        intervals: googleBusyIntervals(google.events, body, window),
+      };
+    } catch {
+      return { status: { ...status, complete: false, error: INCOMPLETE }, intervals: [] };
+    }
+  });
+  for (const source of googleSources) {
+    sources.push(source.status);
+    busy.push(...source.intervals);
   }
   const complete = sources.every((source) => source.complete) && busy.length <= MAX_BUSY;
   return response({

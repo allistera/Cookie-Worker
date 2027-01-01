@@ -22,6 +22,12 @@ import {
 // The workspace tick also asks Meilisearch for failed tasks; these tests are
 // about the repair, so nothing failed.
 const noFailedTasks = async () => ({ total: 0 });
+// Existing repair tests are not about leftover documents; an empty index
+// keeps the orphan pass from opening another SQL client or calling Meilisearch.
+const noOrphans = {
+  listDocuments: async () => ({ ids: [], total: 0 }),
+  removeDocuments: async () => ({ taskUid: 1, status: 'succeeded' }),
+};
 
 const ENV = {
   HYPERDRIVE: { connectionString: 'postgres://user:pass@example/db' },
@@ -51,7 +57,12 @@ describe('bounded workspace search repair', () => {
       expect(client.calls).toHaveLength(1);
       return { taskUid: 1, status: 'succeeded' };
     });
-    await sweepWorkspaceSearchDrift(ENV, { createSql, add, failedTasks: noFailedTasks });
+    await sweepWorkspaceSearchDrift(ENV, {
+      createSql,
+      add,
+      failedTasks: noFailedTasks,
+      ...noOrphans,
+    });
     expect(add.mock.calls.map((call) => call[1].name)).toEqual(['documents', 'task_items']);
     expect(docsSql.mock.calls[0].slice(1)).toEqual([WORKSPACE_SWEEP_LIMIT]);
     expect(tasksSql.mock.calls[0].slice(1)).toEqual([WORKSPACE_SWEEP_LIMIT]);
@@ -73,7 +84,12 @@ describe('bounded workspace search repair', () => {
       .fn()
       .mockRejectedValueOnce(new Error('Index task failed'))
       .mockResolvedValueOnce(undefined);
-    await sweepWorkspaceSearchDrift(ENV, { createSql, add, failedTasks: noFailedTasks });
+    await sweepWorkspaceSearchDrift(ENV, {
+      createSql,
+      add,
+      failedTasks: noFailedTasks,
+      ...noOrphans,
+    });
     expect(docsSql.calls).toHaveLength(1);
     expect(tasksSql.calls).toHaveLength(3);
     expect(add).toHaveBeenCalledTimes(2);
@@ -101,6 +117,7 @@ describe('bounded workspace search repair', () => {
       createSql,
       add: vi.fn().mockResolvedValue(undefined),
       failedTasks: noFailedTasks,
+      ...noOrphans,
     });
 
     expect(docsSql.calls[2].text).toContain('count(*)');
@@ -131,7 +148,12 @@ describe('bounded workspace search repair', () => {
 
     await sweepWorkspaceSearchDrift(
       { ...ENV, SEARCH_STALE_MAX_MINUTES: '180' },
-      { createSql, add: vi.fn().mockResolvedValue(undefined), failedTasks: noFailedTasks },
+      {
+        createSql,
+        add: vi.fn().mockResolvedValue(undefined),
+        failedTasks: noFailedTasks,
+        ...noOrphans,
+      },
     );
 
     expect(captureSearchHealthIssue).not.toHaveBeenCalled();
@@ -288,7 +310,7 @@ describe('sweepSearchDrift', () => {
     const createSql = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second);
     const sync = vi.fn().mockResolvedValue({ indexed: 1, failed: 0 });
 
-    const sweep = sweepSearchDrift(ENV, { createSql, sync });
+    const sweep = sweepSearchDrift(ENV, { createSql, sync, ...noOrphans });
     await vi.advanceTimersByTimeAsync(1000);
     await sweep;
 
@@ -303,7 +325,7 @@ describe('sweepSearchDrift', () => {
     const createSql = vi.fn();
     const sync = vi.fn();
 
-    await sweepSearchDrift({ HYPERDRIVE: ENV.HYPERDRIVE }, { createSql, sync });
+    await sweepSearchDrift({ HYPERDRIVE: ENV.HYPERDRIVE }, { createSql, sync, ...noOrphans });
 
     expect(createSql).not.toHaveBeenCalled();
     expect(sync).not.toHaveBeenCalled();
@@ -313,7 +335,7 @@ describe('sweepSearchDrift', () => {
     const sql = createMockSql([[{ id: ID_1 }, { id: ID_2 }]]);
     const sync = vi.fn().mockResolvedValue({ indexed: 2, failed: 0 });
 
-    await sweepSearchDrift(ENV, { createSql: () => sql, sync });
+    await sweepSearchDrift(ENV, { createSql: () => sql, sync, ...noOrphans });
 
     expect(sql.calls[0].text).toContain('search_indexed_at IS NULL');
     expect(sync).toHaveBeenCalledWith(sql, ENV, [ID_1, ID_2]);
@@ -329,6 +351,7 @@ describe('sweepSearchDrift', () => {
     await sweepSearchDrift(ENV, {
       createSql: () => sql,
       sync: vi.fn().mockResolvedValue({ indexed: 1, failed: 0 }),
+      ...noOrphans,
     });
 
     expect(sql.calls[0].text).toContain('ORDER BY created_at DESC');
@@ -340,7 +363,7 @@ describe('sweepSearchDrift', () => {
     const sql = createMockSql([[]]);
     const sync = vi.fn();
 
-    await sweepSearchDrift(ENV, { createSql: () => sql, sync });
+    await sweepSearchDrift(ENV, { createSql: () => sql, sync, ...noOrphans });
 
     expect(sync).not.toHaveBeenCalled();
     expect(sql.end).toHaveBeenCalled();
@@ -355,7 +378,7 @@ describe('sweepSearchDrift', () => {
       .fn()
       .mockResolvedValue({ indexed: 1, failed: 1, error: 'Request failed with status 530' });
 
-    await sweepSearchDrift(ENV, { createSql: () => sql, sync });
+    await sweepSearchDrift(ENV, { createSql: () => sql, sync, ...noOrphans });
 
     expect(captureHandledException).toHaveBeenCalledOnce();
     // The underlying cause travels with the alert, so it can be diagnosed
@@ -374,6 +397,7 @@ describe('sweepSearchDrift', () => {
     await sweepSearchDrift(ENV, {
       createSql: () => sql,
       sync: vi.fn().mockResolvedValue({ indexed: 1, failed: 0 }),
+      ...noOrphans,
     });
 
     expect(captureHandledException).not.toHaveBeenCalled();
@@ -386,7 +410,9 @@ describe('sweepSearchDrift', () => {
       throw new Error('database connection string is not valid');
     };
 
-    await expect(sweepSearchDrift(ENV, { createSql, sync: vi.fn() })).resolves.toBeUndefined();
+    await expect(
+      sweepSearchDrift(ENV, { createSql, sync: vi.fn(), ...noOrphans }),
+    ).resolves.toBeUndefined();
   });
 
   // A failed sweep must never surface as a failed cron invocation.
@@ -394,7 +420,9 @@ describe('sweepSearchDrift', () => {
     const sql = createMockSql([[{ id: ID_1 }]]);
     const sync = vi.fn().mockRejectedValue(new Error('meili down'));
 
-    await expect(sweepSearchDrift(ENV, { createSql: () => sql, sync })).resolves.toBeUndefined();
+    await expect(
+      sweepSearchDrift(ENV, { createSql: () => sql, sync, ...noOrphans }),
+    ).resolves.toBeUndefined();
     expect(sql.end).toHaveBeenCalled();
   });
 
@@ -408,6 +436,7 @@ describe('sweepSearchDrift', () => {
     await sweepSearchDrift(ENV, {
       createSql: () => sql,
       sync: vi.fn().mockResolvedValue({ indexed: 1, failed: 0 }),
+      ...noOrphans,
     });
 
     expect(sql.calls[1].text).toContain('count(*)');
@@ -434,6 +463,7 @@ describe('sweepSearchDrift', () => {
     await sweepSearchDrift(ENV, {
       createSql: () => sql,
       sync: vi.fn().mockResolvedValue({ indexed: 1, failed: 0 }),
+      ...noOrphans,
     });
 
     expect(captureSearchHealthIssue).not.toHaveBeenCalled();
@@ -445,9 +475,116 @@ describe('sweepSearchDrift', () => {
 
     await sweepSearchDrift(
       { ...ENV, SEARCH_BACKLOG_MAX_ROWS: '100' },
-      { createSql: () => sql, sync: vi.fn().mockResolvedValue({ indexed: 1, failed: 0 }) },
+      {
+        createSql: () => sql,
+        sync: vi.fn().mockResolvedValue({ indexed: 1, failed: 0 }),
+        ...noOrphans,
+      },
     );
 
     expect(captureSearchHealthIssue).toHaveBeenCalledOnce();
+  });
+});
+
+describe('leftover search documents', () => {
+  const LIVE = ID_1;
+  const ORPHAN = ID_2;
+
+  /**
+   * In-memory Meilisearch stand-in: listing returns the ids still present,
+   * and a delete removes them so a later assertion can see what was kept.
+   * @param {string[]} ids
+   */
+  function fakeIndex(ids) {
+    const docs = new Set(ids);
+    return {
+      listDocuments: vi.fn(async (_env, _descriptor, { offset = 0, limit }) => {
+        const all = [...docs];
+        return { ids: all.slice(offset, offset + limit), total: all.length };
+      }),
+      removeDocuments: vi.fn(async (_env, _descriptor, toDelete) => {
+        for (const id of toDelete) docs.delete(id);
+        return { taskUid: 1, status: 'succeeded' };
+      }),
+      remaining: () => [...docs],
+    };
+  }
+
+  it('removes an orphan message document and keeps a live row', async () => {
+    const index = fakeIndex([LIVE, ORPHAN]);
+    const sql = createMockSql([[], [{ id: LIVE }]]);
+
+    await sweepSearchDrift(ENV, {
+      createSql: () => sql,
+      sync: vi.fn(),
+      listDocuments: index.listDocuments,
+      removeDocuments: index.removeDocuments,
+    });
+
+    expect(index.listDocuments).toHaveBeenCalledWith(
+      ENV,
+      expect.objectContaining({ name: 'messages' }),
+      {
+        offset: 0,
+        limit: SWEEP_LIMIT,
+      },
+    );
+    expect(sql.calls.some((call) => call.text.includes('FROM messages WHERE id::text = ANY'))).toBe(
+      true,
+    );
+    expect(index.removeDocuments).toHaveBeenCalledExactlyOnceWith(ENV, expect.anything(), [ORPHAN]);
+    expect(index.remaining()).toEqual([LIVE]);
+  });
+
+  it('does not delete a message document whose row still exists', async () => {
+    const index = fakeIndex([LIVE]);
+    const sql = createMockSql([[], [{ id: LIVE }]]);
+    const removeDocuments = index.removeDocuments;
+
+    await sweepSearchDrift(ENV, {
+      createSql: () => sql,
+      sync: vi.fn(),
+      listDocuments: index.listDocuments,
+      removeDocuments,
+    });
+
+    expect(removeDocuments).not.toHaveBeenCalled();
+    expect(index.remaining()).toEqual([LIVE]);
+  });
+
+  it('removes leftover documents and tasks whose rows are gone', async () => {
+    const documents = fakeIndex([LIVE, ORPHAN]);
+    const tasks = fakeIndex([LIVE, ORPHAN]);
+    const docsSql = createMockSql([[], [{ id: LIVE }]]);
+    const tasksSql = createMockSql([[], [{ id: LIVE }]]);
+    const createSql = vi
+      .fn()
+      .mockReturnValueOnce(docsSql)
+      .mockReturnValueOnce(createMockSql([[{ id: LIVE }]]))
+      .mockReturnValueOnce(tasksSql)
+      .mockReturnValueOnce(createMockSql([[{ id: LIVE }]]));
+
+    await sweepWorkspaceSearchDrift(ENV, {
+      createSql,
+      add: vi.fn(),
+      failedTasks: noFailedTasks,
+      listDocuments: vi.fn(async (env, descriptor, page) =>
+        descriptor.name === 'documents'
+          ? documents.listDocuments(env, descriptor, page)
+          : tasks.listDocuments(env, descriptor, page),
+      ),
+      removeDocuments: vi.fn(async (env, descriptor, ids) =>
+        descriptor.name === 'documents'
+          ? documents.removeDocuments(env, descriptor, ids)
+          : tasks.removeDocuments(env, descriptor, ids),
+      ),
+    });
+
+    expect(documents.remaining()).toEqual([LIVE]);
+    expect(tasks.remaining()).toEqual([LIVE]);
+    expect(documents.removeDocuments).toHaveBeenCalledExactlyOnceWith(ENV, expect.anything(), [
+      ORPHAN,
+    ]);
+    expect(tasks.removeDocuments).toHaveBeenCalledExactlyOnceWith(ENV, expect.anything(), [ORPHAN]);
   });
 });

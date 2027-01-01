@@ -733,27 +733,40 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
           (error) => /** @type {{ ok: false, error: any }} */ ({ ok: false, error }),
         )
     : null;
-  const [events, files] = await Promise.all([
+  const [foundEvents, files] = await Promise.all([
     wantsEvents
       ? timing.run('calendar', () =>
-          searchEvents(sql, userId, {
-            text: spec?.text ?? '',
-            now: localNow(url.searchParams.get('timeZone')),
-            after: spec?.filters.after,
-            before: spec?.filters.before,
-          }),
+          searchEvents(
+            sql,
+            userId,
+            {
+              text: spec?.text ?? '',
+              now: localNow(url.searchParams.get('timeZone')),
+              after: spec?.filters.after,
+              before: spec?.filters.before,
+              timeZone: url.searchParams.get('timeZone') ?? undefined,
+            },
+            env,
+          ),
         )
-      : Promise.resolve([]),
+      : Promise.resolve({ events: [], truncated: false, googleError: null }),
     wantsFiles
       ? timing.run('files', () => searchFiles(sql, userId, spec?.text ?? ''))
       : Promise.resolve([]),
   ]);
+  const events = foundEvents.events;
   // Alternate local result types so either one can be found on the first page.
   const localRows = [];
   for (let i = 0; i < Math.max(events.length, files.length); i++) {
     if (files[i]) localRows.push(files[i]);
     if (events[i]) localRows.push(events[i]);
   }
+  const eventMeta = wantsEvents
+    ? {
+        truncated: foundEvents.truncated,
+        ...(foundEvents.googleError ? { googleError: foundEvents.googleError } : {}),
+      }
+    : {};
   if (scope === 'events' || scope === 'files') {
     const results = localRows.slice(offset, offset + limit);
     setSpanAttributes({
@@ -764,7 +777,14 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
       'cookie.search.outcome': 'ok',
     });
     return timing.response(
-      Response.json({ query: q, results, estimatedTotalHits: localRows.length, limit, offset }),
+      Response.json({
+        query: q,
+        results,
+        estimatedTotalHits: localRows.length,
+        limit,
+        offset,
+        ...eventMeta,
+      }),
     );
   }
 
@@ -859,6 +879,7 @@ async function handleScopedSearch(sql, userId, url, env, scope, deps) {
       estimatedTotalHits: federated.estimatedTotalHits,
       limit,
       offset,
+      ...eventMeta,
     }),
   );
 }

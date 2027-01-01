@@ -157,6 +157,8 @@ export const searchResults = object({
   offset: z.number().int().nonnegative(),
   nextOffset: z.number().int().nonnegative().nullable().optional(),
   scanLimitReached: z.boolean().optional(),
+  truncated: z.boolean().optional(),
+  googleError: z.string().optional(),
 });
 
 const expiryType = object({

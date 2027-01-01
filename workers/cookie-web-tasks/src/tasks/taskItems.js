@@ -170,18 +170,19 @@ export async function getTaskItems(sql, userId, url) {
   return Response.json({ items });
 }
 
-const MAX_TREE_TASKS = 5000;
+export const MAX_TREE_TASKS = 5000;
 
 /**
  * GET /task-items?view=tree — open and completed tasks owned by the caller
  * across every project and Inbox (bounded so very large archives stay fast),
- * for the Plan / Projects tree view.
+ * for the Plan / Projects tree view. `truncated` is true when the cap cut
+ * the tree, so a client does not treat the list as complete.
  *
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  */
 async function getTreeTaskItems(sql, userId) {
-  const items = await sql`
+  const rows = await sql`
     SELECT t.id, t.kind, t.project_id AS "projectId", t.parent_id AS "parentId", t.content,
            t.description, t.recurrence, to_char(t.due_time, 'HH24:MI') AS "dueTime",
            t.duration_minutes AS "durationMinutes", t.time_zone AS "timeZone", t.labels,
@@ -192,9 +193,13 @@ async function getTreeTaskItems(sql, userId) {
     FROM task_items t
     WHERE t.user_id = ${userId} AND t.kind = 'task'
     ORDER BY (t.completed_at IS NOT NULL) ASC, t.position ASC, t.created_at ASC, t.id ASC
-    LIMIT ${MAX_TREE_TASKS}
+    LIMIT ${MAX_TREE_TASKS + 1}
   `;
-  return Response.json({ items });
+  const truncated = rows.length > MAX_TREE_TASKS;
+  return Response.json({
+    items: truncated ? rows.slice(0, MAX_TREE_TASKS) : rows,
+    truncated,
+  });
 }
 
 // The calendar asks for a little more than it shows (padding around the
