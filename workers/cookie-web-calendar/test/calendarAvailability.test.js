@@ -1,12 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   calendarAvailability,
+  googleBusyIntervals,
   mapWithConcurrency,
   nativeBusyIntervals,
   subscriptionBusyIntervals,
   validateAvailabilityRequest,
 } from '../src/calendarAvailability.js';
 import { mergeBusy, wallTimeToInstant } from '../../../shared/availabilityTime.js';
+import { createMockSql } from './helpers.js';
+import {
+  USER_ID,
+  env as googleEnv,
+  PRIMARY,
+  WORK,
+  jsonResponse,
+  connectionRow,
+  googleFetch,
+} from './googleFixtures.js';
 
 const allowRequest = vi.hoisted(() => vi.fn());
 vi.mock('../../../shared/rate-limit.js', () => ({ allowRequest }));
@@ -41,9 +52,14 @@ beforeEach(() => allowRequest.mockReset().mockResolvedValue(true));
 describe('availability wall times and native events', () => {
   it('rejects invalid dates, missing consent, empty/duplicate calendars and unbounded ranges', () => {
     expect(validateAvailabilityRequest(body)).toBe(true);
+    expect(validateAvailabilityRequest({ ...body, calendarIds: [`google:${PRIMARY.id}`] })).toBe(
+      true,
+    );
     for (const change of [
       { calendarIds: [] },
       { calendarIds: [calendarId, calendarId] },
+      { calendarIds: ['google:'] },
+      { calendarIds: ['not-a-calendar'] },
       { confirmFloatingTimes: false },
       { from: '2026-02-30' },
       { to: '2027-01-01' },
@@ -496,11 +512,105 @@ describe('authenticated availability read', () => {
     }
   });
 
+  it('accepts a selected Google calendar and treats its events as busy', async () => {
+    const googleId = `google:${PRIMARY.id}`;
+    const fetchImpl = googleFetch({
+      [`GET /calendars/${encodeURIComponent(PRIMARY.id)}/events`]: () =>
+        jsonResponse({
+          items: [
+            {
+              id: 'busy-1',
+              summary: 'Private Google meeting',
+              start: { dateTime: '2026-10-24T09:00:00Z' },
+              end: { dateTime: '2026-10-24T10:00:00Z' },
+            },
+          ],
+        }),
+    });
+    const connection = await connectionRow({ selectedCalendars: [PRIMARY] });
+    const sql = createMockSql([[connection], [connection]]);
+    const response = await calendarAvailability(
+      sql,
+      USER_ID,
+      { ...body, calendarIds: [googleId] },
+      { ...env, ...googleEnv },
+      vi.fn(),
+      { fetchImpl },
+    );
+    const result = await response.json();
+    expect(response.status).toBe(200);
+    expect(result.complete).toBe(true);
+    expect(result.busy).toEqual([
+      { start: Date.parse('2026-10-24T09:00:00Z'), end: Date.parse('2026-10-24T10:00:00Z') },
+    ]);
+    expect(result.sources).toEqual([
+      expect.objectContaining({ id: googleId, kind: 'google', complete: true }),
+    ]);
+    expect(JSON.stringify(result)).not.toContain('Private Google meeting');
+  });
+
+  it('rejects a Google calendar that is not selected for this user', async () => {
+    const connection = await connectionRow({ selectedCalendars: [PRIMARY] });
+    const sql = createMockSql([[connection]]);
+    const fetchImpl = vi.fn();
+    const response = await calendarAvailability(
+      sql,
+      USER_ID,
+      { ...body, calendarIds: [`google:${WORK.id}`] },
+      { ...env, ...googleEnv },
+      vi.fn(),
+      { fetchImpl },
+    );
+    expect(response.status).toBe(404);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('returns no free times when a Google calendar cannot be read completely', async () => {
+    const googleId = `google:${PRIMARY.id}`;
+    const fetchImpl = googleFetch({
+      [`GET /calendars/${encodeURIComponent(PRIMARY.id)}/events`]: () =>
+        jsonResponse({ error: { message: 'backendError' } }, 503),
+    });
+    const connection = await connectionRow({ selectedCalendars: [PRIMARY] });
+    const sql = createMockSql([[connection], [connection]]);
+    const result = await (
+      await calendarAvailability(
+        sql,
+        USER_ID,
+        { ...body, calendarIds: [googleId] },
+        { ...env, ...googleEnv },
+        vi.fn(),
+        { fetchImpl },
+      )
+    ).json();
+    expect(result.complete).toBe(false);
+    expect(result.busy).toEqual([]);
+    expect(result.sources[0]).toMatchObject({ id: googleId, complete: false });
+  });
+
   it('enforces the request quota before calendar reads', async () => {
     allowRequest.mockResolvedValue(false);
     const sql = sqlFor([]);
     expect((await calendarAvailability(sql, 'owner', body, env)).status).toBe(429);
     expect(sql).not.toHaveBeenCalled();
+  });
+});
+
+describe('Google busy intervals', () => {
+  it('keeps timed Google instants and interprets all-day rows in the confirmed zone', () => {
+    expect(
+      googleBusyIntervals(
+        [
+          { date: '2026-10-24', start: '09:00', duration: 60, allDay: false },
+          { date: '2026-10-25', start: '00:00', duration: 1440, allDay: true },
+        ],
+        body,
+        window,
+      ),
+    ).toEqual([
+      { start: Date.parse('2026-10-24T09:00:00Z'), end: Date.parse('2026-10-24T10:00:00Z') },
+      { start: Date.parse('2026-10-24T23:00:00Z'), end: Date.parse('2026-10-26T00:00:00Z') },
+    ]);
   });
 });
 

@@ -40,6 +40,14 @@ const timeZone = z
 /** @param {string | undefined} id */
 const isGoogleId = (id) => GOOGLE_ID.test(id ?? '');
 
+/** @param {string} id */
+const isAvailabilityCalendarId = (id) => {
+  if (UUID.test(id)) return true;
+  if (!id.startsWith('google:')) return false;
+  const calendarId = id.slice('google:'.length);
+  return Boolean(calendarId) && calendarId.length <= 256 && !calendarId.includes(':');
+};
+
 /**
  * Google events are read and written in the caller's zone; without one the
  * calendar worker would fall back to UTC and shift every time.
@@ -334,9 +342,9 @@ export const tools = [
     name: 'cookie_get_availability',
     title: 'Check calendar availability',
     description:
-      'Checks free/busy availability across 1–10 Cookie calendars over a date range (at most 31 days), ' +
+      'Checks free/busy availability across 1–10 Cookie or Google calendars over a date range (at most 31 days), ' +
       'including prep and travel buffers. Returns merged `busy` intervals and open `free` intervals in ' +
-      'UTC ISO and local wall time when `complete` is true. Omit `calendarIds` to check up to 10 Cookie calendars automatically.',
+      'UTC ISO and local wall time when `complete` is true. Omit `calendarIds` to check up to 10 Cookie and selected Google calendars automatically.',
     inputSchema: z.object({
       from: date.describe('First date, YYYY-MM-DD'),
       to: date.describe('Last date, YYYY-MM-DD (at most 31 days inclusive from `from`)'),
@@ -352,12 +360,19 @@ export const tools = [
         .optional()
         .describe('IANA time zone for floating Cookie event times; defaults to `timeZone`'),
       calendarIds: z
-        .array(z.string().uuid())
+        .array(
+          z
+            .string()
+            .refine(
+              isAvailabilityCalendarId,
+              'Use a Cookie calendar UUID or a google:<calendarId> id',
+            ),
+        )
         .min(1)
         .max(10)
         .optional()
         .describe(
-          '1–10 Cookie calendar UUIDs from cookie_list_calendars (omit to use Cookie calendars automatically)',
+          '1–10 calendar ids from cookie_list_calendars: Cookie UUIDs or google:<calendarId> (omit to use Cookie and selected Google calendars automatically)',
         ),
     }),
     outputSchema: z.object({
@@ -386,10 +401,10 @@ export const tools = [
         const listed = await api.calendar.get('/calendars');
         ids = (listed.calendars ?? [])
           .map((/** @type {any} */ c) => String(c.id ?? ''))
-          .filter((/** @type {string} */ cid) => UUID.test(cid))
+          .filter(isAvailabilityCalendarId)
           .slice(0, 10);
         if (!ids.length) {
-          throw new ToolInputError('No Cookie calendars are available to check');
+          throw new ToolInputError('No calendars are available to check');
         }
       }
       const body = await api.calendar.post('/calendar-availability', {
