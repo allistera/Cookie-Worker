@@ -230,6 +230,41 @@ async function refreshAiToday({ services, identity }) {
   return 'Rebuilt AI Today.';
 }
 
+/** @type {Record<string, string>} */
+const PICKS_FAILURES = {
+  sources: 'None of the news sources could be read.',
+  scoring: 'The stories could not be scored.',
+};
+
+/**
+ * Picks the day's news for the mailbox owner, shown at the end of The World
+ * Today. data-enricher does the work, as for AI Today.
+ *
+ * @param {RunContext} context
+ * @returns {Promise<string>}
+ */
+async function refreshNewsPicks({ services, identity }) {
+  const { status, body } = await services.TASKS.call(identity, {
+    method: 'POST',
+    path: '/tasks/news-picks/refresh',
+  });
+  const { stories, failedSources, reason } = /** @type {any} */ (body) ?? {};
+  if (status === 403) throw new RunError('News picks are limited to the mailbox owner.');
+  if ([429, 501, 503].includes(status)) {
+    throw new RunError(refusal(body, 'The news could not be picked.'));
+  }
+  if (status === 502) throw new RunError(PICKS_FAILURES[reason] ?? 'The news could not be picked.');
+  if (status < 200 || status >= 300) throw new Error(`News picks refresh responded ${status}`);
+  const count = Number(stories ?? 0);
+  const parts = [
+    count > 0
+      ? `Picked ${count} ${count === 1 ? 'story' : 'stories'}.`
+      : 'No stories were worth picking today.',
+  ];
+  if (failedSources?.length > 0) parts.push(`Could not read ${failedSources.join(', ')}.`);
+  return parts.join(' ');
+}
+
 const NO_INPUT = z.object({});
 
 /**
@@ -284,5 +319,14 @@ export const JOB_TOOLS = [
     inputSchema: NO_INPUT,
     annotations: { readOnlyHint: false, destructiveHint: false },
     run: asTool(refreshAiToday),
+  },
+  {
+    name: 'cookie_refresh_news_picks',
+    description:
+      'Picks today’s news stories for the mailbox owner, scored against their interests and ' +
+      'summarised, and shows them in The World Today. Can take a few minutes.',
+    inputSchema: NO_INPUT,
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    run: asTool(refreshNewsPicks),
   },
 ];

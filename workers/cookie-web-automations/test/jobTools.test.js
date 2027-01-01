@@ -238,12 +238,61 @@ describe('cookie_refresh_ai_today', () => {
   });
 });
 
+describe('cookie_refresh_news_picks', () => {
+  /** @param {number} status @param {unknown} body */
+  const refresh = (status, body) => {
+    const tasks = createTasksService(() => ({ status, body }));
+    return { tasks, result: callJob('cookie_refresh_news_picks', createMockSql(), tasks) };
+  };
+
+  test('asks the Tasks Worker for the picks, as the owner', async () => {
+    const { tasks, result } = refresh(200, { stories: 8, failedSources: [] });
+    await result;
+    expect(tasks.calls).toEqual([
+      { identity, call: { method: 'POST', path: '/tasks/news-picks/refresh' } },
+    ]);
+  });
+
+  test.each([
+    [{ stories: 8, failedSources: [] }, 'Picked 8 stories.'],
+    [{ stories: 1, failedSources: [] }, 'Picked 1 story.'],
+    [
+      { stories: 8, failedSources: ['GitHub Blog', 'Hugging Face'] },
+      'Picked 8 stories. Could not read GitHub Blog, Hugging Face.',
+    ],
+    [{ stories: 0, failedSources: [] }, 'No stories were worth picking today.'],
+  ])('reports what it picked: %j', async (body, message) => {
+    await expect(refresh(200, body).result).resolves.toBe(message);
+  });
+
+  test.each([
+    [
+      502,
+      { error: 'Failed to refresh', reason: 'sources' },
+      'None of the news sources could be read.',
+    ],
+    [502, { error: 'Failed to refresh', reason: 'scoring' }, 'The stories could not be scored.'],
+    [502, { error: 'Failed to refresh', reason: 'unknown' }, 'The news could not be picked.'],
+    [403, { error: 'x' }, 'News picks are limited to the mailbox owner.'],
+    [
+      429,
+      { error: 'Too many refreshes. Try again shortly.' },
+      'Too many refreshes. Try again shortly.',
+    ],
+  ])('explains a failure: %i %j', async (status, body, message) => {
+    const failure = await refresh(status, body).result.catch((error) => error);
+    expect(failure).toBeInstanceOf(RunError);
+    expect(failure.message).toBe(message);
+  });
+});
+
 describe('the job tools', () => {
-  test('are the three whole jobs, each taking no arguments', () => {
+  test('are the four whole jobs, each taking no arguments', () => {
     expect(JOB_TOOLS.map((tool) => tool.name)).toEqual([
       'cookie_reschedule_overdue_tasks',
       'cookie_sync_todoist',
       'cookie_refresh_ai_today',
+      'cookie_refresh_news_picks',
     ]);
     for (const tool of JOB_TOOLS) {
       expect(tool.inputSchema.safeParse({}).success).toBe(true);

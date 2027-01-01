@@ -124,6 +124,15 @@ Worker's logs for what it did.
 No per-email task extraction runs; extracted tasks stored earlier remain
 readable.
 
+News picks are a run of their own: `POST /run?phase=news_picks`, started by the
+News Picks automation through `cookie-web-tasks`' `POST /tasks/news-picks/refresh`.
+The automation's entry says how many stories it picked, or which step failed.
+This Worker logs `picks_built` with the story count and failed sources,
+`picks_source_failed` for each source it could not read, and
+`picks_summaries_failed` when the stories were kept with their feed
+descriptions. A failed run keeps the last picks, which disappear from The World
+Today once they are 26 hours old. Use Run now to try again.
+
 The separate `mail-app-ingest` classification and recovery flow:
 
 After forwarding succeeds, the Worker starts best-effort enrichment with a fresh database client. Enrichment is AI classification only; search indexing is a separate best-effort write to Meilisearch.

@@ -191,8 +191,9 @@ export function buildLiveMail(rows, excludeIds = new Set()) {
 // The newest whole-mailbox summary of each kind AI Today shows, written by
 // the data-enricher Worker: the legacy 'daily_digest' kind now carries
 // three-tier inbox triage, 'daily_news' carries the news round-up and
-// 'news_picks' the stories picked for its last section. These are the rows carrying no message_id. One statement returns at most one row
-// per kind, each with its kind, rather than a read for each.
+// 'news_picks' the stories picked for its last section. These are the rows
+// carrying no message_id. One statement returns at most one row per kind, each
+// with its kind, rather than a read for each.
 /** @param {import('postgres').Sql} sql @param {string} userId */
 export function fetchLatestSummaries(sql, userId) {
   return sql`
