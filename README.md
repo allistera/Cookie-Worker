@@ -310,7 +310,10 @@ To run the PostgreSQL tests, run `npm run test:db -- thread-read` (see
 The twelve `cookie-web-*` API Workers and `cookie-mcp` expose public
 `GET /health` and `HEAD /health` liveness routes, before authentication and
 dependency setup. They return `200`, `Cache-Control: no-store`, and
-`{"status":"ok"}` (no body for HEAD). Other methods receive `405`.
+`{"status":"ok","commit":"<sha>"}` (no body for HEAD). `commit` is the one the
+`Deploy` workflow deployed, and is absent from a Worker published any other way.
+Cookie-Web's release waits until every Worker here has the commit it needs
+(its README, "Releasing after the Worker"). Other methods receive `405`.
 Existing application routes and internal service-binding authorization remain
 unchanged. No new binding or secret is required.
 

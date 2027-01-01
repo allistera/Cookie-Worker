@@ -73,6 +73,7 @@ node scripts/deploy.mjs all --dry-run   # the manifest-driven path, with version
 
 - The `Deploy` run's job summary lists every Worker as ok, FAILED or skipped. A Worker marked FAILED with "deployed, but ... unhealthy" is live on the new version: its code was published and its `/health` did not answer.
 - `npx wrangler versions list --config workers/<worker>/wrangler.jsonc` shows the newest version tagged with the first 12 characters of the commit that was deployed.
+- `/health` reports the live commit: `curl -s https://tasks-api.infinitywave.online/health`. After a rollback it is the older one, and Cookie-Web does not release while that is older than the commit it needs.
 - A healthy `/health` is not enough. Check the Worker's real requests as described under [Deploy](#deploy), "Check real traffic before deploying the rest".
 
 ### Inbound mail (`mail-app-ingest`)

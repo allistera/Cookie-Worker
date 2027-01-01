@@ -166,6 +166,8 @@ describe('deploy plan', () => {
       '0123456789ab',
       '--message',
       '0123456789abcdef0123 Deploy run 42',
+      '--var',
+      'DEPLOYED_COMMIT:0123456789abcdef0123',
     ]);
     expect(versionLabels({})).toEqual([]);
   });
@@ -232,7 +234,11 @@ describe('deployWorkers', () => {
     });
     expect(calls).toEqual([
       ['api', 'secret bulk', '{"SENTRY_DSN":"dsn"}'],
-      ['api', 'deploy --tag abcdef123456 --message abcdef1234567890 Deploy', undefined],
+      [
+        'api',
+        'deploy --tag abcdef123456 --message abcdef1234567890 Deploy --var DEPLOYED_COMMIT:abcdef1234567890',
+        undefined,
+      ],
     ]);
     expect(health).toHaveBeenCalledWith('https://api/health');
     expect(results).toEqual([

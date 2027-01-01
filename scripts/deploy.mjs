@@ -157,14 +157,15 @@ export function secretPayload(worker, env) {
 
 /**
  * Tag and message for the Worker version, so `wrangler versions list` shows
- * which commit each version is.
+ * which commit each version is, and the commit as a var, which /health reports
+ * (shared/health.js).
  *
  * @param {{ sha?: string, runId?: string, note?: string }} options
  */
 export function versionLabels({ sha, runId, note }) {
   if (!sha) return [];
   const message = [sha, runId ? `Deploy run ${runId}` : 'Deploy', note].filter(Boolean).join(' ');
-  return ['--tag', sha.slice(0, 12), '--message', message];
+  return ['--tag', sha.slice(0, 12), '--message', message, '--var', `DEPLOYED_COMMIT:${sha}`];
 }
 
 /**
