@@ -38,6 +38,11 @@ describe('ids', () => {
     expect(parseGoogleEventId('google:onlycalendar')).toBeNull();
     expect(parseGoogleEventId('google::event')).toBeNull();
     expect(parseGoogleEventId('google:cal:')).toBeNull();
+    expect(parseGoogleEventId('google:person@example.com:trip@2026-10-11')).toEqual({
+      calendarId: 'person@example.com',
+      eventId: 'trip',
+    });
+    expect(parseGoogleEventId('google:person@example.com:@2026-10-11')).toBeNull();
     expect(parseGoogleEventId('11111111-1111-1111-1111-111111111111')).toBeNull();
     expect(parseGoogleCalendarId('google:person@example.com')).toBe('person@example.com');
     expect(parseGoogleCalendarId('google:')).toBeNull();
@@ -513,6 +518,52 @@ describe('createGoogleEvent', () => {
     });
   });
 
+  it('inserts an all-day event as Google date values', async () => {
+    const fetchImpl = googleFetch({
+      [`POST /calendars/${encodeURIComponent(WORK.id)}/events`]: async (_url, init) => {
+        const body = JSON.parse(String(init.body));
+        expect(body).toEqual({
+          summary: 'Holiday',
+          start: { date: '2026-10-10' },
+          end: { date: '2026-10-11' },
+        });
+        return jsonResponse(
+          {
+            id: 'day1',
+            summary: 'Holiday',
+            start: { date: '2026-10-10' },
+            end: { date: '2026-10-11' },
+          },
+          200,
+        );
+      },
+    });
+    const response = await createGoogleEvent(
+      createMockSql([[await connectionRow()]]),
+      USER_ID,
+      {
+        ...FIELDS,
+        title: 'Holiday',
+        location: null,
+        start: '00:00',
+        duration: 1440,
+        allDay: true,
+      },
+      'Europe/London',
+      env,
+      { fetchImpl },
+    );
+    expect(response.status).toBe(201);
+    const { event } = await response.json();
+    expect(event).toMatchObject({
+      id: `google:${WORK.id}:day1`,
+      date: '2026-10-10',
+      start: '00:00',
+      duration: 1440,
+      allDay: true,
+    });
+  });
+
   it('refuses repeats, unselected calendars, read-only calendars and an unconfigured deployment', async () => {
     const repeating = await createGoogleEvent(
       createMockSql(),
@@ -648,6 +699,90 @@ describe('updateGoogleEvent', () => {
     );
     expect(response.status).toBe(200);
     expect((await response.json()).event).toMatchObject({ allDay: true, date: '2026-10-10' });
+  });
+
+  it('converts a timed event to all-day when the dialog sends a whole-day slot', async () => {
+    const fetchImpl = googleFetch({
+      [`GET /calendars/${encodeURIComponent(WORK.id)}/events/evt1`]: () => jsonResponse(existing),
+      [`PUT /calendars/${encodeURIComponent(WORK.id)}/events/evt1`]: (_url, init) => {
+        const body = JSON.parse(String(init.body));
+        expect(body.start).toEqual({ date: '2026-10-10' });
+        expect(body.end).toEqual({ date: '2026-10-11' });
+        expect(body.start.dateTime).toBeUndefined();
+        expect(body.end.dateTime).toBeUndefined();
+        return jsonResponse({
+          id: 'evt1',
+          summary: 'Holiday',
+          start: { date: '2026-10-10' },
+          end: { date: '2026-10-11' },
+        });
+      },
+    });
+    const response = await updateGoogleEvent(
+      createMockSql([[await connectionRow()]]),
+      USER_ID,
+      ID,
+      { ...FIELDS, title: 'Holiday', start: '00:00', duration: 1440, allDay: true },
+      'UTC',
+      env,
+      { fetchImpl },
+    );
+    expect(response.status).toBe(200);
+    expect((await response.json()).event).toMatchObject({ allDay: true, date: '2026-10-10' });
+  });
+
+  it('updates and deletes a later-day all-day row through the Google event id', async () => {
+    const laterDayId = `${ID}@2026-10-11`;
+    const fetchImpl = googleFetch({
+      [`GET /calendars/${encodeURIComponent(WORK.id)}/events/evt1`]: () =>
+        jsonResponse({
+          id: 'evt1',
+          summary: 'Offsite',
+          start: { date: '2026-10-09' },
+          end: { date: '2026-10-12' },
+        }),
+      [`PUT /calendars/${encodeURIComponent(WORK.id)}/events/evt1`]: (_url, init) => {
+        const body = JSON.parse(String(init.body));
+        expect(body.summary).toBe('Offsite renamed');
+        expect(body.start).toEqual({ date: '2026-10-09' });
+        expect(body.end).toEqual({ date: '2026-10-12' });
+        return jsonResponse({ ...body, id: 'evt1' });
+      },
+      [`DELETE /calendars/${encodeURIComponent(WORK.id)}/events/evt1`]: () =>
+        new Response(null, { status: 204 }),
+    });
+    const updated = await updateGoogleEvent(
+      createMockSql([[await connectionRow()]]),
+      USER_ID,
+      laterDayId,
+      {
+        ...FIELDS,
+        title: 'Offsite renamed',
+        date: '2026-10-09',
+        start: '00:00',
+        duration: 1440,
+        allDay: true,
+      },
+      'UTC',
+      env,
+      { fetchImpl },
+    );
+    expect(updated.status).toBe(200);
+    expect((await updated.json()).event).toMatchObject({
+      id: ID,
+      title: 'Offsite renamed',
+      allDay: true,
+    });
+
+    const deleted = await deleteGoogleEvent(
+      createMockSql([[await connectionRow()]]),
+      USER_ID,
+      laterDayId,
+      env,
+      { fetchImpl },
+    );
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toEqual({ ok: true });
   });
 
   it('saves the fields first, then moves the event when the target calendar changed', async () => {

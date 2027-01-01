@@ -10,7 +10,8 @@
 // Ids on the wire are `google:<calendarId>` for calendars and
 // `google:<calendarId>:<eventId>` for events, so existing clients that treat
 // ids as opaque strings — the Calendar view, the Mail next-event chip, the
-// daily-note sidebar — need no changes to show them.
+// daily-note sidebar — need no changes to show them. Later days of a
+// multi-day all-day event add `@YYYY-MM-DD`; writes strip that suffix.
 
 import {
   GoogleReauthRequired,
@@ -85,6 +86,8 @@ function googleEventKey(calendarId, eventId) {
  * Splits `google:<calendarId>:<eventId>`. Google event ids never contain a
  * colon, so the last one separates the two; calendar ids never do either, but
  * splitting from the end keeps that assumption on the side that is documented.
+ * A listed later-day all-day row adds `@YYYY-MM-DD`; that suffix is stripped
+ * so PATCH and DELETE reach the Google event itself.
  *
  * @param {unknown} value
  * @returns {{calendarId: string, eventId: string} | null}
@@ -95,8 +98,8 @@ export function parseGoogleEventId(value) {
   const separator = rest.lastIndexOf(':');
   if (separator <= 0 || separator === rest.length - 1) return null;
   const calendarId = rest.slice(0, separator);
-  const eventId = rest.slice(separator + 1);
-  if (calendarId.length > MAX_CALENDAR_ID || eventId.length > 1024) return null;
+  const eventId = rest.slice(separator + 1).replace(/@\d{4}-\d{2}-\d{2}$/, '');
+  if (!eventId || calendarId.length > MAX_CALENDAR_ID || eventId.length > 1024) return null;
   return { calendarId, eventId };
 }
 
@@ -525,24 +528,27 @@ async function writableTarget(sql, userId, calendarId, env) {
  *   duration: number,
  *   calendar: string,
  *   recurrenceRule: string | null,
+ *   allDay?: boolean,
  * }} EventFields
  */
 
 /**
  * Google's start/end for Cookie's date + start + duration. A whole-day span
- * starting at midnight keeps (or becomes) an all-day event: the event dialog
- * has no all-day switch, so that is how one comes back from it.
+ * starting at midnight keeps (or becomes) an all-day event: Cookie-Web sends
+ * `allDay` with 00:00 and a duration covering the day, and older clients send
+ * the same slot without the flag.
  *
  * @param {EventFields} fields
  * @param {string} timeZone
  * @param {number} [allDaySpanDays] Preserved span of an existing all-day event.
  */
 function googleEventTimes(fields, timeZone, allDaySpanDays) {
-  const wholeDay = fields.start === '00:00' && fields.duration >= 1439;
-  if (wholeDay && allDaySpanDays) {
+  const wholeDay = fields.allDay === true || (fields.start === '00:00' && fields.duration >= 1439);
+  if (wholeDay) {
+    const spanDays = allDaySpanDays ?? Math.max(1, Math.round(fields.duration / (24 * 60)));
     return {
       start: { date: fields.date },
-      end: { date: addDays(fields.date, allDaySpanDays) },
+      end: { date: addDays(fields.date, spanDays) },
     };
   }
   return {
@@ -598,7 +604,7 @@ export async function createGoogleEvent(sql, userId, fields, timeZone, env, over
  *
  * @param {import('postgres').Sql} sql
  * @param {string} userId
- * @param {string} id `google:<calendarId>:<eventId>`
+ * @param {string} id `google:<calendarId>:<eventId>` or a later-day `@YYYY-MM-DD` row
  * @param {EventFields} fields
  * @param {string} timeZone
  * @param {GoogleCalendarEnv} env
@@ -672,7 +678,7 @@ export async function updateGoogleEvent(sql, userId, id, fields, timeZone, env, 
 /**
  * @param {import('postgres').Sql} sql
  * @param {string} userId
- * @param {string} id `google:<calendarId>:<eventId>`
+ * @param {string} id `google:<calendarId>:<eventId>` or a later-day `@YYYY-MM-DD` row
  * @param {GoogleCalendarEnv} env
  * @param {Overrides} [overrides]
  */
