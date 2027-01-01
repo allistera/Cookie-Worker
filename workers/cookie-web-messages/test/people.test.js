@@ -203,8 +203,13 @@ describe('listPeople', () => {
 
   test('bounds default directory mail history to the documented window', async () => {
     const sql = createMockSql([[], [], [], []]);
-    await listPeople(sql, USER_ID, new URL('https://example.test/messages/people'));
-    expect(sql.calls[0].text).toContain("m.sent_at >= now() - (?::int * interval '1 day')");
+    await listPeople(
+      sql,
+      USER_ID,
+      new URL('https://example.test/messages/people?today=2026-12-28'),
+    );
+    expect(sql.calls[0].text).toContain("m.sent_at >= (?::date - (?::int * interval '1 day'))");
+    expect(sql.calls[0].values).toContain('2026-12-28');
     expect(sql.calls[0].values).toContain(180);
     expect(sql.calls[0].values).toContain(true);
   });

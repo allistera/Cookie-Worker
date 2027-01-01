@@ -454,7 +454,7 @@ describe('routing — /documents', () => {
   test('GET /documents dispatches to getDocuments', async () => {
     const response = await worker.fetch(request('/documents'), env, ctx);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ folders: [], documents: [] });
+    expect(await response.json()).toEqual({ folders: [], documents: [], truncated: false });
   });
 
   test('POST /documents dispatches to createDocument', async () => {
@@ -1055,7 +1055,7 @@ describe('routing — /files', () => {
   test('GET /files dispatches to listFiles', async () => {
     const response = await worker.fetch(request('/files?folder=root'), env, ctx);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ files: [] });
+    expect(await response.json()).toEqual({ files: [], truncated: false });
   });
 
   test('POST /files uploads through the bucket', async () => {

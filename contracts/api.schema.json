@@ -5369,6 +5369,12 @@
         },
         "scanLimitReached": {
           "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "googleError": {
+          "type": "string"
         }
       },
       "required": [
