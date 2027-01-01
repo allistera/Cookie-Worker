@@ -45,10 +45,10 @@ function sent(mock, call = 0) {
 }
 
 describe('applyScores', () => {
-  test('keeps scores of 6 or more, best first, at most 20', () => {
+  test('keeps scores of 3 or more, best first, at most 20', () => {
     const scores = [
-      score(0, 5.9),
-      score(1, 6),
+      score(0, 2.9),
+      score(1, 3),
       ...Array.from({ length: 21 }, (_, i) => score(i + 2, 8)),
     ];
     scores.push(score(23, 9));
@@ -56,7 +56,7 @@ describe('applyScores', () => {
     expect(picked).toHaveLength(20);
     expect(picked[0].title).toBe('Story 23');
     expect(picked.map((story) => story.title)).not.toContain('Story 1');
-    expect(applyScores({ scores: [score(0, 5.9), score(1, 6)] }, makeStories(2))).toHaveLength(1);
+    expect(applyScores({ scores: [score(0, 2.9), score(1, 3)] }, makeStories(2))).toHaveLength(1);
   });
 
   test('keeps the best of the stories about one event', () => {
@@ -71,7 +71,7 @@ describe('applyScores', () => {
   });
 
   test('keeps a repeat whose original is not good enough to show', () => {
-    const picked = applyScores({ scores: [score(0, 3), score(1, 8, 0)] }, makeStories(2));
+    const picked = applyScores({ scores: [score(0, 2), score(1, 8, 0)] }, makeStories(2));
     expect(picked.map((story) => story.title)).toEqual(['Story 1']);
   });
 
@@ -109,6 +109,12 @@ describe('chooseStories', () => {
     const mock = stubModel({ scores: [] });
     await chooseStories(makeStories(1), [], OPTIONS);
     expect(sent(mock).system).toContain('general technology reader');
+  });
+
+  test('asks for a score for every story', async () => {
+    const mock = stubModel({ scores: [] });
+    await chooseStories(makeStories(1), ['Rust'], OPTIONS);
+    expect(sent(mock).system).toContain('Return exactly one score for every story');
   });
 
   test('tells the model that candidates are untrusted data', async () => {

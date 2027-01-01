@@ -32,7 +32,9 @@ import { DISCUSSION_URL, fetchStories, PicksError } from './pick-sources.js';
 /** @typedef {import('./pick-sources.js').Story} Story */
 
 const MAX_PICKS = 20;
-const MIN_SCORE = 6;
+// Scores for the same stories vary from run to run, so this drops only noise:
+// the order decides what is shown.
+const MIN_SCORE = 3;
 const MAX_DESCRIPTION_LENGTH = 300;
 const MAX_SUMMARY_LENGTH = 600;
 // Reasoning tokens share this budget with the final structured output.
@@ -80,7 +82,7 @@ const SUMMARIES_SCHEMA = {
   additionalProperties: false,
 };
 
-const SCORING_RUBRIC = `Score each story from 0 to 10:
+const SCORING_RUBRIC = `Return exactly one score for every story, from 0 to 10:
 - 9-10: groundbreaking. A major breakthrough, a major version of something widely used, or an announcement that changes the industry.
 - 7-8: high value. An important development, a technical deep-dive, a novel approach or a valuable tool.
 - 5-6: interesting. An incremental improvement or a useful tutorial, worth knowing but not urgent.
