@@ -8,6 +8,7 @@ import { deleteDocuments, meiliAvailable } from '../../../shared/meili.js';
 import { MESSAGES_INDEX } from '../../../shared/meili/messages.js';
 import { replaceDocumentLinks } from './documents/documentLinkIndex.js';
 import { syncDocumentToMeili } from './documents/documentMeiliSync.js';
+import { tabsOrDefault } from '../../../shared/documentTabs.js';
 import { computeSearchFields } from './documents/documents.js';
 import { restoreProjectRows, restoreTaskRows } from './tasks/taskArchive.js';
 import { syncTaskItemToMeili } from './tasks/taskItemMeiliSync.js';
@@ -278,11 +279,9 @@ async function restoreDocument(sql, userId, id, env) {
     }
     const restoredId = await availableId(tx, userId, String(entry.originalId), 'documents');
     const blocks = Array.isArray(doc.blocks) ? doc.blocks : [];
-    const tabs = Array.isArray(doc.tabs) ? doc.tabs : [];
-    const linkBlocks =
-      tabs.length > 0
-        ? tabs.flatMap((tab) => (Array.isArray(tab?.blocks) ? tab.blocks : []))
-        : blocks;
+    // One deleted before every document had a tab comes back with one.
+    const tabs = tabsOrDefault(blocks, doc.tabs);
+    const linkBlocks = tabs.flatMap((tab) => (Array.isArray(tab?.blocks) ? tab.blocks : []));
     await tx`
       INSERT INTO documents (
         id, user_id, folder_id, title, emoji, starred, blocks, tabs, tags, color, properties,

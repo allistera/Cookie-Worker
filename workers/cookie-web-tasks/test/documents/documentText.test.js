@@ -110,6 +110,12 @@ describe('flattenBlocksToText', () => {
     expect(flattenBlocksToText(undefined, undefined)).toBe('');
   });
 
+  it('leaves out the title of an only tab, which every document has', () => {
+    const blocks = [{ type: 'paragraph', data: { text: 'Body' } }];
+    const tabs = [{ id: 'main', parentId: null, title: 'Tab 1', blocks }];
+    expect(flattenBlocksToText('Spec', blocks, tabs)).toBe('Spec\nBody');
+  });
+
   it('flattens tab titles and blocks across all tabs and subtabs', () => {
     const tabs = [
       {

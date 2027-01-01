@@ -11,3 +11,17 @@ export function primaryTab(tabs) {
   if (!Array.isArray(tabs)) return undefined;
   return tabs.find((tab) => (tab.parentId ?? null) === null) ?? tabs[0];
 }
+
+/**
+ * A document's tabs, or one holding its blocks when it has none. The id and
+ * title are the ones Cookie-Web shows for a document without tabs
+ * (resolveDocumentTabs in documentTabs.js).
+ *
+ * @param {any[]} blocks
+ * @param {any[] | null | undefined} [tabs]
+ * @returns {any[]}
+ */
+export function tabsOrDefault(blocks, tabs) {
+  if (Array.isArray(tabs) && tabs.length > 0) return tabs;
+  return [{ id: 'main', parentId: null, title: 'Tab 1', blocks }];
+}
