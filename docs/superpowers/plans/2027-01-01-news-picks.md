@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- At most 20 picks, minimum score 6, window 24 hours, hidden after 26 hours.
+- At most 20 picks, minimum score 3, window 24 hours, hidden after 26 hours.
 - Hacker News minimum: 100 points.
 - Summary kind `news_picks`; automation handler `news_picks`; tool `cookie_refresh_news_picks`.
 - Section title `Picked for you`, emoji `✨`. Automation name `News Picks`, AI Task `Refresh my news picks.`, schedule `0 * * * *` Europe/London, added switched off.
@@ -53,7 +53,7 @@
 - [ ] **Step 2: Run them.** `npx vitest run workers/data-enricher/test/pick-sources.test.js` fails: module not found.
 - [ ] **Step 3: Implement `pick-sources.js`.** Hacker News through `https://hn.algolia.com/api/v1/search` (`tags=story`, `hitsPerPage=40`). Feeds: `simonwillison.net/atom/everything/`, `www.seangoedecke.com/rss.xml`, `github.blog/feed/`, `blog.cloudflare.com/rss/`, `huggingface.co/blog/feed.xml`, `www.technologyreview.com/feed/`, `feeds.arstechnica.com/arstechnica/technology-lab`.
 - [ ] **Step 4: Write failing choosing tests.** The model returns `{scores: [{index, score, duplicateOf: number | null}]}`:
-  - `keeps scores of 6 or more, best first, at most 20`
+  - `keeps scores of 3 or more, best first, at most 20`
   - `drops a repeat and keeps the story it repeats`
   - `ignores an index that was not offered, and a repeated index`
   - `scores for a general technology reader when there are no interests`

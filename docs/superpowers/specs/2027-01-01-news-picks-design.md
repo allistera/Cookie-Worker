@@ -49,8 +49,8 @@ The method is adapted from [Horizon](https://github.com/Thysrael/Horizon)
   the feeds of Simon Willison, Sean Goedecke, GitHub Blog, Cloudflare Blog,
   Hugging Face, MIT Technology Review and Ars Technica.
 - **Choosing:** one model call scores every candidate from 0 to 10 and names
-  repeats of the same event. Stories scoring 6 or more are kept, best first, up
-  to 10. With no interests saved, it scores for a general technology reader.
+  repeats of the same event. Stories scoring 3 or more are kept, best first, up
+  to 20: scores vary between runs, so a higher mark left too few. With no interests saved, it scores for a general technology reader.
 - **Summaries:** the chosen articles are fetched, then one model call writes at
   most two sentences for each from that text. If this call fails, the stories
   are stored with their feed descriptions.
