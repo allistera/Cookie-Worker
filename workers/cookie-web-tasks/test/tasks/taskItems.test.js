@@ -4,6 +4,7 @@ import {
   createTaskItem,
   deleteTaskItem,
   getTaskItems,
+  MAX_TREE_TASKS,
   reorderTaskItems,
   updateTaskItem,
 } from '../../src/tasks/taskItems.js';
@@ -1621,10 +1622,32 @@ describe('Projects tree API additions', () => {
     ]);
 
     const response = await getTaskItems(sql, USER_ID, url('?view=tree'));
+    const body = await response.json();
     expect(response.status).toBe(200);
-    expect((await response.json()).items).toHaveLength(2);
+    expect(body.items).toHaveLength(2);
+    expect(body.truncated).toBe(false);
     expect(sql.calls[0].text).toContain("t.kind = 'task'");
     expect(sql.calls[0].text).not.toContain('completed_at IS NULL');
+    expect(sql.calls[0].values).toContain(MAX_TREE_TASKS + 1);
+  });
+
+  it('GET /task-items?view=tree reports truncated when the cap cuts the tree', async () => {
+    const rows = Array.from({ length: MAX_TREE_TASKS + 1 }, (_, index) => ({
+      id: `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+      projectId: PROJECT_ID,
+      parentId: null,
+      content: `Task ${index}`,
+      completedAt: null,
+    }));
+    const sql = createMockSql([rows]);
+
+    const response = await getTaskItems(sql, USER_ID, url('?view=tree'));
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.items).toHaveLength(MAX_TREE_TASKS);
+    expect(body.truncated).toBe(true);
+    expect(body.items.at(-1).content).toBe(`Task ${MAX_TREE_TASKS - 1}`);
   });
 
   it('PATCH /task-items with cascade=true completes open descendants and reports changedIds', async () => {
