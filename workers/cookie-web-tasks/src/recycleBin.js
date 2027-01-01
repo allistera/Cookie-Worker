@@ -311,6 +311,22 @@ async function restoreDocument(sql, userId, id, env) {
       )
     `;
     await replaceDocumentLinks(tx, userId, restoredId, linkBlocks, { isNew: true });
+    // Absent on a document deleted before they were noted.
+    if (doc.linked_tasks?.length) {
+      await tx`
+        UPDATE task_items SET source_document_id = ${restoredId}
+        WHERE id = ANY(${doc.linked_tasks}::uuid[]) AND user_id = ${userId}
+          AND source_document_id IS NULL
+      `;
+    }
+    if (doc.linked_events?.length) {
+      await tx`
+        UPDATE calendar_events e
+        SET source_document_id = ${restoredId}, source_block_id = l.source_block_id
+        FROM jsonb_to_recordset(${tx.json(doc.linked_events)}) AS l(id uuid, source_block_id text)
+        WHERE e.id = l.id AND e.user_id = ${userId} AND e.source_document_id IS NULL
+      `;
+    }
     await tx`
       UPDATE document_versions SET document_id = ${restoredId}, recycle_bin_id = NULL
       WHERE recycle_bin_id = ${entry.id} AND user_id = ${userId}

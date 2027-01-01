@@ -78,6 +78,22 @@ describe.skipIf(!hasTestDatabase())('restoring from the recycle bin', () => {
       last_synced_at: tasksSyncedAt,
       tasks_synced_at: tasksSyncedAt,
     })}`;
+  /** @param {Record<string, any>} fields @returns {Promise<string>} */
+  async function event(fields) {
+    const [row] = await sql`INSERT INTO calendar_events ${sql({
+      user_id: OWNER,
+      title: 'Ferry',
+      event_date: '2026-04-05',
+      start_time: '10:15',
+      duration_minutes: 45,
+      ...fields,
+    })} RETURNING id`;
+    return row.id;
+  }
+  const calendar = async () =>
+    (
+      await sql`INSERT INTO calendars (user_id, name, color) VALUES (${OWNER}, 'Home', '#aabbcc') RETURNING id`
+    )[0].id;
   const bucket = () => ({ FILES: /** @type {any} */ ({ delete: vi.fn(async () => undefined) }) });
   /** @param {string} type */
   async function restore(type) {
@@ -316,23 +332,6 @@ describe.skipIf(!hasTestDatabase())('restoring from the recycle bin', () => {
   // Each of these links is unique, so a restore cannot take it back from a row
   // that was given it while the entry was in the bin.
   describe('a link something else has taken since', () => {
-    /** @param {Record<string, any>} fields @returns {Promise<string>} */
-    async function event(fields) {
-      const [row] = await sql`INSERT INTO calendar_events ${sql({
-        user_id: OWNER,
-        title: 'Ferry',
-        event_date: '2026-04-05',
-        start_time: '10:15',
-        duration_minutes: 45,
-        ...fields,
-      })} RETURNING id`;
-      return row.id;
-    }
-    const calendar = async () =>
-      (
-        await sql`INSERT INTO calendars (user_id, name, color) VALUES (${OWNER}, 'Home', '#aabbcc') RETURNING id`
-      )[0].id;
-
     it('leaves a commitment with the task made from it later', async () => {
       const messageId = await insertMessage(sql, {
         user_id: OWNER,
@@ -390,6 +389,73 @@ describe.skipIf(!hasTestDatabase())('restoring from the recycle bin', () => {
       expect(
         await sql`SELECT id FROM calendar_events WHERE invitation_id = ${invitation.id}`,
       ).toEqual([{ id: second }]);
+    });
+  });
+
+  describe('what was made from a document', () => {
+    const document = async () =>
+      (await sql`INSERT INTO documents (user_id, title) VALUES (${OWNER}, 'Day') RETURNING id`)[0]
+        .id;
+    const sources = async () => ({
+      tasks: await sql`SELECT id, source_document_id FROM task_items ORDER BY id`,
+      events:
+        await sql`SELECT id, source_document_id, source_block_id FROM calendar_events ORDER BY id`,
+    });
+
+    it('is linked to it again, and nothing else is', async () => {
+      const [id, other] = [await document(), await document()];
+      const home = await calendar();
+      await task({ source_document_id: id });
+      await task({ source_document_id: other });
+      await task({});
+      await event({ calendar: home, source_document_id: id, source_block_id: 'b1' });
+      await event({ calendar: home, source_document_id: id, source_block_id: 'b2' });
+      await event({ calendar: home, source_document_id: other, source_block_id: 'b1' });
+      await event({ calendar: home });
+      const before = await sources();
+
+      await deleteDocument(sql, OWNER, { id }, {});
+      expect(await sources()).not.toEqual(before);
+      await restore('document');
+
+      expect(await sources()).toEqual(before);
+    });
+
+    it('is linked again after its own trip through the bin while the document was there', async () => {
+      const id = await document();
+      const line = { source_document_id: id, source_block_id: 'b1' };
+      const [taskId, eventId] = [
+        await task({ source_document_id: id }),
+        await event({ calendar: await calendar(), ...line }),
+      ];
+      await deleteDocument(sql, OWNER, { id }, {});
+      await deleteTaskItem(sql, OWNER, { id: taskId }, {});
+      await deleteEvent(sql, OWNER, { id: eventId });
+      for (const type of ['task', 'event', 'document']) {
+        const [entry] = await sql`SELECT id FROM recycle_bin WHERE item_type = ${type}`;
+        const response = await restoreRecycleBinItem(sql, OWNER, { type, id: entry.id }, {});
+        expect(response.status).toBe(200);
+      }
+      expect(await sources()).toEqual({
+        tasks: [{ id: taskId, source_document_id: id }],
+        events: [{ id: eventId, ...line }],
+      });
+    });
+
+    it('stays deleted if it was deleted while the document was in the bin', async () => {
+      const id = await document();
+      const taskId = await task({ source_document_id: id });
+      await deleteDocument(sql, OWNER, { id }, {});
+      await sql`DELETE FROM task_items WHERE id = ${taskId}`;
+      await restore('document');
+      expect(await sources()).toEqual({ tasks: [], events: [] });
+    });
+
+    it('does not stop a document deleted before its links were kept', async () => {
+      const id = await document();
+      await deleteDocument(sql, OWNER, { id }, {});
+      await sql`UPDATE recycle_bin SET payload = payload - 'linked_tasks' - 'linked_events'`;
+      expect((await restore('document')).id).toBe(id);
     });
   });
 

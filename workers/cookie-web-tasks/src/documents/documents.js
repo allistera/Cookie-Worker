@@ -992,7 +992,22 @@ export async function deleteDocument(sql, userId, body, env = {}) {
                 (SELECT f.title FROM document_folders f WHERE f.id = r.folder_id AND f.user_id = r.user_id),
                 'Documents'
               ),
-              to_jsonb(r)
+              -- The delete also unlinks the tasks and events made from it, so
+              -- note which they were for a restore (recycleBin.js).
+              to_jsonb(r) || jsonb_build_object(
+                'linked_tasks', (
+                  SELECT COALESCE(jsonb_agg(t.id), '[]') FROM task_items t
+                  WHERE t.source_document_id = r.id AND t.user_id = r.user_id
+                ),
+                'linked_events', (
+                  SELECT COALESCE(
+                    jsonb_agg(jsonb_build_object('id', e.id, 'source_block_id', e.source_block_id)),
+                    '[]'
+                  )
+                  FROM calendar_events e
+                  WHERE e.source_document_id = r.id AND e.user_id = r.user_id
+                )
+              )
             FROM removed r
             RETURNING id, original_id
           ),
