@@ -286,7 +286,8 @@ async function restoreDocument(sql, userId, id, env) {
     await tx`
       INSERT INTO documents (
         id, user_id, folder_id, title, emoji, starred, blocks, tabs, tags, color, properties,
-        content_text, created_at, updated_at, content_updated_at, search_indexed_at
+        content_text, content_source, created_at, updated_at, content_updated_at,
+        search_indexed_at
       ) VALUES (
         ${restoredId},
         ${userId},
@@ -300,9 +301,12 @@ async function restoreDocument(sql, userId, id, env) {
         ${doc.color ?? null},
         ${tx.json(Array.isArray(doc.properties) ? doc.properties : [])},
         ${computeSearchFields(String(doc.title ?? ''), blocks, tabs).content_text},
+        ${doc.content_source ?? 'you'},
         ${isoTimestamp(doc.created_at)},
         now(),
-        now(),
+        -- Who wrote it last, and when, is not changed by a restore. Null on a
+        -- document last written before migration 0139.
+        ${doc.content_updated_at ?? null},
         NULL
       )
     `;
@@ -571,20 +575,46 @@ async function restoreEvent(sql, userId, id) {
 
     let sourceDocId = validId(ev.source_document_id) ? String(ev.source_document_id) : null;
     if (sourceDocId) {
+      // Editing the line in the document may have made a new event for it since,
+      // and a line has only one.
       const [doc] = await tx`
-        SELECT id FROM documents WHERE id = ${sourceDocId} AND user_id = ${userId}
+        SELECT d.id FROM documents d
+        WHERE d.id = ${sourceDocId} AND d.user_id = ${userId}
+          AND NOT EXISTS (
+            SELECT 1 FROM calendar_events ce
+            WHERE ce.source_document_id = d.id
+              AND ce.source_block_id = ${ev.source_block_id ?? null}::text
+          )
       `;
       if (!doc) sourceDocId = null;
     }
 
     const restoredId = await availableId(tx, userId, String(entry.originalId), 'calendar_events');
     const eventDate = String(ev.event_date || new Date().toISOString().slice(0, 10));
+    let invitationId = validId(ev.invitation_id) ? String(ev.invitation_id) : null;
+    if (invitationId) {
+      // Locked first, as every change to an invitation's entries does
+      // (shared/calendarInvitation.js). It has one entry a day, so an event
+      // comes back without the link if the invitation was added again since.
+      const [invitation] = await tx`
+        SELECT id FROM calendar_invitations
+        WHERE id = ${invitationId} AND user_id = ${userId}
+        FOR UPDATE
+      `;
+      const [taken] = invitation
+        ? await tx`
+            SELECT 1 FROM calendar_events
+            WHERE invitation_id = ${invitationId} AND event_date = ${eventDate}
+          `
+        : [];
+      if (!invitation || taken) invitationId = null;
+    }
     await tx`
       INSERT INTO calendar_events (
         id, user_id, title, description, location, event_date, start_time,
         duration_minutes, calendar, tone, all_day,
         recurrence_rule, excluded_dates, is_auto_scheduled,
-        source_document_id, source_block_id,
+        source_document_id, source_block_id, invitation_id,
         prep_minutes, travel_before_minutes, travel_after_minutes,
         created_at, updated_at
       ) VALUES (
@@ -604,6 +634,7 @@ async function restoreEvent(sql, userId, id) {
         ${Boolean(ev.is_auto_scheduled)},
         ${sourceDocId},
         ${sourceDocId ? (ev.source_block_id ?? null) : null},
+        ${invitationId},
         ${Math.max(0, Number(ev.prep_minutes) || 0)},
         ${Math.max(0, Number(ev.travel_before_minutes) || 0)},
         ${Math.max(0, Number(ev.travel_after_minutes) || 0)},
