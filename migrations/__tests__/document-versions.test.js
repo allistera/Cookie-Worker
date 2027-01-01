@@ -148,6 +148,9 @@ describe.skipIf(!hasTestDatabase())('0139 document versions on PostgreSQL', () =
     expect(await captureDocumentVersion(sql, USER, doc)).not.toBeNull();
     expect(await captureDocumentVersion(sql, USER, doc)).toBeNull(); // identical
     expect(await captureDocumentVersion(sql, USER, blankDoc)).toBeNull();
+    const blankTab = [{ id: 'main', parentId: null, title: 'Tab 1', blocks: [] }];
+    const tabbed = await insertDocument({ title: '', tabs: sql.json(blankTab) });
+    expect(await captureDocumentVersion(sql, USER, tabbed)).toBeNull();
     // A colour-only change is a different state.
     await sql`UPDATE documents SET color = '#1a73e8' WHERE id = ${doc}`;
     expect(await captureDocumentVersion(sql, USER, doc)).not.toBeNull();

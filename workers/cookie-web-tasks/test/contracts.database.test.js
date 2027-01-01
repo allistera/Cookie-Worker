@@ -243,7 +243,10 @@ describe.skipIf(!hasTestDatabase())('tasks Worker contracts on PostgreSQL', () =
       await get(`/documents?id=${document.id}`),
     );
     expect(one.document.blocks.length).toBeGreaterThan(0);
-    expect(one.document.tabs).toEqual([]);
+    // Blocks sent alone, as the iOS app does, fill the tab it was created with.
+    expect(one.document.tabs).toEqual([
+      { id: 'main', parentId: null, title: 'Tab 1', blocks: one.document.blocks },
+    ]);
     await expectContractResponse('documents.page', await get('/documents?view=page'));
     // Search hydrates Meilisearch's hits from Postgres; the hits are stubbed.
     const searched = await getDocuments(sql, USER, url('/documents?q=plan'), {

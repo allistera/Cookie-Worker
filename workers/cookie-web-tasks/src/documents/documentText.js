@@ -80,6 +80,9 @@ function appendBlockLines(blocks, lines) {
   }
 }
 
+// The title of an only tab is left out: every document has that tab, and
+// "Tab 1" would be a word in all of them.
+//
 // Blocks with no representable text (delimiter, date, excalidraw, and any
 // unrecognized future block type) are silently skipped rather than throwing,
 // so an unfamiliar block never breaks a save.
@@ -92,7 +95,7 @@ export function flattenBlocksToText(title, blocks, tabs = []) {
   const lines = [plainText(title)];
   if (Array.isArray(tabs) && tabs.length > 0) {
     for (const tab of tabs) {
-      pushIf(lines, plainText(tab?.title));
+      if (tabs.length > 1) pushIf(lines, plainText(tab?.title));
       appendBlockLines(tab?.blocks, lines);
     }
   } else {

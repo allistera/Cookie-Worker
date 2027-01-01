@@ -16,7 +16,7 @@ import { trimText } from '../../../../shared/text.js';
 
 import { escapeFilter } from '../../../../shared/meili.js';
 import { DOCUMENTS_INDEX } from '../../../../shared/meili/documents.js';
-import { primaryTab } from '../../../../shared/documentTabs.js';
+import { primaryTab, tabsOrDefault } from '../../../../shared/documentTabs.js';
 import { normalizeDocumentColor, normalizeDocumentProperties } from './documentProperties.js';
 import { normalizeDocumentTags } from './documentTags.js';
 import { resolveDailyNoteEventDate, syncDailyNoteEvents } from './dailyEventSync.js';
@@ -505,8 +505,8 @@ export async function createDocument(sql, userId, body, deps, env = {}) {
     const [document] = await sql.begin(
       async (/** @type {import('postgres').TransactionSql<any>} */ sql) => {
         const rows = await sql`
-          INSERT INTO documents (user_id, folder_id, title, emoji, blocks, content_text, content_source)
-          VALUES (${userId}, ${folderId}, ${title}, ${emoji}, ${sql.json(blocks)}, ${searchFields.content_text}, ${contentSource})
+          INSERT INTO documents (user_id, folder_id, title, emoji, blocks, tabs, content_text, content_source)
+          VALUES (${userId}, ${folderId}, ${title}, ${emoji}, ${sql.json(blocks)}, ${sql.json(tabsOrDefault(blocks))}, ${searchFields.content_text}, ${contentSource})
           RETURNING id, folder_id, title, emoji, starred, tags, color, properties, blocks,
                     created_at, updated_at
         `;
@@ -813,6 +813,13 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
           values.tabs = previous.tabs.map((/** @type {any} */ tab) =>
             tab === mainTab ? { ...tab, blocks: values.blocks } : tab,
           );
+        }
+
+        // A document with tabs keeps at least one. An empty list is a version
+        // from before tabs, whose blocks are its whole body.
+        if (values.tabs?.length === 0 && previous.tabs?.length) {
+          values.tabs = tabsOrDefault(values.blocks ?? previous.blocks);
+          options.onNormalizedTabs?.(values.tabs);
         }
 
         // A field counts only when its value differs from the stored one. A

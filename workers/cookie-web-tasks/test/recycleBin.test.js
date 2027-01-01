@@ -141,6 +141,11 @@ describe('restoreRecycleBinItem', () => {
       destination: `/documents/${ORIG_ID}`,
     });
     expect(body.restored.fallback).toContain('Documents root');
+    // Deleted before every document had a tab: it comes back with one.
+    const insert = sql.calls.find((call) => call.text.includes('INSERT INTO documents'));
+    expect(insert?.values).toContainEqual({
+      __json: [{ id: 'main', parentId: null, title: 'Tab 1', blocks: [] }],
+    });
   });
 
   test('restores document tabs and rebuilds document_links across all tabs', async () => {

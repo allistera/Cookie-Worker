@@ -53,8 +53,8 @@ export function shouldCaptureVersion({ source, previousSource, sessionEnded }) {
 /**
  * Copies the document's current row into document_versions and prunes. Must
  * run inside the caller's transaction, after the row is locked FOR UPDATE.
- * A blank state is skipped: no blocks and either no title or a body never
- * edited since creation (content written in the same statement as created_at,
+ * A blank state is skipped: no blocks, no second tab, and either no title or
+ * a body never edited since creation (content written in the same statement as created_at,
  * as createDocument does). That is the create-then-PATCH flows of the AI
  * document, the Cookie connector and Daily note seeding, which create a titled
  * empty document and fill it at once; restoring that would blank the
@@ -81,7 +81,7 @@ export async function captureDocumentVersion(
     FROM documents d
     WHERE d.id = ${documentId} AND d.user_id = ${userId}
       AND (${force}::boolean OR (
-        NOT (d.blocks = '[]'::jsonb AND d.tabs = '[]'::jsonb AND (
+        NOT (d.blocks = '[]'::jsonb AND jsonb_array_length(d.tabs) <= 1 AND (
           d.title = ''
           OR COALESCE(d.content_updated_at, d.updated_at) = d.created_at
         ))

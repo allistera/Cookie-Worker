@@ -323,6 +323,10 @@ describe('POST /documents', () => {
     expect(response.status).toBe(201);
     expect(sql.calls[1].text).toContain('content_text');
     expect(sql.calls[1].text).not.toContain('embedding');
+    expect(sql.calls[1].values).toContainEqual({
+      __json: [{ id: 'main', parentId: null, title: 'Tab 1', blocks: [] }],
+    });
+    expect(sql.calls[1].values).toContain('Roadmap');
   });
 
   it('rejects a folderId the caller does not own', async () => {
@@ -632,7 +636,7 @@ describe('PATCH /documents', () => {
     expect(setArgument(sql).tabs).toEqual({ __json: [{ ...tab, blocks }] });
   });
 
-  it('keeps the tabs a body sends alongside its blocks', async () => {
+  it('replaces the tabs with the ones a body sends', async () => {
     const blocks = [{ type: 'paragraph', data: { text: 'New' } }];
     const sql = createMockSql([
       [
@@ -645,8 +649,9 @@ describe('PATCH /documents', () => {
       ],
       [{ id: DOC_ID, title: 'Notes', folder_id: null }],
     ]);
-    await updateDocument(sql, USER_ID, { id: DOC_ID, blocks, tabs: [] }, deps());
-    expect(setArgument(sql).tabs).toEqual({ __json: [] });
+    const tabs = [{ id: 'other', parentId: null, title: 'Other', blocks }];
+    await updateDocument(sql, USER_ID, { id: DOC_ID, tabs }, deps());
+    expect(setArgument(sql).tabs).toEqual({ __json: tabs });
   });
 
   describe('works blocks out from the tabs it is sent', () => {
@@ -679,15 +684,27 @@ describe('PATCH /documents', () => {
       expect(reported).toEqual(first);
     });
 
-    it('takes the blocks as the body when the tabs are empty', async () => {
+    it('puts the blocks in one tab when the tabs are empty', async () => {
       const sql = createMockSql([
         [{ ...stored, tabs: [root] }],
         [{ id: DOC_ID, title: 'Notes', folder_id: null }],
       ]);
       const blocks = [{ type: 'paragraph', data: { text: 'From before tabs' } }];
-      await updateDocument(sql, USER_ID, { id: DOC_ID, blocks, tabs: [] }, deps());
+      const tabs = [{ id: 'main', parentId: null, title: 'Tab 1', blocks }];
+      /** @type {any} */
+      let reported;
+      await updateDocument(
+        sql,
+        USER_ID,
+        { id: DOC_ID, blocks, tabs: [] },
+        deps(),
+        {},
+        { onNormalizedTabs: (sent) => (reported = sent) },
+      );
       expect(setArgument(sql).blocks).toEqual({ __json: blocks });
-      expect(setArgument(sql).tabs).toEqual({ __json: [] });
+      expect(setArgument(sql).tabs).toEqual({ __json: tabs });
+      // What a version restore answers with.
+      expect(reported).toEqual(tabs);
     });
 
     it('still refuses malformed blocks', async () => {
