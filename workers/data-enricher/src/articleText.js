@@ -9,6 +9,8 @@ const TIMEOUT_MS = 10_000;
 const MAX_REDIRECTS = 5;
 const MAX_PAGE_BYTES = 1024 * 1024;
 const MAX_TEXT_LENGTH = 6000;
+// Less text than this is likely a page that its scripts fill in.
+const MIN_TEXT_LENGTH = 200;
 const SKIPPED = new Set(
   'script style noscript template svg head nav header footer aside form'.split(' '),
 );
@@ -54,6 +56,20 @@ function articleText(html) {
   return text;
 }
 
+/**
+ * What the page says it is about, for search engines and link previews.
+ *
+ * @param {string} html
+ */
+function pageDescription(html) {
+  for (const [tag] of html.matchAll(/<meta\s[^<>]*/giu)) {
+    if (!/(?:name|property)\s*=\s*["']?(?:og:)?description\b/iu.test(tag)) continue;
+    const content = /content\s*=\s*(?:"([^"]*)"|'([^']*)')/iu.exec(tag);
+    if (content) return content[1] ?? content[2];
+  }
+  return '';
+}
+
 /** @param {string} url */
 async function fetchArticle(url) {
   const response = await requestPublicHttps(url, {
@@ -66,10 +82,11 @@ async function fetchArticle(url) {
   if (response.status !== 200 || !/^(?:text\/html|application\/xhtml\+xml)\b/iu.test(type)) {
     return '';
   }
-  const text = htmlToText(articleText(new TextDecoder().decode(response.body ?? undefined)), {
-    blockBreak: '\n',
-  });
-  return text.slice(0, MAX_TEXT_LENGTH);
+  const html = new TextDecoder().decode(response.body ?? undefined);
+  const text = htmlToText(articleText(html), { blockBreak: '\n' });
+  if (text.length >= MIN_TEXT_LENGTH) return text.slice(0, MAX_TEXT_LENGTH);
+  const description = htmlToText(pageDescription(html), { blockBreak: '\n' });
+  return [description, text].filter(Boolean).join('\n').slice(0, MAX_TEXT_LENGTH);
 }
 
 /**

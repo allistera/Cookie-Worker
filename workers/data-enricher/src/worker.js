@@ -15,6 +15,7 @@ import {
   fetchEnrichmentSettings,
   fetchGithubPersonalisation,
   fetchInterests,
+  fetchNewsLinks,
   hasNewsForUkToday,
   lookupUserId,
   storeDigest,
@@ -245,14 +246,16 @@ async function runTodayRefresh(env, options = {}) {
 async function runNewsPicks(env) {
   const apiKey = env.OPENAI_API_KEY;
   if (!apiKey) throw new Error('OPENAI_API_KEY is not configured');
-  const { userId, model, interests } = await withFreshClient(env, async (sql) => {
+  const { userId, model, interests, shown } = await withFreshClient(env, async (sql) => {
     const userId = await lookupUserId(sql, env.OWNER_EMAIL);
     const { model } = await fetchEnrichmentSettings(sql, userId, env.AI_MODEL);
     const interests = (await fetchInterests(sql, userId)).filter((i) => typeof i === 'string');
-    return { userId, model, interests };
+    const shown = await fetchNewsLinks(sql, userId);
+    return { userId, model, interests, shown };
   });
   const { items, failed, summariesFailed } = await buildPicks({
     interests,
+    shown,
     apiKey,
     model,
     now: new Date(),

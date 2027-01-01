@@ -6,6 +6,7 @@ import {
   storeDigest,
   storeNews,
   storePicks,
+  fetchNewsLinks,
 } from '../src/store.js';
 
 function mockSql(rows = []) {
@@ -146,6 +147,17 @@ describe('storePicks', () => {
     });
     expect(sql.calls[2].text).toContain('DELETE FROM summaries');
     expect(sql.calls[2].values).toEqual(['user-1', 'news_picks', 'picks-2']);
+  });
+});
+
+describe('fetchNewsLinks', () => {
+  test('lists the links in the latest round-up', async () => {
+    const sql = mockSql([{ url: 'https://a.example' }, { url: 'https://b.example' }]);
+    await expect(fetchNewsLinks(sql, 'user-1')).resolves.toEqual([
+      'https://a.example',
+      'https://b.example',
+    ]);
+    expect(sql.calls[0].values).toEqual(['user-1', 'daily_news']);
   });
 });
 

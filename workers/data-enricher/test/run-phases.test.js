@@ -52,6 +52,7 @@ vi.mock('../src/store.js', () => ({
   storeNews: vi.fn(async () => 'news-1'),
   storePicks: vi.fn(async () => 'picks-1'),
   fetchInterests: vi.fn(async () => []),
+  fetchNewsLinks: vi.fn(async () => []),
   fetchGithubPersonalisation: vi.fn(async () => false),
   hasNewsForUkToday: vi.fn(async () => false),
 }));
@@ -64,6 +65,7 @@ import { PicksError } from '../src/pick-sources.js';
 import { buildPicks } from '../src/picks.js';
 import {
   fetchInterests,
+  fetchNewsLinks,
   hasNewsForUkToday,
   lookupUserId,
   storeDigest,
@@ -250,6 +252,7 @@ describe('POST /run phase routing', () => {
 describe('news picks', () => {
   test('runs news picks alone', async () => {
     vi.mocked(fetchInterests).mockResolvedValueOnce(['Rust', /** @type {any} */ (7)]);
+    vi.mocked(fetchNewsLinks).mockResolvedValueOnce(['https://a.example']);
 
     const response = await run('?phase=news_picks');
 
@@ -263,6 +266,7 @@ describe('news picks', () => {
     });
     expect(buildPicks).toHaveBeenCalledWith({
       interests: ['Rust'],
+      shown: ['https://a.example'],
       apiKey: 'key',
       model: 'gpt-6-luna',
       now: expect.any(Date),
