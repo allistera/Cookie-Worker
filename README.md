@@ -85,10 +85,11 @@ needed.
 `cookie-web-ai` also provides authenticated `POST /meeting-follow-through` for
 Cookie-Web's Meeting Follow-through, which reads the notes in a document and
 suggests what should happen next. The body is
-`{ "document": { "id": "…", "title": "…", "blocks": [...] }, "today": "YYYY-MM-DD" }`:
-the editor's current draft of a document the caller owns (up to 500 blocks, 1 MB
-and 40,000 characters of text; longer notes are refused with 400 rather than
-cut). It returns
+`{ "document": { "id": "…", "title": "…", "blocks": [...], "tabs": [{ "title", "blocks" }] }, "today": "YYYY-MM-DD" }`:
+the editor's current draft of a document the caller owns (up to 500 blocks per
+tab, 1 MB and 40,000 characters of text across every tab; longer notes are
+refused with 400 rather than cut). When `tabs` names more than one tab, the
+notes include every tab under its title. It returns
 `{ "tasks": [{ "title", "owner", "mine", "dueDate" }], "decisions": ["…"], "emails": [{ "to": ["…"], "subject", "body" }] }`:
 at most 20 tasks, 15 decisions and 5 emails. `owner` is the name the notes give,
 `mine` says whether the task is the note-taker's (always true when no owner is
@@ -1588,7 +1589,7 @@ New inbound emails are included in the inbox and unread badge only once `message
 
 ### Document AI chat
 
-`POST /document-chat` on `cookie-web-ai` accepts `{ instruction, document, history, includeFiles? }`, with `document` either null or the current `{ id, title, blocks }` snapshot. Auth0 authentication, document ownership, CORS and the shared AI quota apply. The default model is `gpt-6.1-sol` with medium reasoning; `OPENAI_DOCUMENT_CHAT_MODEL` overrides it independently of other AI features ([model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-sol)).
+`POST /document-chat` on `cookie-web-ai` accepts `{ instruction, document, history, includeFiles? }`, with `document` either null or the current `{ id, title, blocks, tabs? }` snapshot. When `tabs` names more than one tab, the model reads every tab; proposals still apply to `blocks`, the tab being edited. Auth0 authentication, document ownership, CORS and the shared AI quota apply. The default model is `gpt-6.1-sol` with medium reasoning; `OPENAI_DOCUMENT_CHAT_MODEL` overrides it independently of other AI features ([model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-sol)).
 
 Responses contain a conversational reply and optionally a reviewable title/block proposal. The Worker never writes documents: Cookie-Web applies accepted proposals through normal autosave, refuses stale suggestions, and preserves existing non-text blocks exactly. Model content is escaped before conversion into Editor.js text blocks. Requests include the editor's live draft and up to 12 chat messages. Requests use `store: false` at OpenAI.
 
@@ -1596,7 +1597,7 @@ With `includeFiles: true`, the Worker checks the first six unique references in 
 
 Deploy `cookie-web-tasks` to retain relative `/documents/file/<uuid>` links in editor HTML and `cookie-web-ai` to read them before releasing the browser changes. The AI Worker uses the existing `cookie-files` bucket. No database migration is needed.
 
-The route accepts bodies up to 1 MiB; each full draft is limited to 250,000 characters and 500 blocks, instructions to 8,000 characters, and history entries to 16,000 characters. Oversized drafts are rejected rather than truncated. OpenAI has a 90-second deadline and 16,000 output-token limit; incomplete responses are rejected without applying changes.
+The route accepts bodies up to 1 MiB; each full draft is limited to 250,000 characters and 500 blocks per tab, instructions to 8,000 characters, and history entries to 16,000 characters. Oversized drafts are rejected rather than truncated. OpenAI has a 90-second deadline and 16,000 output-token limit; incomplete responses are rejected without applying changes.
 
 ## Task activity and progress
 

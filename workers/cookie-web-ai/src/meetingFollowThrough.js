@@ -3,6 +3,7 @@ import { DEFAULT_MODEL, clean } from './openai.js';
 import { OpenAIOutputError, parseOutputJson } from '../../../shared/openai.js';
 import { validId } from '../../../shared/pagination.js';
 import { isCalendarDate } from '../../../shared/text.js';
+import { readableTabs, validBlocks, validTabs } from './documentSnapshot.js';
 
 // Meeting Follow-through: reads the notes in a document and suggests what
 // should happen next — tasks, the decisions that were made, and follow-up
@@ -15,7 +16,6 @@ import { isCalendarDate } from '../../../shared/text.js';
 // with a scope of its own so it cannot use up that allowance.
 export const FOLLOW_THROUGH_RATE_LIMIT = { limit: 4, windowMs: 60_000 };
 export const MAX_FOLLOW_THROUGH_BODY_BYTES = 1024 * 1024;
-const MAX_BLOCKS = 500;
 // Notes are refused, never cut: suggestions from half a meeting would look
 // complete.
 const MAX_NOTES_CHARS = 40_000;
@@ -179,6 +179,35 @@ export function notesText(title, blocks) {
 }
 
 /**
+ * Notes from every tab, each under its title so later tabs stay distinct.
+ * A single-tab draft keeps the previous shape: document title, then blocks.
+ *
+ * @param {string} title
+ * @param {any[]} blocks
+ * @param {any[] | null} [tabs]
+ */
+export function notesFromDocument(title, blocks, tabs = null) {
+  if (!tabs) return notesText(title, blocks);
+  const lines = [];
+  const heading = plain(title);
+  if (heading) lines.push(`# ${heading}`);
+  for (const tab of tabs) {
+    const tabTitle = plain(tab.title) || 'Untitled tab';
+    lines.push(`## ${tabTitle}`);
+    const body = notesText('', tab.blocks);
+    if (body) lines.push(body);
+  }
+  return lines.join('\n');
+}
+
+/** Decisions already written on any tab that was read. @param {any} document */
+function listedDecisionsIn(document) {
+  const tabs = readableTabs(document);
+  if (!tabs) return listedDecisions(document.blocks);
+  return tabs.flatMap((tab) => listedDecisions(tab.blocks));
+}
+
+/**
  * The decisions already written under a "Decisions" heading, so they are not
  * offered again once they have been added to the notes.
  *
@@ -198,7 +227,7 @@ export function listedDecisions(blocks) {
 
 /**
  * @param {any} body
- * @returns {{id: string, title: string, blocks: any[], today: string, notes: string}}
+ * @returns {{id: string, title: string, blocks: any[], tabs: any[] | null, today: string, notes: string}}
  */
 function validateFollowThrough(body) {
   const document = isObject(body) ? body.document : null;
@@ -208,17 +237,14 @@ function validateFollowThrough(body) {
     !validId(document.id) ||
     typeof document.title !== 'string' ||
     document.title.length > 200 ||
-    !Array.isArray(document.blocks) ||
-    document.blocks.length > MAX_BLOCKS ||
-    document.blocks.some(
-      (/** @type {any} */ block) =>
-        !isObject(block) || typeof block.type !== 'string' || !isObject(block.data),
-    )
+    !validBlocks(document.blocks) ||
+    !validTabs(document.tabs)
   ) {
     throw new Error('The document snapshot is invalid or exceeds 500 blocks');
   }
   if (!isCalendarDate(body.today)) throw new Error('today must be a YYYY-MM-DD date');
-  const notes = notesText(document.title, document.blocks);
+  const tabs = readableTabs(document);
+  const notes = notesFromDocument(document.title, document.blocks, tabs);
   if (notes.length > MAX_NOTES_CHARS) {
     throw new Error('These notes are too long to read at once (40,000 characters maximum)');
   }
@@ -226,6 +252,7 @@ function validateFollowThrough(body) {
     id: document.id,
     title: document.title,
     blocks: document.blocks,
+    tabs,
     today: body.today,
     notes,
   };
@@ -294,7 +321,7 @@ export function suggestions(output, { addedTasks = [], decisions: listed = [] } 
 }
 
 /**
- * POST /meeting-follow-through — {document: {id, title, blocks}, today} →
+ * POST /meeting-follow-through — {document: {id, title, blocks, tabs?}, today} →
  * {tasks: [{title, owner, mine, dueDate}], decisions: string[],
  * emails: [{to: string[], subject, body}]}. The document is the editor's
  * current draft, which may be ahead of what is saved; it must be one the
@@ -363,7 +390,7 @@ export async function handleMeetingFollowThrough(
       (payload) =>
         suggestions(parseOutputJson(payload), {
           addedTasks,
-          decisions: listedDecisions(input.blocks),
+          decisions: listedDecisionsIn(input),
         }),
     );
     return Response.json(result);

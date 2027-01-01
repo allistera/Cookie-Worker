@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   handleMeetingFollowThrough,
   listedDecisions,
+  notesFromDocument,
   notesText,
   suggestions,
 } from '../src/meetingFollowThrough.js';
@@ -101,6 +102,24 @@ describe('notesText', () => {
   });
 });
 
+describe('notesFromDocument', () => {
+  test('includes later-tab notes under each tab title', () => {
+    const tabs = [
+      { title: 'Overview', blocks: [paragraph('Kick-off notes.')] },
+      { title: 'Actions', blocks: [paragraph('Priya will send the contract.')] },
+    ];
+    expect(notesFromDocument('Kick-off', tabs[0].blocks, tabs)).toBe(
+      [
+        '# Kick-off',
+        '## Overview',
+        'Kick-off notes.',
+        '## Actions',
+        'Priya will send the contract.',
+      ].join('\n'),
+    );
+  });
+});
+
 describe('listedDecisions', () => {
   test('reads only the lists under a Decisions heading', () => {
     const blocks = [
@@ -191,6 +210,56 @@ describe('handleMeetingFollowThrough', () => {
     });
   });
 
+  test('reads notes from later tabs, not only the open tab', async () => {
+    const fetchMock = stubModel(OUTPUT);
+    const later = [paragraph('Dana will book the venue on Friday.')];
+    const response = await handleMeetingFollowThrough(
+      stubSql(),
+      USER_ID,
+      body({
+        document: {
+          id: DOC_ID,
+          title: 'Kick-off',
+          blocks: BLOCKS,
+          tabs: [
+            { title: 'Overview', blocks: BLOCKS },
+            { title: 'Actions', blocks: later },
+          ],
+        },
+      }),
+      ENV,
+    );
+    expect(response.status).toBe(200);
+    const notes = JSON.parse(
+      JSON.parse(fetchMock.mock.calls[0][1].body).input.at(-1).content,
+    ).notes;
+    expect(notes).toContain('## Overview');
+    expect(notes).toContain('Priya to send the contract by Friday');
+    expect(notes).toContain('## Actions');
+    expect(notes).toContain('Dana will book the venue on Friday.');
+  });
+
+  test('does not offer a decision already listed on a later tab', async () => {
+    stubModel(OUTPUT);
+    const response = await handleMeetingFollowThrough(
+      stubSql(),
+      USER_ID,
+      body({
+        document: {
+          id: DOC_ID,
+          title: 'Kick-off',
+          blocks: BLOCKS,
+          tabs: [
+            { title: 'Overview', blocks: BLOCKS },
+            { title: 'Decisions', blocks: [header('Decisions'), list([item('Launch in March')])] },
+          ],
+        },
+      }),
+      ENV,
+    );
+    expect((await response.json()).decisions).toEqual([]);
+  });
+
   test('does not offer a decision the notes already list', async () => {
     stubModel(OUTPUT);
     const blocks = [...BLOCKS, header('Decisions'), list([item('Launch in March')])];
@@ -216,6 +285,20 @@ describe('handleMeetingFollowThrough', () => {
     [
       'notes too long to read at once',
       { document: { id: DOC_ID, title: '', blocks: [paragraph('x'.repeat(40_001))] } },
+    ],
+    [
+      'later-tab notes that push the combined text over the limit',
+      {
+        document: {
+          id: DOC_ID,
+          title: '',
+          blocks: [paragraph('short')],
+          tabs: [
+            { title: 'Open', blocks: [paragraph('short')] },
+            { title: 'Later', blocks: [paragraph('x'.repeat(40_001))] },
+          ],
+        },
+      },
     ],
   ])('refuses %s without reading the database or spending quota', async (_name, overrides) => {
     const claimQuota = vi.fn();
