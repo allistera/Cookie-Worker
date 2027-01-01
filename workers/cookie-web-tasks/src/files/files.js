@@ -121,9 +121,13 @@ async function withSourceEmails(sql, userId, rows) {
 // The most files one search answers with; `truncated` says when there were
 // more, so the client can ask for a narrower search.
 export const FILE_SEARCH_LIMIT = 100;
+// The most files one folder list answers with. Same `truncated` flag as
+// search, so a client can tell the folder holds more.
+export const MAX_FOLDER_FILES = 500;
 
 /**
- * GET /files?folder=<uuid|root> — the files of one folder.
+ * GET /files?folder=<uuid|root> — the files of one folder, newest first, at
+ * most MAX_FOLDER_FILES: `{ files, truncated }`.
  * GET /files?q=<words> — files matching the name or indexed content, in any
  * case, from every folder, newest first: `{ files, truncated }`. A search
  * looks at no folder in particular, so `q` with `folder` is refused.
@@ -160,8 +164,7 @@ export async function listFiles(sql, userId, url) {
       truncated: rows.length > FILE_SEARCH_LIMIT,
     });
   }
-  const MAX_FOLDER_FILES = 500;
-  const files =
+  const rows =
     folder && folder !== 'root'
       ? await sql`
           SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
@@ -169,7 +172,7 @@ export async function listFiles(sql, userId, url) {
           FROM document_files
           WHERE user_id = ${userId} AND folder_id = ${folder}
           ORDER BY created_at DESC, id DESC
-          LIMIT ${MAX_FOLDER_FILES}
+          LIMIT ${MAX_FOLDER_FILES + 1}
         `
       : await sql`
           SELECT id, folder_id, name, mime_type, size_bytes, created_at, updated_at,
@@ -177,9 +180,12 @@ export async function listFiles(sql, userId, url) {
           FROM document_files
           WHERE user_id = ${userId} AND folder_id IS NULL
           ORDER BY created_at DESC, id DESC
-          LIMIT ${MAX_FOLDER_FILES}
+          LIMIT ${MAX_FOLDER_FILES + 1}
         `;
-  return Response.json({ files: await withSourceEmails(sql, userId, files) });
+  return Response.json({
+    files: await withSourceEmails(sql, userId, rows.slice(0, MAX_FOLDER_FILES)),
+    truncated: rows.length > MAX_FOLDER_FILES,
+  });
 }
 
 /** @param {import('postgres').Sql} sql @param {string} userId @param {string} id */
