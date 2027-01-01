@@ -790,7 +790,7 @@ job cannot fill the list, and each tick deletes runs older than 30 days.
 ### News picks
 
 The News Picks automation adds **Picked for you** to the end of The World
-Today: up to 10 stories from the last 24 hours. `data-enricher` does it in
+Today: up to 20 stories from the last 24 hours. `data-enricher` does it in
 `POST /run?phase=news_picks`
 ([`src/picks.js`](workers/data-enricher/src/picks.js)):
 

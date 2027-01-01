@@ -45,16 +45,16 @@ function sent(mock, call = 0) {
 }
 
 describe('applyScores', () => {
-  test('keeps scores of 6 or more, best first, at most 10', () => {
+  test('keeps scores of 6 or more, best first, at most 20', () => {
     const scores = [
       score(0, 5.9),
       score(1, 6),
-      ...Array.from({ length: 11 }, (_, i) => score(i + 2, 8)),
+      ...Array.from({ length: 21 }, (_, i) => score(i + 2, 8)),
     ];
-    scores.push(score(13, 9));
-    const picked = applyScores({ scores }, makeStories(14));
-    expect(picked).toHaveLength(10);
-    expect(picked[0].title).toBe('Story 13');
+    scores.push(score(23, 9));
+    const picked = applyScores({ scores }, makeStories(24));
+    expect(picked).toHaveLength(20);
+    expect(picked[0].title).toBe('Story 23');
     expect(picked.map((story) => story.title)).not.toContain('Story 1');
     expect(applyScores({ scores: [score(0, 5.9), score(1, 6)] }, makeStories(2))).toHaveLength(1);
   });

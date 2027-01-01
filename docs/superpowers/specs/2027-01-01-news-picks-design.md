@@ -12,7 +12,7 @@ The method is adapted from [Horizon](https://github.com/Thysrael/Horizon)
 
 ## Goals
 
-- Up to 10 stories at the end of The World Today, each with a link, its source
+- Up to 20 stories at the end of The World Today, each with a link, its source
   and a short summary.
 - A **News Picks** system automation: its time can be changed, it can be
   switched off or run now, and its runs are recorded.

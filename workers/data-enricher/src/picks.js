@@ -31,7 +31,7 @@ import { DISCUSSION_URL, fetchStories, PicksError } from './pick-sources.js';
 
 /** @typedef {import('./pick-sources.js').Story} Story */
 
-const MAX_PICKS = 10;
+const MAX_PICKS = 20;
 const MIN_SCORE = 6;
 const MAX_DESCRIPTION_LENGTH = 300;
 const MAX_SUMMARY_LENGTH = 600;
