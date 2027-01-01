@@ -25,7 +25,8 @@ const LIVE_MAIL_LIMIT = 10;
 export function fetchTasks(sql, userId, date) {
   return sql`
     SELECT * FROM (
-      SELECT t.id, t.source, t.content, t.description, t.due_date,
+      SELECT t.id, t.source, t.content, t.description,
+             to_char(t.due_date, 'YYYY-MM-DD') AS due_date,
              t.priority, t.url, t.message_id, t.gathered_at,
              m.from_address AS reply_to, m.subject AS message_subject, t.created_at,
              NULL::text AS due_time, NULL::integer AS duration_minutes,
@@ -39,7 +40,8 @@ export function fetchTasks(sql, userId, date) {
         -- the email is done, the work it described is handled.
         AND (t.message_id IS NULL OR (NOT m.is_archived AND m.screening_status = 'allowed'))
       UNION ALL
-      SELECT t.id, 'task' AS source, t.content, t.description, t.due_date,
+      SELECT t.id, 'task' AS source, t.content, t.description,
+             to_char(t.due_date, 'YYYY-MM-DD') AS due_date,
              CASE WHEN t.priority < 4 THEN (5 - t.priority)::smallint ELSE NULL::smallint END AS priority,
              NULL::text AS url, NULL::uuid AS message_id,
              NULL::timestamptz AS gathered_at, NULL::text AS reply_to,
@@ -395,7 +397,7 @@ export function updateTaskDueDate(sql, id, userId, dueDate) {
   return sql`
     UPDATE tasks t SET due_date = ${dueDate}
     WHERE t.id = ${id} AND t.user_id = ${userId}
-    RETURNING t.id, t.due_date
+    RETURNING t.id, to_char(t.due_date, 'YYYY-MM-DD') AS due_date
   `;
 }
 
