@@ -253,6 +253,27 @@ export function taskItemsDriftBacklog(sql) {
   `;
 }
 
+/**
+ * Ids from `ids` that still have a row. Compared as text so a leftover
+ * search document whose id is not a UUID cannot fail the lookup and skip
+ * the rest of the page. A row that still exists — including a soft-deleted
+ * message, a sub-task, or a divider — is kept.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {'documents' | 'messages' | 'task_items'} target
+ * @param {string[]} ids
+ */
+export function existingSearchIds(sql, target, ids) {
+  if (!ids.length) return Promise.resolve([]);
+  if (target === 'documents') {
+    return sql`SELECT id::text AS id FROM documents WHERE id::text = ANY(${ids})`;
+  }
+  if (target === 'task_items') {
+    return sql`SELECT id::text AS id FROM task_items WHERE id::text = ANY(${ids})`;
+  }
+  return sql`SELECT id::text AS id FROM messages WHERE id::text = ANY(${ids})`;
+}
+
 export const PAGE_QUERIES = {
   documents: documentsPage,
   messages: messagesPage,

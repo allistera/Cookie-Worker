@@ -23,6 +23,10 @@ export function createMockMeili(responses = {}) {
       calls.push({ index: name, method: 'deleteDocuments', args: ids });
       return task(3);
     }),
+    getDocuments: vi.fn(async (params) => {
+      calls.push({ index: name, method: 'getDocuments', args: params });
+      return responses.documents ?? { results: [], total: 0 };
+    }),
     search: vi.fn(async (text, params) => {
       calls.push({ index: name, method: 'search', args: { text, params } });
       return responses.search ?? { hits: [] };
