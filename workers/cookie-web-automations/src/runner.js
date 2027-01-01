@@ -37,7 +37,8 @@ import { syncSystemAutomations } from './systemAutomations.js';
 // How many automations one tick runs, oldest due first; the rest wait for
 // the next tick.
 const MAX_RUNS_PER_TICK = 10;
-// How many overdue workflow runs one tick asks after.
+// How many overdue workflow runs one tick asks after, oldest first; the rest
+// wait for the next tick.
 const MAX_UNFINISHED_CHECKS = 20;
 const MAX_SUMMARY_LENGTH = 500;
 const MAX_OUTPUT_LENGTH = 8000;
@@ -702,7 +703,7 @@ async function failUnfinishedRuns(sql, env, report) {
   const rows = await sql`
     SELECT id FROM automation_runs
     WHERE status = 'running' AND started_at < now() - interval '15 minutes'
-    ORDER BY started_at DESC
+    ORDER BY started_at ASC
     LIMIT ${MAX_UNFINISHED_CHECKS}
   `;
   const ended = await Promise.all(rows.map(({ id }) => workflowEnded(workflow, id, report)));
