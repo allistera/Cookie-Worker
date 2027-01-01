@@ -8,7 +8,14 @@
 // typechecked; its JSDoc still types what it exports.
 // @ts-nocheck
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -24,6 +31,13 @@ const STAND_INS = fileURLToPath(new URL('./supabase-stand-ins.sql', import.meta.
 // and sweeps another run's only once it is older than STALE_AFTER_SECONDS.
 const PREFIX = 'cookie_test_';
 const STALE_AFTER_SECONDS = 6 * 60 * 60;
+
+// Roles and their settings belong to the server, and Postgres fails one of two
+// transactions that change a role at once ("tuple concurrently updated").
+// Locking their shared catalog makes the second wait. An advisory lock, such as
+// migrate.sh's, would not: it holds only within one database.
+const LOCK_ROLES = 'LOCK TABLE pg_catalog.pg_db_role_setting IN SHARE ROW EXCLUSIVE MODE;';
+const CHANGES_ROLES = /^(?!\s*--).*\b(CREATE|ALTER|DROP)\s+ROLE\b/im;
 
 /** A new run's prefix, e.g. cookie_test_tg1x2c_k3f9_. */
 export function newRunPrefix() {
@@ -106,11 +120,8 @@ export async function dropTestDatabases(admin, runPrefix) {
 export async function bootstrapDatabase(database) {
   const sql = postgres(databaseUrl(database), { max: 1, onnotice: () => {} });
   try {
-    // The roles and their settings are server-wide, so databases bootstrapped
-    // at once (by parallel suites or runs) would race to change them. The key
-    // is migrate.sh's, whose 0112 alters the same role.
     await sql.begin(async (tx) => {
-      await tx`SELECT pg_advisory_xact_lock(727170101)`;
+      await tx.unsafe(LOCK_ROLES);
       await tx.unsafe(readFileSync(STAND_INS, 'utf8'));
     });
   } finally {
@@ -119,25 +130,25 @@ export async function bootstrapDatabase(database) {
 }
 
 /**
- * Runs migrations/migrate.sh against `database`: every migration, or, from a
- * copy of the directory, only those before `before` or from `from` onwards.
+ * Runs migrations/migrate.sh against `database`, from a copy of the directory:
+ * every migration, or only those before `before` or from `from` onwards. In the
+ * copy, one that changes a role first waits for other databases doing so.
  * @param {string} database
  * @param {{ before?: string, from?: string }} [options]
  */
 export function applyMigrations(database, { before, from } = {}) {
-  let dir = MIGRATIONS_DIR;
-  if (before || from) {
-    for (const name of [before, from]) {
-      if (name && !MIGRATION_FILES.includes(name)) throw new Error(`No migration named ${name}`);
-    }
-    dir = mkdtempSync(join(tmpdir(), 'cookie-migrations-'));
+  for (const name of [before, from]) {
+    if (name && !MIGRATION_FILES.includes(name)) throw new Error(`No migration named ${name}`);
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'cookie-migrations-'));
+  try {
     copyFileSync(join(MIGRATIONS_DIR, 'migrate.sh'), join(dir, 'migrate.sh'));
     for (const name of MIGRATION_FILES) {
       if ((before && name >= before) || (from && name < from)) continue;
-      copyFileSync(join(MIGRATIONS_DIR, name), join(dir, name));
+      const body = readFileSync(join(MIGRATIONS_DIR, name), 'utf8');
+      // On the first line, so an error still names the right one.
+      writeFileSync(join(dir, name), CHANGES_ROLES.test(body) ? `${LOCK_ROLES} ${body}` : body);
     }
-  }
-  try {
     return execFileSync('bash', [join(dir, 'migrate.sh')], {
       // The migrations' NOTICEs (IF NOT EXISTS skips) are noise here.
       env: {
@@ -149,6 +160,6 @@ export function applyMigrations(database, { before, from } = {}) {
       stdio: ['ignore', 'pipe', 'inherit'],
     });
   } finally {
-    if (dir !== MIGRATIONS_DIR) rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
   }
 }
