@@ -101,6 +101,7 @@ export function isEmptyDraft(draft) {
     !(draft.bccAddresses ?? '').trim() &&
     !draft.subject.trim() &&
     !draft.text.trim() &&
+    !(draft.html ?? '').trim() &&
     draft.attachmentIds.length === 0
   );
 }
