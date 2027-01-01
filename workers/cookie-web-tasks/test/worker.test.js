@@ -201,6 +201,29 @@ describe('routing — /tasks/refresh', () => {
   });
 });
 
+describe('routing — /tasks/news-picks/refresh', () => {
+  const post = () => request('/tasks/news-picks/refresh', { method: 'POST' });
+
+  test('runs news picks for the mailbox owner', async () => {
+    mockQuery
+      .mockResolvedValueOnce([{ email: 'owner@example.com' }])
+      .mockResolvedValueOnce([{ allowed: true }]);
+    env.ENRICHER.fetch.mockResolvedValueOnce(Response.json({ stories: 3, failedSources: [] }));
+    const response = await worker.fetch(post(), env, ctx);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ stories: 3, failedSources: [] });
+  });
+
+  test('is limited to the mailbox owner', async () => {
+    verifyAccessToken.mockResolvedValue({ userId: 'user-2', email: 'guest@example.com' });
+    mockQuery.mockResolvedValueOnce([{ email: 'guest@example.com' }]);
+    env.ENRICHER.fetch.mockClear();
+    const response = await worker.fetch(post(), env, ctx);
+    expect(response.status).toBe(403);
+    expect(env.ENRICHER.fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe('routing — /tasks/todoist', () => {
   const KEY = btoa(String.fromCharCode(...Array.from({ length: 32 }, (_, i) => i + 1)));
   const todoistEnv = { ...env, TODOIST_TOKEN_ENCRYPTION_KEY: KEY };

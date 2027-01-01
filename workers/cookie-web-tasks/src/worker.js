@@ -10,7 +10,7 @@ import { runFileBackup } from './files/fileBackup.js';
 import { runObjectCleanup } from './files/objectCleanup.js';
 import { getInterests, putInterests } from './interests.js';
 import { purgeExpiredRecycleBin, recycleBinRoutes } from './recycleBin.js';
-import { postRefresh } from './refresh.js';
+import { postNewsPicksRefresh, postRefresh } from './refresh.js';
 import { captureHandledException, createSentryOptions, tagTrigger } from './sentry.js';
 import { taskRoutes } from './tasks/routes.js';
 import { todoistRoutes } from './todoist/routes.js';
@@ -46,7 +46,7 @@ async function ownerOnly({ sql, userId, env }, message, handle) {
 }
 
 /**
- * GET/POST /tasks and its sub-resources (refresh, interests,
+ * GET/POST /tasks and its sub-resources (refresh, news-picks/refresh, interests,
  * enrichment-settings, daily-note-seed, image-upload,
  * document-image-content, todoist), /task-items (with reorder, generate and interpret), /projects,
  * /task-labels, /task-dependencies, /task-filters, /task-activity,
@@ -85,6 +85,15 @@ const router = createRouter(
           {
             scheduled: context.url.searchParams.get('scheduled') === '1',
           },
+        ),
+      ),
+    'POST /tasks/news-picks/refresh': (context) =>
+      ownerOnly(context, 'News picks are limited to the mailbox owner', () =>
+        postNewsPicksRefresh(
+          context.sql,
+          context.userId,
+          context.env.ENRICHER,
+          context.env.ENRICHER_TRIGGER_TOKEN,
         ),
       ),
     'GET /tasks/enrichment-settings': (context) =>

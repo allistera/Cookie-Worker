@@ -52,11 +52,12 @@ describe('the tools a run is given', () => {
     );
   });
 
-  test('include the three whole jobs, first, beside the task tools', () => {
-    expect(names.slice(0, 3)).toEqual([
+  test('include the four whole jobs, first, beside the task tools', () => {
+    expect(names.slice(0, 4)).toEqual([
       'cookie_reschedule_overdue_tasks',
       'cookie_sync_todoist',
       'cookie_refresh_ai_today',
+      'cookie_refresh_news_picks',
     ]);
     expect(names).toEqual(
       expect.arrayContaining(['cookie_list_tasks', 'cookie_create_task', 'cookie_update_task']),
@@ -368,10 +369,14 @@ describe('dryRun mode in callTool', () => {
     expect(sql.calls).toHaveLength(1);
   });
 
-  test('simulates cookie_sync_todoist and cookie_refresh_ai_today without calling Tasks API', async () => {
+  test('simulates the jobs other Workers do without calling Tasks API', async () => {
     const tasks = createTasksService();
 
-    for (const toolName of ['cookie_sync_todoist', 'cookie_refresh_ai_today']) {
+    for (const toolName of [
+      'cookie_sync_todoist',
+      'cookie_refresh_ai_today',
+      'cookie_refresh_news_picks',
+    ]) {
       const result = await callTool(call(toolName), { ...context(tasks), dryRun: true }, vi.fn());
       expect(result.failed).toBe(false);
       expect(result.simulated).toBe(true);

@@ -227,7 +227,7 @@ describe('fetchLatestSummaries', () => {
 
     expect(sql.calls).toHaveLength(1);
     expect(sql.calls[0].text).toContain('SELECT DISTINCT ON (s.kind) s.kind,');
-    expect(sql.calls[0].text).toContain("s.kind IN ('daily_digest', 'daily_news')");
+    expect(sql.calls[0].text).toContain("s.kind IN ('daily_digest', 'daily_news', 'news_picks')");
     expect(sql.calls[0].text).toContain('FROM summaries s');
     expect(sql.calls[0].text).toContain('WHERE s.user_id =');
     expect(sql.calls[0].text).toContain('s.message_id IS NULL');
@@ -521,6 +521,77 @@ describe('buildNews', () => {
   it('is null when no news has been written yet', () => {
     expect(buildNews(null)).toBeNull();
   });
+
+  describe('with news picks', () => {
+    const NOW = Date.parse('2026-08-05T07:59:00.000Z');
+    const newsRow = {
+      created_at: '2026-08-05T05:00:00.000Z',
+      raw: {
+        sections: [
+          {
+            emoji: '💻',
+            title: 'GitHub',
+            items: [{ title: 'acme/rocket', url: 'https://github.com/acme/rocket' }],
+          },
+        ],
+      },
+    };
+    const pick = (overrides = {}) => ({
+      title: 'A new database',
+      url: 'https://db.example/post',
+      description: 'It is fast.',
+      meta: 'Hacker News · ▲ 250',
+      ...overrides,
+    });
+    /** @param {unknown[]} items @param {string} [createdAt] */
+    const picksRow = (items, createdAt = '2026-08-04T06:00:00.000Z') => ({
+      created_at: createdAt,
+      raw: { items },
+    });
+    const titles = (/** @type {any} */ news) =>
+      news.sections.map((/** @type {any} */ section) => section.title);
+
+    it('adds Picked for you after the other sections', () => {
+      const news = nonNull(buildNews(newsRow, picksRow([pick()]), NOW));
+      expect(news.created_at).toBe(newsRow.created_at);
+      expect(titles(news)).toEqual(['GitHub', 'Picked for you']);
+      expect(news.sections[1]).toEqual({
+        emoji: '✨',
+        title: 'Picked for you',
+        items: [{ ...pick(), note: '' }],
+      });
+    });
+
+    it('leaves out a story another section already has', () => {
+      const picks = picksRow([pick({ url: 'https://github.com/acme/rocket/' }), pick()]);
+      const news = nonNull(buildNews(newsRow, picks, NOW));
+      expect(news.sections[1].items.map((item) => item.title)).toEqual(['A new database']);
+    });
+
+    it('hides picks older than 26 hours', () => {
+      const picks = picksRow([pick()]);
+      expect(titles(buildNews(newsRow, picks, NOW))).toContain('Picked for you');
+      expect(titles(buildNews(newsRow, picks, NOW + 2 * 60_000))).toEqual(['GitHub']);
+    });
+
+    it('shows picks when there is no other news', () => {
+      const picks = picksRow([pick()]);
+      const news = nonNull(buildNews(undefined, picks, NOW));
+      expect(news.created_at).toBe(picks.created_at);
+      expect(titles(news)).toEqual(['Picked for you']);
+      expect(buildNews(undefined, picks, NOW + 2 * 60_000)).toBeNull();
+    });
+
+    it('adds no section for an empty list', () => {
+      expect(titles(buildNews(newsRow, picksRow([]), NOW))).toEqual(['GitHub']);
+      expect(buildNews(undefined, picksRow([]), NOW)).toBeNull();
+    });
+
+    it('drops a pick without a web link', () => {
+      const picks = picksRow([pick({ url: 'javascript:alert(1)' })]);
+      expect(titles(buildNews(newsRow, picks, NOW))).toEqual(['GitHub']);
+    });
+  });
 });
 
 describe('fetchOwnedTask', () => {
@@ -597,6 +668,18 @@ describe('getTasks', () => {
       expect(body.digest.overview).toBe(digest.summary);
       expect(body.news.sections[0].title).toBe('GitHub');
     }
+    const picks = {
+      kind: 'news_picks',
+      created_at: new Date().toISOString(),
+      raw: { items: [{ title: 'Pick', url: 'https://x.test/p' }] },
+    };
+    const withPicks = await (
+      await getTasks(createMockSql([[], [picks, news], [], []]), USER_ID, tasksUrl())
+    ).json();
+    expect(withPicks.news.sections.map((/** @type {any} */ section) => section.title)).toEqual([
+      'GitHub',
+      'Picked for you',
+    ]);
     const onlyNews = await (
       await getTasks(createMockSql([[], [news], [], []]), USER_ID, tasksUrl())
     ).json();

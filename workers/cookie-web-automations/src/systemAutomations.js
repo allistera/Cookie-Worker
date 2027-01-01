@@ -1,10 +1,12 @@
-// System automations: the two jobs Cookie sets up for a person itself, so
+// System automations: the jobs Cookie sets up for a person itself, so
 // they need not be created by hand.
 //
 //   todoist_sync  one per Todoist connection: syncs the account, hourly from
 //                 07:00 to 20:00 in the connection's time zone to begin with.
 //   ai_today      one, for the OWNER_EMAIL mailbox: rebuilds AI Today, hourly
 //                 from 09:00 to 19:00 UK time to begin with.
+//   news_picks    one, for the OWNER_EMAIL mailbox: picks the last day's news,
+//                 every hour. It starts switched off.
 //
 // Each starts with that AI Task and schedule and is the person's from then
 // on: its task, schedule and switch are changed in Automations like any
@@ -27,6 +29,11 @@ const SYSTEM_JOBS = {
     name: 'AI Today Refresh',
     instruction: 'Rebuild AI Today.',
     expression: '0 9-19 * * *',
+  },
+  news_picks: {
+    name: 'News Picks',
+    instruction: 'Refresh my news picks.',
+    expression: '0 * * * *',
   },
 };
 
@@ -82,12 +89,12 @@ async function wantedAutomations(sql, env, userId) {
       LIMIT 1
     `;
     if (owner) {
-      wanted.push({
-        userId: String(owner.userId),
-        handler: 'ai_today',
-        timeZone: DEFAULT_TIME_ZONE,
-        enabled: true,
-      });
+      const userId = String(owner.userId);
+      wanted.push(
+        { userId, handler: 'ai_today', timeZone: DEFAULT_TIME_ZONE, enabled: true },
+        // Switched off, so its owner sees what a run costs before it is hourly.
+        { userId, handler: 'news_picks', timeZone: DEFAULT_TIME_ZONE, enabled: false },
+      );
     }
   }
   return wanted;

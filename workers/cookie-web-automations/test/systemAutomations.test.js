@@ -100,7 +100,8 @@ describe('the Todoist sync automation', () => {
 
 describe('the AI Today automation', () => {
   test('is added for the owner’s mailbox: hourly, 09:00 to 19:00 UK time', async () => {
-    const sql = createMockSql([[], [{ userId: USER }], []]);
+    const existing = [row({ handler: 'news_picks' })];
+    const sql = createMockSql([[], [{ userId: USER }], existing]);
 
     await expect(syncSystemAutomations(sql, OWNER, NOW)).resolves.toEqual({
       added: 1,
@@ -121,7 +122,8 @@ describe('the AI Today automation', () => {
   });
 
   test('is left exactly as the person has it once it exists', async () => {
-    const sql = createMockSql([[], [{ userId: USER }], [row({ handler: 'ai_today' })]]);
+    const existing = [row({ handler: 'ai_today' }), row({ id: 'row-2', handler: 'news_picks' })];
+    const sql = createMockSql([[], [{ userId: USER }], existing]);
 
     await expect(syncSystemAutomations(sql, OWNER, NOW)).resolves.toEqual({
       added: 0,
@@ -150,6 +152,44 @@ describe('the AI Today automation', () => {
   });
 });
 
+describe('the News Picks automation', () => {
+  test('is added for the owner, switched off: every hour', async () => {
+    const sql = createMockSql([[], [{ userId: USER }], [row({ handler: 'ai_today' })]]);
+
+    await expect(syncSystemAutomations(sql, OWNER, NOW)).resolves.toEqual({
+      added: 1,
+      removed: 0,
+    });
+    expect(sql.calls[3].values).toEqual([
+      USER,
+      'News Picks',
+      'news_picks',
+      'Refresh my news picks.',
+      { type: 'cron', expression: '0 * * * *', timeZone: 'Europe/London' },
+      false,
+      null,
+    ]);
+  });
+
+  test('is left as it is once the owner has one, switched on or changed', async () => {
+    const existing = [row({ handler: 'ai_today' }), row({ id: 'row-2', handler: 'news_picks' })];
+    const sql = createMockSql([[], [{ userId: USER }], existing]);
+
+    await syncSystemAutomations(sql, OWNER, NOW);
+
+    expect(writes(sql)).toEqual([]);
+  });
+
+  test('is removed once the mailbox is no longer the owner’s', async () => {
+    const sql = createMockSql([[], [], [row({ handler: 'news_picks' })]]);
+
+    await expect(syncSystemAutomations(sql, OWNER, NOW)).resolves.toEqual({
+      added: 0,
+      removed: 1,
+    });
+  });
+});
+
 describe('for one person', () => {
   test('reads and writes only that person’s connection and automations', async () => {
     const sql = createMockSql([[connection()], [], []]);
@@ -161,7 +201,7 @@ describe('for one person', () => {
     expect(sql.calls[2].values).toEqual([USER, USER]);
   });
 
-  test('gives someone who is not the owner no AI Today automation', async () => {
+  test('gives someone who is not the owner neither of the owner’s automations', async () => {
     // The owner lookup, narrowed to this person, finds no row.
     const sql = createMockSql([[], [], []]);
 

@@ -4,7 +4,10 @@
   // The HTTP trigger (POST /run) is served from the workers.dev URL.
   "workers_dev": true,
   "compatibility_date": "2026-08-26",
-  "compatibility_flags": ["nodejs_compat"],
+  // News picks read articles at addresses taken from public feeds. Public
+  // routing keeps a host in our own zone from reaching its origin past the
+  // zone's security settings (shared/safe-https.js does the address checks).
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "upload_source_maps": true,
   "observability": {
     "enabled": true,
@@ -18,8 +21,8 @@
     "issues": { "enabled": true },
   },
   "triggers": {
-    // No cron of its own: the schedule is the AI Today automation in
-    // cookie-web-automations, which calls /run through cookie-web-tasks.
+    // No cron of its own: the schedules are the AI Today and News Picks
+    // automations in cookie-web-automations, which call /run through cookie-web-tasks.
     // The empty list is deliberate. It removes the hourly trigger this
     // Worker used to have; leaving the key out would keep it.
     "crons": [],

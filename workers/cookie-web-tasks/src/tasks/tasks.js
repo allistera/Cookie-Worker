@@ -190,16 +190,17 @@ export function buildLiveMail(rows, excludeIds = new Set()) {
 
 // The newest whole-mailbox summary of each kind AI Today shows, written by
 // the data-enricher Worker: the legacy 'daily_digest' kind now carries
-// three-tier inbox triage, while 'daily_news' carries the news round-up. These
-// are the rows carrying no message_id. One statement returns at most one row
-// per kind, each with its kind, rather than a read for each.
+// three-tier inbox triage, 'daily_news' carries the news round-up and
+// 'news_picks' the stories picked for its last section. These are the rows
+// carrying no message_id. One statement returns at most one row per kind, each
+// with its kind, rather than a read for each.
 /** @param {import('postgres').Sql} sql @param {string} userId */
 export function fetchLatestSummaries(sql, userId) {
   return sql`
     SELECT DISTINCT ON (s.kind) s.kind, s.summary, s.raw, s.created_at
     FROM summaries s
     WHERE s.user_id = ${userId}
-      AND s.kind IN ('daily_digest', 'daily_news')
+      AND s.kind IN ('daily_digest', 'daily_news', 'news_picks')
       AND s.message_id IS NULL
       -- A generated overview or topic title can mention a contributor that is
       -- no longer visible. Hide that whole snapshot, not just its linked items.
@@ -228,22 +229,34 @@ function safeLink(url) {
   }
 }
 
+/** @param {any} items */
+function newsItems(items) {
+  return (Array.isArray(items) ? items : [])
+    .filter((/** @type {any} */ item) => safeLink(item?.url))
+    .map((/** @type {any} */ item) => ({
+      title: String(item.title ?? ''),
+      url: item.url,
+      description: String(item.description ?? ''),
+      note: String(item.note ?? ''),
+      meta: String(item.meta ?? ''),
+    }));
+}
+
+// Every run replaces the picks. They go once they are a day old, so that failed
+// runs, or a switched-off automation, never leave old stories behind.
+const PICKS_MAX_AGE_MS = 26 * 3_600_000;
+
+/** @param {string} url */
+const withoutTrailingSlash = (url) => url.replace(/\/$/u, '');
+
 // Shape the stored news round-up for the client, dropping anything that is not
-// a usable link.
-/** @param {any} row */
-export function buildNews(row) {
-  if (!row) return null;
+// a usable link. The day's picks follow as the last section, without any story
+// an earlier section already shows.
+/** @param {any} row @param {any} [picksRow] @param {number} [now] */
+export function buildNews(row, picksRow = null, now = Date.now()) {
   const sections = [];
-  for (const section of Array.isArray(row.raw?.sections) ? row.raw.sections : []) {
-    const items = (Array.isArray(section?.items) ? section.items : [])
-      .filter((/** @type {any} */ item) => safeLink(item?.url))
-      .map((/** @type {any} */ item) => ({
-        title: String(item.title ?? ''),
-        url: item.url,
-        description: String(item.description ?? ''),
-        note: String(item.note ?? ''),
-        meta: String(item.meta ?? ''),
-      }));
+  for (const section of Array.isArray(row?.raw?.sections) ? row.raw.sections : []) {
+    const items = newsItems(section?.items);
     if (items.length > 0) {
       sections.push({
         emoji: String(section.emoji ?? ''),
@@ -252,7 +265,17 @@ export function buildNews(row) {
       });
     }
   }
-  return { created_at: row.created_at, sections };
+  if (picksRow && now - new Date(picksRow.created_at).getTime() <= PICKS_MAX_AGE_MS) {
+    const shown = new Set(
+      sections.flatMap((section) => section.items.map((item) => withoutTrailingSlash(item.url))),
+    );
+    const items = newsItems(picksRow.raw?.items).filter(
+      (item) => !shown.has(withoutTrailingSlash(item.url)),
+    );
+    if (items.length > 0) sections.push({ emoji: '✨', title: 'Picked for you', items });
+  }
+  if (!row && sections.length === 0) return null;
+  return { created_at: (row ?? picksRow).created_at, sections };
 }
 
 // Read live message state so stored triage can exclude mail marked Done,
@@ -477,6 +500,7 @@ export async function getTasks(sql, userId, url) {
   ]);
   const digestRow = summaries.find((row) => row.kind === 'daily_digest');
   const newsRow = summaries.find((row) => row.kind === 'daily_news');
+  const picksRow = summaries.find((row) => row.kind === 'news_picks');
   const ids = digestMessageIds(digestRow);
   const states = ids.length ? await fetchMessageStates(sql, userId, ids) : [];
   const codes = buildLiveCodes(codeCandidates);
@@ -486,7 +510,7 @@ export async function getTasks(sql, userId, url) {
     {
       tasks,
       digest: buildDigest(digestRow, states),
-      news: buildNews(newsRow),
+      news: buildNews(newsRow, picksRow),
       live: { codes, mail },
     },
     { headers: { 'Cache-Control': 'private, no-store' } },
