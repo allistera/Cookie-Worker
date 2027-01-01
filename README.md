@@ -790,8 +790,8 @@ job cannot fill the list, and each tick deletes runs older than 30 days.
 ### News picks
 
 The News Picks automation adds **Picked for you** to the end of The World
-Today: up to 20 stories from the last 24 hours. `data-enricher` does it in
-`POST /run?phase=news_picks`
+Today: up to 20 stories from the last 24 hours that its other sections do not
+already show. `data-enricher` does it in `POST /run?phase=news_picks`
 ([`src/picks.js`](workers/data-enricher/src/picks.js)):
 
 1. Collect Hacker News stories with 100 points or more and the feeds listed in
@@ -800,8 +800,9 @@ Today: up to 20 stories from the last 24 hours. `data-enricher` does it in
 2. One model call scores each story out of 10 against the owner's interests and
    marks stories about the same event. Only those scoring 6 or more are kept,
    and only the best about each event.
-3. Read the chosen articles and summarise them in a second call. A story whose
-   article cannot be read is summarised from its feed description, and has no
+3. Read the chosen articles and summarise them in a second call. A page with
+   little text lends its own description too. A story whose article cannot be
+   read is summarised from its feed description, and has no
    summary when it has neither.
 
 OpenAI receives the interests and public stories only. The picks are stored as

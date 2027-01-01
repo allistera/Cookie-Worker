@@ -58,8 +58,8 @@ The method is adapted from [Horizon](https://github.com/Thysrael/Horizon)
   before release). It is added **switched off**, so one run can be measured
   before the schedule is turned on.
 - **Display:** the section is added to the news `GET /tasks` already returns. A
-  story already in another section is left out. Each run
-  replaces the last picks. Picks older than 26 hours are hidden.
+  story already in another section is left out. Stories the other sections show are also skipped before
+  choosing, so they take none of the places. Each run replaces the last picks. Picks older than 26 hours are hidden.
 - **Nothing good enough:** the run succeeds, says so, and stores an empty list.
 
 ## Constraints

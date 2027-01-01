@@ -147,6 +147,26 @@ export async function storePicks(sql, userId, items, model) {
 }
 
 /**
+ * The links the latest news round-up shows, across its sections.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @returns {Promise<string[]>}
+ */
+export async function fetchNewsLinks(sql, userId) {
+  const rows = await sql`
+    SELECT jsonb_path_query(latest.raw, '$.sections[*].items[*].url') #>> '{}' AS url
+    FROM (
+      SELECT raw FROM summaries
+      WHERE user_id = ${userId} AND kind = ${NEWS_KIND} AND message_id IS NULL
+      ORDER BY created_at DESC
+      LIMIT 1
+    ) latest
+  `;
+  return rows.map(({ url }) => url);
+}
+
+/**
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {{overview: string, topics: unknown[], noise?: {count: number, categories: unknown[]}}} digest

@@ -48,6 +48,20 @@ describe('readArticle', () => {
     await expect(readArticle(PAGE)).resolves.toBe('Just text');
   });
 
+  test.each([
+    `<meta name="description" content="Twenty things &amp; more.">`,
+    `<META content='Twenty things &amp; more.' property='og:description' />`,
+  ])("adds the page's own description when it has little text: %s", async (meta) => {
+    page = reply(`<head>${meta}</head><body><main>Loading</main></body>`);
+    await expect(readArticle(PAGE)).resolves.toBe('Twenty things & more.\nLoading');
+  });
+
+  test('leaves the description out of a page with enough text', async () => {
+    const text = 'word '.repeat(60).trim();
+    page = reply(`<head><meta name="description" content="About us"></head><p>${text}</p>`);
+    await expect(readArticle(PAGE)).resolves.toBe(text);
+  });
+
   test('returns at most 6000 characters', async () => {
     page = reply(`<p>${'a'.repeat(20_000)}</p>`);
     expect(await readArticle(PAGE)).toHaveLength(6000);
@@ -63,6 +77,7 @@ describe('readArticle', () => {
     ['elements that never close', '<nav>'],
     ['lone angle brackets', '<'],
     ['comments that never close', '<!--'],
+    ['descriptions that never close', '<meta name="description" content="'],
   ])('reads a page full of %s quickly', async (_label, part) => {
     page = reply(part.repeat(Math.floor(1_000_000 / part.length)));
     const started = performance.now();

@@ -39,6 +39,9 @@ const MAX_SUMMARY_LENGTH = 600;
 const MAX_OUTPUT_TOKENS = 8000;
 const MODEL_TIMEOUT_MS = 60_000;
 
+/** @param {string} url */
+const withoutTrailingSlash = (url) => url.replace(/\/$/u, '');
+
 const SCORES_SCHEMA = {
   type: 'object',
   properties: {
@@ -216,14 +219,17 @@ async function summarise(stories, { apiKey, model }) {
 }
 
 /**
- * The day's picks. Only a failure to collect or score stories fails the run:
+ * The day's picks, without the stories at the `shown` links, which the other
+ * news sections already have. Only a failure to collect or score stories fails the run:
  * without summaries, the stories keep their feed descriptions.
  *
- * @param {{interests: string[], apiKey: string, model: string, now: Date}} options
+ * @param {{interests: string[], shown: string[], apiKey: string, model: string, now: Date}} options
  * @returns {Promise<{items: Story[], failed: string[], summariesFailed: boolean}>}
  */
-export async function buildPicks({ interests, apiKey, model, now }) {
-  const { stories, failed } = await fetchStories(now);
+export async function buildPicks({ interests, shown, apiKey, model, now }) {
+  const { stories: found, failed } = await fetchStories(now);
+  const taken = new Set(shown.map(withoutTrailingSlash));
+  const stories = found.filter(({ url }) => !taken.has(withoutTrailingSlash(url)));
   const chosen = await chooseStories(stories, interests, { apiKey, model });
   /** @type {Map<number, string>} */
   let summaries = new Map();
