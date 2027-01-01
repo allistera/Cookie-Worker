@@ -243,6 +243,7 @@ describe.skipIf(!hasTestDatabase())('tasks Worker contracts on PostgreSQL', () =
       await get(`/documents?id=${document.id}`),
     );
     expect(one.document.blocks.length).toBeGreaterThan(0);
+    expect(one.document.tabs).toEqual([]);
     await expectContractResponse('documents.page', await get('/documents?view=page'));
     // Search hydrates Meilisearch's hits from Postgres; the hits are stubbed.
     const searched = await getDocuments(sql, USER, url('/documents?q=plan'), {
@@ -288,5 +289,37 @@ describe.skipIf(!hasTestDatabase())('tasks Worker contracts on PostgreSQL', () =
     );
     expect(mentions.mentions).toEqual([expect.objectContaining({ documentId: document.id })]);
     expect(outgoing.links).toEqual([expect.objectContaining({ id: target.id, exists: true })]);
+  });
+
+  it('documents: an edit to a second tab moves the workspace version', async () => {
+    const document = await createDoc({ title: 'Tabbed' });
+    const get = (/** @type {string} */ path) => getDocuments(sql, USER, url(path), DEPS);
+    /** @param {any[]} second */
+    const save = async (second) => {
+      const body = expectContract('documents.update.request', {
+        id: document.id,
+        tabs: [
+          { id: 'main', parentId: null, title: 'Tab 1', blocks: [] },
+          { id: 'more', parentId: null, title: 'Tab 2', blocks: second },
+        ],
+      });
+      expect((await updateDocument(sql, USER, body, DEPS, ENV)).status).toBe(200);
+    };
+    await save([]);
+    const { version } = await (await get('/documents?view=meta')).json();
+
+    // The first tab, and so `blocks`, stays as it was. Other browser tabs
+    // revalidate their list against this version.
+    const written = [{ id: 'b1', type: 'paragraph', data: { text: 'Only here' } }];
+    await save(written);
+
+    const meta = await (await get(`/documents?view=meta&version=${version}`)).json();
+    expect(meta.unchanged).toBeUndefined();
+    const one = await expectContractResponse(
+      'documents.get',
+      await get(`/documents?id=${document.id}`),
+    );
+    expect(one.document.tabs[1].blocks).toEqual(written);
+    expect(one.document.blocks).toEqual([]);
   });
 });
