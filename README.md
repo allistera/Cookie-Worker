@@ -314,9 +314,8 @@ dependency setup. They return `200`, `Cache-Control: no-store`, and
 Existing application routes and internal service-binding authorization remain
 unchanged. No new binding or secret is required.
 
-Cookie-Web's `/api/health` aggregates these routes, all but
-`cookie-web-automations`', with separate Postgres and Meilisearch checks.
-Deploy the twelve Workers it monitors before the companion web
+Cookie-Web's `/api/health` aggregates all thirteen routes, with separate
+Postgres and Meilisearch checks. Deploy these Workers before the companion web
 endpoint; the aggregate reports `503` until every monitored route responds. One
 run's result answers every request to that function instance for the next 30
 seconds.
