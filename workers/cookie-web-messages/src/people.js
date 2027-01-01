@@ -23,6 +23,12 @@ const MAX_SUGGESTIONS = 10;
 const MAX_CONVERSATIONS = 60;
 const MAX_FILES = 100;
 const EVENT_WINDOW_DAYS = 180;
+// Default People directory mail aggregation covers this many days so opening
+// People does not scan the caller's full history. Keep-in-touch suggestions
+// need 90 silent days, so 180 still includes that quiet period. Saved contacts
+// (contact_insights and contact_dates) still appear with no mail in the window.
+// Search (`q`) still looks across the full history.
+const DIRECTORY_MAIL_WINDOW_DAYS = 180;
 
 /** @param {unknown} value */
 function validIsoDate(value) {
@@ -234,6 +240,7 @@ function safeFullNamePattern(name) {
  * @param {string | null} [queryPattern]
  */
 function fetchPeopleDirectory(sql, userId, queryPattern = null) {
+  const recentMailOnly = queryPattern === null;
   return sql`
     WITH mail_history AS (
       SELECT p.address,
@@ -250,6 +257,10 @@ function fetchPeopleDirectory(sql, userId, queryPattern = null) {
         AND m.screening_status = 'allowed'
         AND COALESCE(ai.spam_verdict, 'inbox') <> 'spam'
         AND p.address <> lower(u.email)
+        AND (
+          NOT ${recentMailOnly}
+          OR m.sent_at >= now() - (${DIRECTORY_MAIL_WINDOW_DAYS}::int * interval '1 day')
+        )
     ),
     mail_stats AS (
       SELECT address,
