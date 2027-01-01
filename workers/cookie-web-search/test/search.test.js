@@ -1033,6 +1033,7 @@ describe('GET /search?scope=', () => {
       estimatedTotalHits: 2,
       limit: 20,
       offset: 0,
+      truncated: false,
     });
   });
 

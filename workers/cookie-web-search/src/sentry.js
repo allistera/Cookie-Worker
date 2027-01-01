@@ -16,6 +16,9 @@ import { createWorkerSentry } from '../../../shared/sentry.js';
  *   MEILISEARCH_CHAT_API_KEY?: string,
  *   MEILISEARCH_CHAT_API_KEY_UID?: string,
  *   MEILISEARCH_CHAT_WORKSPACE?: string,
+ *   GOOGLE_CLIENT_ID?: string,
+ *   GOOGLE_CLIENT_SECRET?: string,
+ *   GOOGLE_TOKEN_ENCRYPTION_KEY?: string,
  * }} SearchEnv
  */
 
@@ -34,5 +37,7 @@ export const { createSentryOptions, captureHandledException } = createWorkerSent
     env.OPENAI_API_KEY,
     env.MEILISEARCH_API_KEY,
     env.MEILISEARCH_CHAT_API_KEY,
+    env.GOOGLE_CLIENT_SECRET,
+    env.GOOGLE_TOKEN_ENCRYPTION_KEY,
   ],
 });

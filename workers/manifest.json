@@ -53,6 +53,11 @@
       "secrets": {
         "SENTRY_DSN": "SENTRY_DSN",
         "MEILISEARCH_CHAT_API_KEY": "MEILISEARCH_CHAT_API_KEY"
+      },
+      "unsyncedSecrets": {
+        "GOOGLE_CLIENT_ID": "Without the Google secrets, event search returns native calendar rows only (README, \"Google Calendar\").",
+        "GOOGLE_CLIENT_SECRET": "See GOOGLE_CLIENT_ID.",
+        "GOOGLE_TOKEN_ENCRYPTION_KEY": "See GOOGLE_CLIENT_ID."
       }
     },
     {
