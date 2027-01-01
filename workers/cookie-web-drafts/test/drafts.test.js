@@ -96,6 +96,13 @@ describe('isEmptyDraft', () => {
       false,
     );
   });
+
+  test('HTML alone is enough to be worth keeping', () => {
+    const blank = { to: '', subject: '', text: '' };
+    expect(isEmptyDraft(accepted({ ...blank, html: '<p>Hello</p>' }))).toBe(false);
+    expect(isEmptyDraft(accepted({ ...blank, html: '  \n ' }))).toBe(true);
+    expect(isEmptyDraft(accepted({ ...blank, html: null }))).toBe(true);
+  });
 });
 
 describe('createDraft', () => {
@@ -115,6 +122,19 @@ describe('createDraft', () => {
     const response = await createDraft(sql, USER_ID, { to: '', subject: '', text: '' });
     expect(response.status).toBe(400);
     expect(sql).not.toHaveBeenCalled();
+  });
+
+  test('stores an HTML-only draft', async () => {
+    const sql = createMockSql([[], [{ id: DRAFT_ID, updatedAt: '2026-09-03T10:00:00Z' }], []]);
+    const response = await createDraft(sql, USER_ID, {
+      to: '',
+      subject: '',
+      text: '',
+      html: '<p>Hello</p>',
+    });
+    expect(response.status).toBe(201);
+    expect(expectContract('drafts.create', await response.json()).draft.id).toBe(DRAFT_ID);
+    expect(sql.calls[1].values).toContain('<p>Hello</p>');
   });
 
   test('refuses once the per-user draft cap is reached', async () => {
@@ -181,6 +201,20 @@ describe('updateDraft', () => {
     const response = await updateDraft(sql, USER_ID, DRAFT_ID, { to: '', subject: '', text: '' });
     expect(response.status).toBe(204);
     expect(sql.calls[0].text).toMatch(/DELETE FROM drafts/);
+  });
+
+  test('keeps an HTML-only draft rather than deleting it', async () => {
+    const sql = createMockSql([[{ id: DRAFT_ID, updatedAt: 'now' }], [], []]);
+    const response = await updateDraft(sql, USER_ID, DRAFT_ID, {
+      to: '',
+      subject: '',
+      text: '',
+      html: '<p>Hello</p>',
+    });
+    expect(response.status).toBe(200);
+    expect(sql.calls[0].text).toMatch(/UPDATE drafts/);
+    expect(sql.calls[0].values).toContain('<p>Hello</p>');
+    expect(sql.calls.some((call) => /DELETE FROM drafts/.test(call.text))).toBe(false);
   });
 
   test('keeps only attachments the user actually owns', async () => {
