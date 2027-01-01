@@ -13,6 +13,15 @@ describe('worker liveness', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(fetch).not.toHaveBeenCalled();
   });
+  test('reports the deployed commit, which Cookie-Web checks before it publishes', async () => {
+    const worker = withHealthCheck({ fetch: vi.fn() });
+    const response = await worker.fetch(
+      new Request('https://worker.test/health'),
+      { DEPLOYED_COMMIT: 'abc123' },
+      {},
+    );
+    expect(await response.json()).toEqual({ status: 'ok', commit: 'abc123' });
+  });
   test('supports HEAD and rejects writes', async () => {
     const fetch = vi.fn();
     const worker = withHealthCheck({ fetch });
