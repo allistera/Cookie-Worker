@@ -25,3 +25,18 @@ export function tabsOrDefault(blocks, tabs) {
   if (Array.isArray(tabs) && tabs.length > 0) return tabs;
   return [{ id: 'main', parentId: null, title: 'Tab 1', blocks }];
 }
+
+/**
+ * Every block in a document: across its tabs when it has them, otherwise the
+ * legacy `blocks` array. `blocks` itself is only the first tab.
+ *
+ * @param {any[] | null | undefined} blocks
+ * @param {any[] | null | undefined} [tabs]
+ * @returns {any[]}
+ */
+export function allTabBlocks(blocks, tabs) {
+  if (Array.isArray(tabs) && tabs.length > 0) {
+    return tabs.flatMap((tab) => (Array.isArray(tab?.blocks) ? tab.blocks : []));
+  }
+  return Array.isArray(blocks) ? blocks : [];
+}

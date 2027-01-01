@@ -16,7 +16,7 @@ import { trimText } from '../../../../shared/text.js';
 
 import { escapeFilter } from '../../../../shared/meili.js';
 import { DOCUMENTS_INDEX } from '../../../../shared/meili/documents.js';
-import { primaryTab, tabsOrDefault } from '../../../../shared/documentTabs.js';
+import { allTabBlocks, primaryTab, tabsOrDefault } from '../../../../shared/documentTabs.js';
 import { normalizeDocumentColor, normalizeDocumentProperties } from './documentProperties.js';
 import { normalizeDocumentTags } from './documentTags.js';
 import { resolveDailyNoteEventDate, syncDailyNoteEvents } from './dailyEventSync.js';
@@ -52,6 +52,10 @@ export const MAX_BLOCKS_BYTES = 4 * 1024 * 1024;
 
 const MAX_SEARCH_QUERY_CHARS = 500;
 const SEARCH_RESULTS = 20;
+// Default GET /documents used to return every summary. Bound it so a large
+// workspace cannot dump the whole list in one response; `truncated` says when
+// more exist. Cookie-Web loads the rest through view=meta and view=page.
+export const WORKSPACE_DOCUMENT_LIMIT = 500;
 
 /**
  * `captureHandledException` is the Worker's own (src/sentry.js), injected like
@@ -155,6 +159,7 @@ function fetchWorkspace(sql, userId) {
       FROM documents d
       WHERE d.user_id = ${userId}
       ORDER BY d.updated_at DESC
+      LIMIT ${WORKSPACE_DOCUMENT_LIMIT + 1}
     `,
   ]);
 }
@@ -214,20 +219,6 @@ export function computeSearchFields(title, blocks, tabs = []) {
   return { content_text: flattenBlocksToText(title, blocks, tabs) };
 }
 
-/**
- * Collects every block across a document's tabs (or its legacy `blocks` array
- * when single-tab) for link indexing.
- *
- * @param {any[]} blocks
- * @param {any[]} tabs
- */
-function allDocumentBlocks(blocks, tabs) {
-  if (Array.isArray(tabs) && tabs.length > 0) {
-    return tabs.flatMap((tab) => (Array.isArray(tab?.blocks) ? tab.blocks : []));
-  }
-  return Array.isArray(blocks) ? blocks : [];
-}
-
 /** @param {import('postgres').Sql} sql @param {string} userId */
 function userExists(sql, userId) {
   return sql`SELECT 1 FROM users WHERE id = ${userId}`;
@@ -246,9 +237,11 @@ export function fetchOwnedFolder(sql, userId, id) {
 }
 
 /**
- * GET /documents — { folders, documents } (no blocks) by default;
- * ?id=<uuid> for a single document with blocks; ?templates / ?templateId=
- * for the template list/single template; ?q=… dispatches to search.
+ * GET /documents — { folders, documents, truncated } (no blocks) by default,
+ * with at most WORKSPACE_DOCUMENT_LIMIT summaries; ?view=meta and ?view=page
+ * stay the bounded navigation and paging views; ?id=<uuid> for a single
+ * document with blocks; ?templates / ?templateId= for the template
+ * list/single template; ?q=… dispatches to search.
  *
  * @param {import('postgres').Sql} sql
  * @param {string} userId
@@ -285,8 +278,12 @@ export async function getDocuments(sql, userId, url, deps) {
     return Response.json({ document });
   }
 
-  const [folders, documents] = await fetchWorkspace(sql, userId);
-  return Response.json({ folders, documents });
+  const [folders, documentRows] = await fetchWorkspace(sql, userId);
+  return Response.json({
+    folders,
+    documents: documentRows.slice(0, WORKSPACE_DOCUMENT_LIMIT),
+    truncated: documentRows.length > WORKSPACE_DOCUMENT_LIMIT,
+  });
 }
 
 // GET /documents?q=…[&mode=keyword] — hybrid (keyword + semantic) search over
@@ -897,9 +894,11 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
         if (!updated && captured) throw new StaleWrite();
         // A rename or move with no blocks in the body can still take a Daily
         // note to another day; its unchanged lines then follow it there.
+        // Content lives in tabs; `blocks` is only the first tab, so a later
+        // tab's time lines have to be read from the tabs as well.
         const moved =
           previous.title !== updated?.title || previous.folder_id !== updated?.folder_id;
-        if (updated && (newBlocks || moved)) {
+        if (updated && (newBlocks || newTabs || moved)) {
           const eventDate = await resolveDailyNoteEventDate(
             sql,
             userId,
@@ -918,8 +917,8 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
               userId,
               updated.id,
               eventDate,
-              previous.blocks,
-              /** @type {any[]} */ (newBlocks ?? previous.blocks),
+              allTabBlocks(previous.blocks, previous.tabs ?? []),
+              allTabBlocks(newBlocks ?? previous.blocks, newTabs ?? previous.tabs ?? []),
               previousEventDate,
             );
           }
@@ -931,7 +930,7 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
             sql,
             userId,
             updated.id,
-            allDocumentBlocks(newBlocks ?? previous.blocks, newTabs ?? previous.tabs ?? []),
+            allTabBlocks(newBlocks ?? previous.blocks, newTabs ?? previous.tabs ?? []),
           );
         }
         return rows;

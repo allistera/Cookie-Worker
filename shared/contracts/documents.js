@@ -57,10 +57,11 @@ const updatedDocument = object({ ...documentSummaryFields, properties: z.array(p
 
 const fullDocument = object({ ...updatedDocument.shape, blocks });
 
-/** GET /documents — the workspace. */
+/** GET /documents — the workspace, at most 500 summaries; `truncated` when more exist. */
 export const documentsWorkspace = object({
   folders: z.array(folder),
   documents: z.array(documentSummary),
+  truncated: z.boolean(),
 });
 
 /** GET /documents?id= — one document with its blocks and tabs. */

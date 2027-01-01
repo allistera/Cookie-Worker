@@ -2096,11 +2096,15 @@
             ],
             "additionalProperties": {}
           }
+        },
+        "truncated": {
+          "type": "boolean"
         }
       },
       "required": [
         "folders",
-        "documents"
+        "documents",
+        "truncated"
       ],
       "additionalProperties": {}
     },

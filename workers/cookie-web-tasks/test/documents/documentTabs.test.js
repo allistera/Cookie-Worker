@@ -1,5 +1,25 @@
 import { describe, expect, it } from 'vitest';
+import { allTabBlocks } from '../../../../shared/documentTabs.js';
 import { normalizeTabs } from '../../src/documents/documents.js';
+
+describe('allTabBlocks', () => {
+  it('collects blocks from every tab, including later ones', () => {
+    const first = [{ id: 'a', type: 'paragraph', data: { text: 'First' } }];
+    const later = [{ id: 'b', type: 'paragraph', data: { text: '10:00 - Later' } }];
+    expect(
+      allTabBlocks(first, [
+        { id: 'main', parentId: null, title: 'Tab 1', blocks: first },
+        { id: 'later', parentId: null, title: 'Tab 2', blocks: later },
+      ]),
+    ).toEqual([...first, ...later]);
+  });
+
+  it('falls back to the document blocks when there are no tabs', () => {
+    const blocks = [{ id: 'a', type: 'paragraph', data: { text: 'Only' } }];
+    expect(allTabBlocks(blocks, [])).toEqual(blocks);
+    expect(allTabBlocks(blocks, null)).toEqual(blocks);
+  });
+});
 
 describe('normalizeTabs', () => {
   it('accepts nested tabs and sanitizes their blocks', () => {
