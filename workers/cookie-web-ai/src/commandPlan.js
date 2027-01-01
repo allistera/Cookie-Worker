@@ -7,6 +7,8 @@ import { containsPattern } from '../../../shared/like-pattern.js';
 import { parseOutputJson } from '../../../shared/openai.js';
 import { validId } from '../../../shared/pagination.js';
 import { expandEventsPage } from '../../../shared/recurrence.js';
+import { fetchEvents } from '../../cookie-web-calendar/src/calendarEvents.js';
+import { listGoogleEvents } from '../../cookie-web-calendar/src/googleCalendar.js';
 
 const MAX_INSTRUCTION = 500;
 const MAX_PREVIEW_TASKS = 50;
@@ -22,6 +24,8 @@ const AFTERNOON_START_MINUTES = 13 * 60;
 const EARLIEST_EXPLICIT_MINUTES = 7 * 60;
 const LATEST_EXPLICIT_MINUTES = 21 * 60;
 const SLOT_STEP_MINUTES = 30;
+// Long events can start before the scheduling window and still cover it.
+const BUSY_LOOKBACK_DAYS = 33;
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 const COMMAND_KINDS = [
@@ -253,8 +257,25 @@ export function findFreeSlots(occurrences, options) {
 
   /** @type {Map<string, { start: number, end: number }[]>} */
   const busyByDay = new Map();
+  /** @param {string} day @param {{ start: number, end: number }} interval */
+  const addBusy = (day, interval) => {
+    const list = busyByDay.get(day) ?? [];
+    list.push(interval);
+    busyByDay.set(day, list);
+  };
   for (const occ of occurrences) {
-    if (!occ || occ.allDay || !validDate(occ.date) || !validTime(occ.start)) continue;
+    if (!occ || !validDate(occ.date)) continue;
+    if (occ.allDay) {
+      const spanDays = Math.max(
+        1,
+        Math.ceil(Math.max(1, Number(occ.duration) || 24 * 60) / (24 * 60)),
+      );
+      for (let offset = 0; offset < spanDays; offset += 1) {
+        addBusy(addDays(occ.date, offset), { start: 0, end: 24 * 60 });
+      }
+      continue;
+    }
+    if (!validTime(occ.start)) continue;
     const start =
       toMinutes(occ.start) -
       Math.max(0, Number(occ.prepMinutes) || 0) -
@@ -263,9 +284,7 @@ export function findFreeSlots(occurrences, options) {
       toMinutes(occ.start) +
       Math.max(1, Number(occ.duration) || 30) +
       Math.max(0, Number(occ.travelAfterMinutes) || 0);
-    const list = busyByDay.get(occ.date) ?? [];
-    list.push({ start: Math.max(0, start), end: Math.min(24 * 60, end) });
-    busyByDay.set(occ.date, list);
+    addBusy(occ.date, { start: Math.max(0, start), end: Math.min(24 * 60, end) });
   }
 
   /** @param {string} day @param {number} startMin */
@@ -743,16 +762,70 @@ async function hydrateFindInvoices(sql, userId, raw) {
 }
 
 /**
+ * @param {number} duration
+ * @param {string} summary
+ */
+function noScheduleSlot(duration, summary) {
+  return {
+    kind: 'schedule_event',
+    requiresConfirmation: false,
+    title: `No open ${duration}-minute slot found`,
+    summary,
+    event: null,
+    alternatives: [],
+  };
+}
+
+/**
+ * Loads stored and Google events for the scheduling window. Recurring masters
+ * and events that start before the window still have to be present so
+ * expansion and all-day spans can mark busy days. Incomplete reads fail
+ * closed: proposing a slot against a partial calendar would hide busy time.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {string} windowStart
+ * @param {string} windowEnd
+ * @param {string} today
+ * @param {string} timeZone
+ * @param {{ GOOGLE_CLIENT_ID?: string, GOOGLE_CLIENT_SECRET?: string, GOOGLE_TOKEN_ENCRYPTION_KEY?: string }} env
+ * @returns {Promise<{ events: any[], incomplete: boolean }>}
+ */
+async function loadScheduleBusyEvents(sql, userId, windowStart, windowEnd, today, timeZone, env) {
+  const range = { from: addDays(windowStart, -BUSY_LOOKBACK_DAYS), to: windowEnd };
+  // Start Google first so the connection lookup unblocks Google fetches while
+  // stored rows are read, matching GET /calendar-events.
+  const googleEvents = listGoogleEvents(sql, userId, range, timeZone, env);
+  const [rows, google] = await Promise.all([fetchEvents(sql, userId, range), googleEvents]);
+  const expanded = expandEventsPage(rows, new Date(`${today}T00:00:00Z`), range);
+  if (expanded.truncated || google.truncated || google.error) {
+    return { events: [], incomplete: true };
+  }
+  return { events: [...expanded.events, ...google.events], incomplete: false };
+}
+
+/**
  * Hydrates a schedule_event preview by finding open slots against the user's
- * native calendars.
+ * stored calendars and selected Google calendars.
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {any} raw
  * @param {string} today
  * @param {any[]} calendars
  * @param {string | null} defaultCalendarId
+ * @param {string} timeZone
+ * @param {{ GOOGLE_CLIENT_ID?: string, GOOGLE_CLIENT_SECRET?: string, GOOGLE_TOKEN_ENCRYPTION_KEY?: string }} env
  */
-async function hydrateScheduleEvent(sql, userId, raw, today, calendars, defaultCalendarId) {
+async function hydrateScheduleEvent(
+  sql,
+  userId,
+  raw,
+  today,
+  calendars,
+  defaultCalendarId,
+  timeZone,
+  env,
+) {
   const title = clean(raw.eventTitle, 200);
   if (!title) {
     return {
@@ -783,26 +856,22 @@ async function hydrateScheduleEvent(sql, userId, raw, today, calendars, defaultC
     };
   }
 
-  const queryFrom = addDays(windowStart, -33);
-  const queryTo = addDays(windowEnd, 1);
-  const rows = await sql`
-    SELECT ce.id, ce.title, ce.event_date AS date, ce.start_time AS start,
-           ce.duration_minutes AS duration, ce.calendar, ce.all_day AS "allDay",
-           ce.recurrence_rule AS "recurrenceRule", ce.excluded_dates AS "excludedDates",
-           ce.prep_minutes AS "prepMinutes",
-           ce.travel_before_minutes AS "travelBeforeMinutes",
-           ce.travel_after_minutes AS "travelAfterMinutes"
-    FROM calendar_events ce
-    WHERE ce.user_id = ${userId}
-      AND ce.event_date <= ${queryTo}
-      AND (ce.recurrence_rule IS NOT NULL OR ce.event_date >= ${queryFrom})
-    LIMIT 1000
-  `;
-  const expanded = expandEventsPage(rows, new Date(`${today}T00:00:00Z`), {
-    from: windowStart,
-    to: windowEnd,
-  });
-  const slots = findFreeSlots(expanded.events, {
+  const busy = await loadScheduleBusyEvents(
+    sql,
+    userId,
+    windowStart,
+    windowEnd,
+    today,
+    timeZone,
+    env,
+  );
+  if (busy.incomplete) {
+    return noScheduleSlot(
+      duration,
+      `Calendar busy time could not be loaded completely between ${windowStart} and ${windowEnd}.`,
+    );
+  }
+  const slots = findFreeSlots(busy.events, {
     windowStart,
     windowEnd,
     durationMinutes: duration,
@@ -811,14 +880,10 @@ async function hydrateScheduleEvent(sql, userId, raw, today, calendars, defaultC
   });
 
   if (!slots.length) {
-    return {
-      kind: 'schedule_event',
-      requiresConfirmation: false,
-      title: `No open ${duration}-minute slot found`,
-      summary: `No free ${duration}-minute slot was found between ${windowStart} and ${windowEnd}.`,
-      event: null,
-      alternatives: [],
-    };
+    return noScheduleSlot(
+      duration,
+      `No free ${duration}-minute slot was found between ${windowStart} and ${windowEnd}.`,
+    );
   }
 
   const [primary, ...alternatives] = slots;
@@ -851,7 +916,14 @@ async function hydrateScheduleEvent(sql, userId, raw, today, calendars, defaultC
  * @param {import('postgres').Sql} sql
  * @param {string} userId
  * @param {any} body
- * @param {{ OPENAI_API_KEY: string, OPENAI_COMPOSE_MODEL?: string, OPENAI_DOCUMENT_MODEL?: string }} env
+ * @param {{
+ *   OPENAI_API_KEY: string,
+ *   OPENAI_COMPOSE_MODEL?: string,
+ *   OPENAI_DOCUMENT_MODEL?: string,
+ *   GOOGLE_CLIENT_ID?: string,
+ *   GOOGLE_CLIENT_SECRET?: string,
+ *   GOOGLE_TOKEN_ENCRYPTION_KEY?: string,
+ * }} env
  * @param {() => Promise<Response | null>} [claimQuota]
  */
 export async function handleCommandPlan(sql, userId, body, env, claimQuota = async () => null) {
@@ -910,7 +982,16 @@ export async function handleCommandPlan(sql, userId, body, env, claimQuota = asy
     } else if (planned.kind === 'find_invoices') {
       plan = await hydrateFindInvoices(sql, userId, planned);
     } else if (planned.kind === 'schedule_event') {
-      plan = await hydrateScheduleEvent(sql, userId, planned, today, calendars, defaultCalendarId);
+      plan = await hydrateScheduleEvent(
+        sql,
+        userId,
+        planned,
+        today,
+        calendars,
+        defaultCalendarId,
+        timeZone,
+        env,
+      );
     } else if (planned.kind === 'create_document') {
       const docModel = env.OPENAI_DOCUMENT_MODEL || DEFAULT_MODEL;
       const docInstruction = clean(planned.documentInstruction, 500) || instruction;

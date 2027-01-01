@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { encryptToken } from '../../cookie-web-calendar/src/googleAuth.js';
 import {
   extractCurrencyAmounts,
   findFreeSlots,
@@ -8,6 +9,27 @@ import {
 
 const USER_ID = '22222222-2222-4222-8222-222222222222';
 const ENV = { OPENAI_API_KEY: 'test-key' };
+const GOOGLE_KEY = btoa(String.fromCharCode(...new Uint8Array(32)));
+const GOOGLE_ENV = {
+  ...ENV,
+  GOOGLE_CLIENT_ID: 'client-id',
+  GOOGLE_CLIENT_SECRET: 'client-secret',
+  GOOGLE_TOKEN_ENCRYPTION_KEY: GOOGLE_KEY,
+};
+const FOCUS_CALENDARS = [
+  {
+    id: 'c-personal',
+    name: 'Personal',
+    subscriptionUrl: null,
+    defaultCalendarId: 'c-personal',
+  },
+  {
+    id: 'c-focus',
+    name: 'Focus time',
+    subscriptionUrl: null,
+    defaultCalendarId: 'c-personal',
+  },
+];
 
 /** @param {any[][]} responses */
 function createMockSql(responses) {
@@ -125,6 +147,20 @@ describe('findFreeSlots', () => {
       maxSlots: 1,
     });
     expect(slots).toEqual([{ date: '2027-01-04', start: '14:30', end: '15:30', duration: 60 }]);
+  });
+
+  test('treats all-day events as busy for every day they cover', () => {
+    const slots = findFreeSlots(
+      [{ date: '2027-01-04', start: '00:00', duration: 2880, allDay: true }],
+      {
+        windowStart: '2027-01-04',
+        windowEnd: '2027-01-06',
+        durationMinutes: 60,
+        preferredTime: 'morning',
+        maxSlots: 1,
+      },
+    );
+    expect(slots).toEqual([{ date: '2027-01-06', start: '09:00', end: '10:00', duration: 60 }]);
   });
 });
 
@@ -405,9 +441,195 @@ describe('handleCommandPlan', () => {
       .map(([strings]) => strings.join('?'))
       .find((text) => text.includes('FROM calendar_events ce'));
     expect(eventsQuery).toBeDefined();
-    expect(eventsQuery).toContain('ce.event_date AS date, ce.start_time AS start');
+    expect(eventsQuery).toContain('ce.event_date AS date');
+    expect(eventsQuery).toContain('ce.start_time AS start');
     expect(eventsQuery).not.toContain('to_char(ce.event_date');
-    expect(eventsQuery).not.toContain('::date');
+    expect(eventsQuery).not.toContain('LIMIT 1000');
+    expect(eventsQuery).toContain('ORDER BY ce.event_date, ce.start_time');
+  });
+
+  test('does not propose a slot on an all-day event', async () => {
+    stubOpenAi(
+      blankPlan({
+        kind: 'schedule_event',
+        summary: 'Block an hour next Monday.',
+        eventTitle: 'Focus block',
+        durationMinutes: 60,
+        windowStart: '2027-01-04',
+        windowEnd: '2027-01-05',
+        preferredTime: 'morning',
+        calendarName: 'Focus time',
+      }),
+    );
+    const sql = createMockSql([
+      [],
+      FOCUS_CALENDARS,
+      [
+        {
+          id: 'ev-holiday',
+          title: 'Bank holiday',
+          date: '2027-01-04',
+          start: '00:00',
+          duration: 1440,
+          calendar: 'c-personal',
+          allDay: true,
+          recurrenceRule: null,
+          excludedDates: [],
+          prepMinutes: 0,
+          travelBeforeMinutes: 0,
+          travelAfterMinutes: 0,
+        },
+      ],
+    ]);
+
+    const response = await handleCommandPlan(
+      sql,
+      USER_ID,
+      { instruction: 'Block an hour next Monday morning', today: '2026-12-29' },
+      ENV,
+    );
+    expect(response.status).toBe(200);
+    const { plan } = await response.json();
+    expect(plan.kind).toBe('schedule_event');
+    expect(plan.event?.date).not.toBe('2027-01-04');
+    expect(plan.event).toMatchObject({ date: '2027-01-05', start: '09:00' });
+  });
+
+  test('does not propose a slot on a Google calendar event', async () => {
+    const connection = {
+      userId: USER_ID,
+      email: 'person@example.com',
+      refreshTokenEncrypted: await encryptToken('refresh-1', GOOGLE_KEY),
+      accessTokenEncrypted: await encryptToken('access-1', GOOGLE_KEY),
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      selectedCalendars: [
+        {
+          id: 'person@example.com',
+          name: 'Personal',
+          color: '#9fe1e7',
+          primary: true,
+          readOnly: false,
+        },
+      ],
+      needsReauth: false,
+    };
+    const fetchMock = vi.fn(async (input) => {
+      const url = String(input);
+      if (url.includes('googleapis.com')) {
+        return Response.json({
+          items: [
+            {
+              id: 'g-meet',
+              summary: 'Google standup',
+              start: { dateTime: '2027-01-04T09:00:00Z' },
+              end: { dateTime: '2027-01-04T17:00:00Z' },
+            },
+          ],
+        });
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          output_text: JSON.stringify(
+            blankPlan({
+              kind: 'schedule_event',
+              summary: 'Block an hour next Monday.',
+              eventTitle: 'Focus block',
+              durationMinutes: 60,
+              windowStart: '2027-01-04',
+              windowEnd: '2027-01-05',
+              preferredTime: 'morning',
+              calendarName: 'Focus time',
+            }),
+          ),
+        }),
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const sql = createMockSql([[], FOCUS_CALENDARS, [connection], []]);
+
+    const response = await handleCommandPlan(
+      sql,
+      USER_ID,
+      { instruction: 'Block an hour next Monday morning', today: '2026-12-29' },
+      GOOGLE_ENV,
+    );
+    expect(response.status).toBe(200);
+    const { plan } = await response.json();
+    expect(plan.kind).toBe('schedule_event');
+    expect(plan.event?.date).not.toBe('2027-01-04');
+    expect(plan.event).toMatchObject({ date: '2027-01-05', start: '09:00' });
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('googleapis.com'))).toBe(
+      true,
+    );
+  });
+
+  test('does not drop a busy event the old unordered LIMIT 1000 would omit', async () => {
+    stubOpenAi(
+      blankPlan({
+        kind: 'schedule_event',
+        summary: 'Block an hour next Monday.',
+        eventTitle: 'Focus block',
+        durationMinutes: 60,
+        windowStart: '2027-01-04',
+        windowEnd: '2027-01-04',
+        preferredTime: 'morning',
+        calendarName: 'Focus time',
+      }),
+    );
+    const fillers = Array.from({ length: 1000 }, (_, index) => ({
+      id: `ev-fill-${index}`,
+      title: `Filler ${index}`,
+      date: '2027-01-04',
+      start: '16:00',
+      duration: 15,
+      calendar: 'c-personal',
+      allDay: false,
+      recurrenceRule: null,
+      excludedDates: [],
+      prepMinutes: 0,
+      travelBeforeMinutes: 0,
+      travelAfterMinutes: 0,
+    }));
+    const busy = {
+      id: 'ev-busy',
+      title: 'Offsite',
+      date: '2027-01-04',
+      start: '09:00',
+      duration: 480,
+      calendar: 'c-personal',
+      allDay: false,
+      recurrenceRule: null,
+      excludedDates: [],
+      prepMinutes: 0,
+      travelBeforeMinutes: 0,
+      travelAfterMinutes: 0,
+    };
+    /** @type {any} */
+    const sql = vi.fn(async (strings) => {
+      const text = Array.isArray(strings) ? strings.join('?') : '';
+      if (text.includes('FROM task_projects')) return [];
+      if (text.includes('FROM users u')) return FOCUS_CALENDARS;
+      if (text.includes('FROM calendar_events ce')) {
+        // Reproduce the old silent cap: an unordered LIMIT 1000 keeps the
+        // fillers and drops the later busy row.
+        if (text.includes('LIMIT 1000')) return fillers;
+        return [...fillers, busy];
+      }
+      return [];
+    });
+
+    const response = await handleCommandPlan(
+      sql,
+      USER_ID,
+      { instruction: 'Block an hour next Monday morning', today: '2026-12-29' },
+      ENV,
+    );
+    expect(response.status).toBe(200);
+    const { plan } = await response.json();
+    expect(plan.kind).toBe('schedule_event');
+    expect(plan.event).toBeNull();
+    expect(plan.alternatives).toEqual([]);
   });
 
   test('hydrates search plan for broad cross-app queries', async () => {
