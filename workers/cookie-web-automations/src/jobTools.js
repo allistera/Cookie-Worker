@@ -1,6 +1,6 @@
 // The whole jobs an automation's model can call as one tool each, beside the
 // Cookie MCP tools (tools.js). Each is fixed code that makes no model call of its
-// own (the AI Today job asks data-enricher for a rebuild that does), so a
+// own (the AI Today and news picks jobs ask data-enricher for runs that do), so a
 // task such as "sync Todoist" costs one tool call rather than a tool call
 // per task. A job answers with one sentence saying what it did and throws
 // when it could not do its work.
@@ -234,6 +234,7 @@ async function refreshAiToday({ services, identity }) {
 const PICKS_FAILURES = {
   sources: 'None of the news sources could be read.',
   scoring: 'The stories could not be scored.',
+  timeout: 'Picking the news took too long.',
 };
 
 /**
@@ -248,7 +249,7 @@ async function refreshNewsPicks({ services, identity }) {
     method: 'POST',
     path: '/tasks/news-picks/refresh',
   });
-  const { stories, failedSources, reason } = /** @type {any} */ (body) ?? {};
+  const { stories, failedSources, summariesFailed, reason } = /** @type {any} */ (body) ?? {};
   if (status === 403) throw new RunError('News picks are limited to the mailbox owner.');
   if ([429, 501, 503].includes(status)) {
     throw new RunError(refusal(body, 'The news could not be picked.'));
@@ -261,6 +262,7 @@ async function refreshNewsPicks({ services, identity }) {
       ? `Picked ${count} ${count === 1 ? 'story' : 'stories'}.`
       : 'No stories were worth picking today.',
   ];
+  if (summariesFailed) parts.push('Their summaries could not be written.');
   if (failedSources?.length > 0) parts.push(`Could not read ${failedSources.join(', ')}.`);
   return parts.join(' ');
 }

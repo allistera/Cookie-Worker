@@ -251,12 +251,17 @@ async function runNewsPicks(env) {
     const interests = (await fetchInterests(sql, userId)).filter((i) => typeof i === 'string');
     return { userId, model, interests };
   });
-  const { items, failed } = await buildPicks({ interests, apiKey, model, now: new Date() });
+  const { items, failed, summariesFailed } = await buildPicks({
+    interests,
+    apiKey,
+    model,
+    now: new Date(),
+  });
   await withFreshClient(env, (sql) => storePicks(sql, userId, items, model));
   console.log(
     JSON.stringify({ event: 'picks_built', stories: items.length, failed_sources: failed }),
   );
-  return { stories: items.length, failedSources: failed };
+  return { stories: items.length, failedSources: failed, summariesFailed };
 }
 
 const worker = {

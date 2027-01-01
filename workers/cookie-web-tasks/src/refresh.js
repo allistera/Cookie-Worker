@@ -15,6 +15,10 @@ const RATE_LIMIT = { limit: 4, windowMs: 60_000 };
 // database overhead, before cancelling the request.
 export const TIMEOUT_MS = 210_000;
 
+// News picks take up to 145 seconds of fetches and model calls. The automation
+// stops waiting after 3 minutes, so this gives up first and can say why.
+const PICKS_TIMEOUT_MS = 170_000;
+
 export class EnricherNotConfiguredError extends Error {
   constructor() {
     super('The enricher trigger is not configured');
@@ -45,14 +49,15 @@ class EnricherError extends Error {
  * @param {Fetcher | undefined} enricher
  * @param {string | undefined} token
  * @param {Record<string, string>} query
+ * @param {number} [timeoutMs]
  * @returns {Promise<Response>}
  */
-async function runEnricher(enricher, token, query) {
+async function runEnricher(enricher, token, query, timeoutMs = TIMEOUT_MS) {
   if (!enricher || !token) throw new EnricherNotConfiguredError();
   const response = await enricher.fetch(`https://data-enricher/run?${new URLSearchParams(query)}`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
@@ -152,11 +157,19 @@ export async function postNewsPicksRefresh(sql, userId, enricher, triggerToken) 
     sql,
     userId,
     async () => {
-      const response = await runEnricher(enricher, triggerToken, { phase: 'news_picks' });
-      const { stories, failedSources } = /** @type {any} */ (await response.json());
-      return { stories, failedSources };
+      const response = await runEnricher(
+        enricher,
+        triggerToken,
+        { phase: 'news_picks' },
+        PICKS_TIMEOUT_MS,
+      );
+      const { stories, failedSources, summariesFailed } = /** @type {any} */ (
+        await response.json()
+      );
+      return { stories, failedSources, summariesFailed };
     },
     (error) => {
+      if (/** @type {Error} */ (error).name === 'TimeoutError') return { reason: 'timeout' };
       const reason = error instanceof EnricherError ? String(error.reason) : '';
       return { reason: PICKS_FAILURES.includes(reason) ? reason : 'unknown' };
     },

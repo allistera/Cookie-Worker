@@ -220,21 +220,23 @@ async function summarise(stories, { apiKey, model }) {
  * without summaries, the stories keep their feed descriptions.
  *
  * @param {{interests: string[], apiKey: string, model: string, now: Date}} options
- * @returns {Promise<{items: Story[], failed: string[]}>}
+ * @returns {Promise<{items: Story[], failed: string[], summariesFailed: boolean}>}
  */
 export async function buildPicks({ interests, apiKey, model, now }) {
   const { stories, failed } = await fetchStories(now);
   const chosen = await chooseStories(stories, interests, { apiKey, model });
   /** @type {Map<number, string>} */
   let summaries = new Map();
+  let summariesFailed = false;
   try {
     summaries = await summarise(chosen, { apiKey, model });
   } catch (error) {
+    summariesFailed = true;
     console.log(JSON.stringify({ event: 'picks_summaries_failed', error: String(error) }));
   }
   const items = chosen.map((story, index) => ({
     ...story,
     description: summaries.get(index) || story.description.slice(0, MAX_DESCRIPTION_LENGTH),
   }));
-  return { items, failed };
+  return { items, failed, summariesFailed };
 }

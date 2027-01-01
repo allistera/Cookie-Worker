@@ -211,7 +211,7 @@ describe('routing — /tasks/news-picks/refresh', () => {
     env.ENRICHER.fetch.mockResolvedValueOnce(Response.json({ stories: 3, failedSources: [] }));
     const response = await worker.fetch(post(), env, ctx);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ stories: 3, failedSources: [] });
+    expect(await response.json()).toMatchObject({ stories: 3, failedSources: [] });
   });
 
   test('is limited to the mailbox owner', async () => {

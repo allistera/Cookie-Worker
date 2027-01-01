@@ -153,6 +153,7 @@ describe('buildPicks', () => {
     await expect(build()).resolves.toEqual({
       items: [{ ...makeStories(1)[0], description: 'A short summary.' }],
       failed: ['GitHub Blog'],
+      summariesFailed: false,
     });
     expect(fetchStories).toHaveBeenCalledWith(NOW);
     expect(sent(mock, 1).user.stories).toEqual([
@@ -196,8 +197,9 @@ describe('buildPicks', () => {
   test('keeps feed descriptions when the summary call fails', async () => {
     offer([{ ...makeStories(1)[0], description: 'd'.repeat(500) }]);
     stubModel({ scores: [score(0, 8)] }, new Error('timeout'));
-    const { items } = await build();
+    const { items, summariesFailed } = await build();
     expect(items[0].description).toBe('d'.repeat(300));
+    expect(summariesFailed).toBe(true);
   });
 
   test('keeps the feed description when the model finds nothing to summarise', async () => {
@@ -218,7 +220,7 @@ describe('buildPicks', () => {
   test('makes no summary call when nothing was chosen', async () => {
     offer(makeStories(1));
     const mock = stubModel({ scores: [score(0, 2)] });
-    await expect(build()).resolves.toEqual({ items: [], failed: [] });
+    await expect(build()).resolves.toEqual({ items: [], failed: [], summariesFailed: false });
     expect(mock).toHaveBeenCalledTimes(1);
   });
 });

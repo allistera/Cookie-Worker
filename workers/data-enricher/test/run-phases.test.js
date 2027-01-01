@@ -29,7 +29,11 @@ vi.mock('../src/news.js', () => ({
   NEWS_PROMPT_VERSION: 'daily-news-v1',
 }));
 vi.mock('../src/picks.js', () => ({
-  buildPicks: vi.fn(async () => ({ items: [{ title: 'T' }], failed: ['GitHub Blog'] })),
+  buildPicks: vi.fn(async () => ({
+    items: [{ title: 'T' }],
+    failed: ['GitHub Blog'],
+    summariesFailed: true,
+  })),
 }));
 vi.mock('../src/store.js', () => ({
   lookupUserId: vi.fn(async () => 'user-1'),
@@ -255,6 +259,7 @@ describe('news picks', () => {
       phase: 'news_picks',
       stories: 1,
       failedSources: ['GitHub Blog'],
+      summariesFailed: true,
     });
     expect(buildPicks).toHaveBeenCalledWith({
       interests: ['Rust'],
@@ -274,7 +279,7 @@ describe('news picks', () => {
   });
 
   test('stores an empty list when nothing was worth picking', async () => {
-    vi.mocked(buildPicks).mockResolvedValueOnce({ items: [], failed: [] });
+    vi.mocked(buildPicks).mockResolvedValueOnce({ items: [], failed: [], summariesFailed: false });
 
     const response = await run('?phase=news_picks');
 

@@ -703,7 +703,8 @@ The tools ([`src/tools.js`](workers/cookie-web-automations/src/tools.js)):
   - `cookie_refresh_ai_today` calls `POST /tasks/refresh?scheduled=1`, which
     keeps a news round-up already built that UK day.
   - `cookie_refresh_news_picks` calls `POST /tasks/news-picks/refresh` and says
-    how many stories it picked and which sources it could not read.
+    how many stories it picked, whether their summaries failed and which sources
+    it could not read.
 
 A run started by an email, or by another automation finishing, also gets that
 event (sender, subject, or the earlier run's output) as a second message of

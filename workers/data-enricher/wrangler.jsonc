@@ -21,8 +21,8 @@
     "issues": { "enabled": true },
   },
   "triggers": {
-    // No cron of its own: the schedule is the AI Today automation in
-    // cookie-web-automations, which calls /run through cookie-web-tasks.
+    // No cron of its own: the schedules are the AI Today and News Picks
+    // automations in cookie-web-automations, which call /run through cookie-web-tasks.
     // The empty list is deliberate. It removes the hourly trigger this
     // Worker used to have; leaving the key out would keep it.
     "crons": [],

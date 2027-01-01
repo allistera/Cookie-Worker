@@ -260,6 +260,10 @@ describe('cookie_refresh_news_picks', () => {
       { stories: 8, failedSources: ['GitHub Blog', 'Hugging Face'] },
       'Picked 8 stories. Could not read GitHub Blog, Hugging Face.',
     ],
+    [
+      { stories: 8, failedSources: [], summariesFailed: true },
+      'Picked 8 stories. Their summaries could not be written.',
+    ],
     [{ stories: 0, failedSources: [] }, 'No stories were worth picking today.'],
   ])('reports what it picked: %j', async (body, message) => {
     await expect(refresh(200, body).result).resolves.toBe(message);
@@ -272,6 +276,7 @@ describe('cookie_refresh_news_picks', () => {
       'None of the news sources could be read.',
     ],
     [502, { error: 'Failed to refresh', reason: 'scoring' }, 'The stories could not be scored.'],
+    [502, { error: 'Failed to refresh', reason: 'timeout' }, 'Picking the news took too long.'],
     [502, { error: 'Failed to refresh', reason: 'unknown' }, 'The news could not be picked.'],
     [403, { error: 'x' }, 'News picks are limited to the mailbox owner.'],
     [

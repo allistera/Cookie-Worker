@@ -105,11 +105,21 @@ describe('postNewsPicksRefresh', () => {
 
   it('runs the picks and reports what they found', async () => {
     enricherFetch.mockResolvedValue(
-      Response.json({ status: 'ok', phase: 'news_picks', stories: 8, failedSources: ['LWN'] }),
+      Response.json({
+        status: 'ok',
+        phase: 'news_picks',
+        stories: 8,
+        failedSources: ['LWN'],
+        summariesFailed: true,
+      }),
     );
     const response = await postNewsPicksRefresh(allowed(), USER_ID, ENRICHER, TOKEN);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ stories: 8, failedSources: ['LWN'] });
+    expect(await response.json()).toEqual({
+      stories: 8,
+      failedSources: ['LWN'],
+      summariesFailed: true,
+    });
     const [url, init] = enricherFetch.mock.calls[0];
     expect(url.toString()).toBe('https://data-enricher/run?phase=news_picks');
     expect(init.headers.Authorization).toBe(`Bearer ${TOKEN}`);
@@ -130,6 +140,15 @@ describe('postNewsPicksRefresh', () => {
     const response = await postNewsPicksRefresh(allowed(), USER_ID, ENRICHER, TOKEN);
     expect(response.status).toBe(502);
     expect((await response.json()).reason).toBe('unknown');
+  });
+
+  it('gives up before the automation’s own 3 minute limit, and says so', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    enricherFetch.mockRejectedValue(new DOMException('timed out', 'TimeoutError'));
+    const response = await postNewsPicksRefresh(allowed(), USER_ID, ENRICHER, TOKEN);
+    expect(timeout.mock.calls[0][0]).toBeLessThan(180_000);
+    expect(response.status).toBe(502);
+    expect((await response.json()).reason).toBe('timeout');
   });
 
   it('shares the refresh rate limit', async () => {
