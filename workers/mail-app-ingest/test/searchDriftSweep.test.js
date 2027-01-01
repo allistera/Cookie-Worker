@@ -26,7 +26,7 @@ const noFailedTasks = async () => ({ total: 0 });
 // keeps the orphan pass from opening another SQL client or calling Meilisearch.
 const noOrphans = {
   listDocuments: async () => ({ ids: [], total: 0 }),
-  removeDocuments: async () => ({}),
+  removeDocuments: async () => ({ taskUid: 1, status: 'succeeded' }),
 };
 
 const ENV = {
@@ -504,7 +504,7 @@ describe('leftover search documents', () => {
       }),
       removeDocuments: vi.fn(async (_env, _descriptor, toDelete) => {
         for (const id of toDelete) docs.delete(id);
-        return {};
+        return { taskUid: 1, status: 'succeeded' };
       }),
       remaining: () => [...docs],
     };

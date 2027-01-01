@@ -184,6 +184,7 @@ describe.skipIf(!hasTestDatabase())('Space create cap', () => {
       );
       expect(responses.map((response) => response.status).sort()).toEqual([201, 400]);
       const refused = responses.find((response) => response.status === 400);
+      if (!refused) throw new Error('expected a refused Space create');
       expect(await refused.json()).toEqual({ error: 'You can create up to 100 Spaces.' });
       const [{ count }] =
         await admin`SELECT count(*)::int AS count FROM spaces WHERE user_id=${owner}`;

@@ -275,7 +275,10 @@ describe('runDueAutomations', () => {
     expect(select.text).toContain('ORDER BY started_at ASC');
     expect(select.text).toContain('LIMIT');
     expect(select.values).toEqual([20]);
-    expect(get.mock.calls.map((call) => call[0])).toEqual(['run-old', 'run-new']);
+    expect(get.mock.calls.map((/** @type {any} */ call) => call[0])).toEqual([
+      'run-old',
+      'run-new',
+    ]);
   });
 
   test('claims each automation in a transaction of its own, only when its turn comes', async () => {

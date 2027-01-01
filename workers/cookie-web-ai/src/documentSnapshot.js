@@ -2,8 +2,8 @@
 // and document chat. A draft may include every tab so later notes are read,
 // not only the open tab.
 
-export const MAX_BLOCKS = 500;
-export const MAX_TABS = 50;
+const MAX_BLOCKS = 500;
+const MAX_TABS = 50;
 const MAX_TAB_TITLE = 200;
 
 /** @param {unknown} value */
