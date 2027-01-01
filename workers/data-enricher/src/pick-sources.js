@@ -1,4 +1,5 @@
 import { fetchWithTimeout, readTextCapped } from '../../../shared/fetch.js';
+import { htmlToText } from '../../../shared/htmlToText.js';
 import { parseFeed, validFeedLink } from '../../../shared/rssFeed.js';
 
 // Where news picks come from: Hacker News and a fixed list of technology
@@ -6,6 +7,7 @@ import { parseFeed, validFeedLink } from '../../../shared/rssFeed.js';
 
 const HACKER_NEWS = 'Hacker News';
 const HACKER_NEWS_URL = 'https://hn.algolia.com/api/v1/search';
+export const DISCUSSION_URL = 'https://news.ycombinator.com/item';
 const HACKER_NEWS_MIN_POINTS = 100;
 const HACKER_NEWS_COUNT = 40;
 const FEEDS = [
@@ -56,12 +58,12 @@ async function fetchHackerNews(since) {
     // A post with no outside link (Ask HN) is its own discussion page.
     const url = hit?.url
       ? validFeedLink(hit.url, null)
-      : `https://news.ycombinator.com/item?id=${encodeURIComponent(String(hit?.objectID))}`;
+      : `${DISCUSSION_URL}?id=${encodeURIComponent(String(hit?.objectID))}`;
     if (!hit?.title || !url) continue;
     stories.push({
       title: String(hit.title),
       url,
-      description: '',
+      description: htmlToText(hit.story_text),
       meta: `${HACKER_NEWS} · ▲ ${Number(hit.points) || 0}`,
     });
   }

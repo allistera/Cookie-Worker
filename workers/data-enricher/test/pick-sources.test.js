@@ -74,6 +74,14 @@ describe('fetchStories', () => {
     expect(stories[0].url).toBe('https://news.ycombinator.com/item?id=42');
   });
 
+  test('describes a Hacker News post by its own text', async () => {
+    replies['hn.algolia.com'] = {
+      hits: [hit({ url: undefined, story_text: '<p>What &amp; why?</p>' })],
+    };
+    const { stories } = await fetchStories(NOW);
+    expect(stories[0].description).toBe('What & why?');
+  });
+
   test('drops a Hacker News link that is not a web address', async () => {
     replies['hn.algolia.com'] = { hits: [hit({ url: 'javascript:alert(1)' })] };
     expect((await fetchStories(NOW)).stories).toEqual([]);
