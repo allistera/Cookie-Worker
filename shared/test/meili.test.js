@@ -8,6 +8,7 @@ import {
   configureIndex,
   createMeiliClient,
   deleteDocuments,
+  listDocumentIds,
   failedTasksSince,
   federatedSearch,
   hybridSearch,
@@ -279,6 +280,23 @@ describe('deleteDocuments', () => {
       status: 'enqueued',
     });
     expect(client.tasks.getTask).not.toHaveBeenCalled();
+  });
+});
+
+describe('listDocumentIds', () => {
+  it('asks only for ids and returns them with the index total', async () => {
+    const { client, calls } = createMockMeili({
+      documents: { results: [{ id: 'm1' }, { id: 'm2' }], total: 9 },
+    });
+
+    await expect(
+      listDocumentIds(ENV, MESSAGES_INDEX, { offset: 4, limit: 2 }, client),
+    ).resolves.toEqual({ ids: ['m1', 'm2'], total: 9 });
+    expect(calls[0]).toMatchObject({
+      index: 'messages',
+      method: 'getDocuments',
+      args: { fields: ['id'], offset: 4, limit: 2 },
+    });
   });
 });
 

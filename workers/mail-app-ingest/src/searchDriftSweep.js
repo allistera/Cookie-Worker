@@ -1,11 +1,19 @@
-import { addDocuments, failedTasksSince, meiliAvailable } from '../../../shared/meili.js';
+import {
+  addDocuments,
+  deleteDocuments,
+  failedTasksSince,
+  listDocumentIds,
+  meiliAvailable,
+} from '../../../shared/meili.js';
 import { isTransientMeiliError } from '../../../shared/meiliErrors.js';
 import { DOCUMENTS_INDEX } from '../../../shared/meili/documents.js';
+import { MESSAGES_INDEX } from '../../../shared/meili/messages.js';
 import { TASKS_INDEX } from '../../../shared/meili/tasks.js';
 import { retryWithBackoff } from '../../../shared/retry.js';
 import {
   documentsDriftBacklog,
   documentsDriftPage,
+  existingSearchIds,
   messagesDriftBacklog,
   taskItemsDriftBacklog,
   taskItemsDriftPage,
@@ -57,12 +65,78 @@ function ageSeconds(oldest, now) {
 }
 
 /**
+ * Offset of this tick's leftover page. Listing always starts at 0 when the
+ * index fits in one page; a larger index rotates so later leftovers are
+ * reached without scanning the whole corpus in one invocation.
+ *
+ * @param {number} now
+ * @param {number} intervalMs
+ * @param {number} limit
+ * @param {number} total
+ */
+function orphanScanOffset(now, intervalMs, limit, total) {
+  if (!total || total <= limit || limit <= 0) return 0;
+  const pages = Math.ceil(total / limit);
+  const tick = Math.floor(now / intervalMs);
+  return (tick % pages) * limit;
+}
+
+/**
+ * Deletes search documents whose database rows are already gone. Permanent
+ * deletes now remove the search document themselves; leftovers from before
+ * that, or from a delete that never reached Meilisearch, have no drift
+ * marker because the row is gone. Each tick examines at most `limit` ids
+ * and never deletes a document whose row still exists.
+ *
+ * @param {(url: string) => any} makeSql
+ * @param {any} env
+ * @param {any} descriptor
+ * @param {'documents' | 'messages' | 'task_items'} target
+ * @param {number} limit
+ * @param {{listDocuments?: typeof listDocumentIds, removeDocuments?: typeof deleteDocuments, now?: () => number}} [deps]
+ */
+async function sweepOrphanSearchDocuments(makeSql, env, descriptor, target, limit, deps = {}) {
+  const list = deps.listDocuments ?? listDocumentIds;
+  const remove = deps.removeDocuments ?? deleteDocuments;
+  const now = deps.now ?? Date.now;
+  const first = await list(env, descriptor, { offset: 0, limit });
+  const total = Number(first.total ?? first.ids.length);
+  if (!total) return { examined: 0, deleted: 0 };
+
+  const offset = orphanScanOffset(now(), WORKSPACE_SWEEP_INTERVAL_MS, limit, total);
+  const page = offset === 0 ? first : await list(env, descriptor, { offset, limit });
+  const ids = (page.ids ?? []).map(String).filter(Boolean);
+  if (!ids.length) return { examined: 0, deleted: 0 };
+
+  return retryWithFreshClient(
+    () => makeSql(env.HYPERDRIVE.connectionString),
+    async (sql) => {
+      // A failed lookup must not be treated as "no rows": that would delete
+      // live documents. The caller logs and leaves the index unchanged.
+      const liveRows = await existingSearchIds(sql, target, ids);
+      const live = new Set(liveRows.map((row) => String(row.id)));
+      const orphans = ids.filter((id) => !live.has(id));
+      if (orphans.length) await remove(env, descriptor, orphans);
+      console.log(
+        JSON.stringify({
+          event: 'search_orphans_swept',
+          target,
+          examined: ids.length,
+          deleted: orphans.length,
+        }),
+      );
+      return { examined: ids.length, deleted: orphans.length };
+    },
+  );
+}
+
+/**
  * A bounded repair pass on its own cron invocation: Meili task polling must
  * not consume the subrequest allowance reserved for inbound enrichment.
  * Successful indexing alone does not stamp a row that changed during upload.
  *
  * @param {any} env
- * @param {{createSql?: (url: string) => any, add?: typeof addDocuments, failedTasks?: typeof failedTasksSince, now?: () => number}} [deps]
+ * @param {{createSql?: (url: string) => any, add?: typeof addDocuments, failedTasks?: typeof failedTasksSince, now?: () => number, listDocuments?: typeof listDocumentIds, removeDocuments?: typeof deleteDocuments}} [deps]
  */
 export async function sweepWorkspaceSearchDrift(env, deps = {}) {
   if (!meiliAvailable(env) || !deps.createSql) return;
@@ -150,6 +224,30 @@ export async function sweepWorkspaceSearchDrift(env, deps = {}) {
         { target: descriptor.name, selected, document_ids: selectedIds },
       );
     }
+    try {
+      await sweepOrphanSearchDocuments(
+        makeSql,
+        env,
+        descriptor,
+        /** @type {'documents' | 'task_items'} */ (descriptor.name),
+        WORKSPACE_SWEEP_LIMIT,
+        deps,
+      );
+    } catch (error) {
+      console.log(
+        JSON.stringify({
+          event: 'search_orphans_sweep_failed',
+          target: descriptor.name,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      captureHandledException(
+        'workspace_search_drift_sweep',
+        error,
+        [env.HYPERDRIVE.connectionString, env.MEILISEARCH_API_KEY],
+        { target: descriptor.name },
+      );
+    }
   }
   await reportFailedMeiliTasks(env, deps);
 }
@@ -218,7 +316,7 @@ export async function reportFailedMeiliTasks(env, deps = {}) {
  * idempotent, so a re-run is safe.
  *
  * @param {any} env
- * @param {{createSql?: (url: string) => any, sync?: typeof syncMessagesToMeili}} [deps]
+ * @param {{createSql?: (url: string) => any, sync?: typeof syncMessagesToMeili, listDocuments?: typeof listDocumentIds, removeDocuments?: typeof deleteDocuments, now?: () => number}} [deps]
  */
 export async function sweepSearchDrift(env, deps = {}) {
   if (!meiliAvailable(env)) return;
@@ -268,42 +366,58 @@ export async function sweepSearchDrift(env, deps = {}) {
         };
       },
     );
-    if (!swept) return;
-
-    const { selected, indexed, failed, error, backlog } = swept;
-    console.log(
-      JSON.stringify({ event: 'search_drift_swept', selected, indexed, failed, error, backlog }),
-    );
-    setSpanAttributes({ 'cookie.search.messages.backlog': backlog });
-    const backlogMaxRows = positiveSetting(
-      env.SEARCH_BACKLOG_MAX_ROWS,
-      DEFAULT_SEARCH_BACKLOG_MAX_ROWS,
-    );
-    if (backlog > backlogMaxRows) {
-      captureSearchHealthIssue('messages-backlog', 'Search index repair is falling behind', {
-        target: 'messages',
-        backlog,
-        threshold_rows: backlogMaxRows,
-        indexed,
-        failed,
-      });
-    }
-    if (failed > 0) {
-      // The sweep is the last line of defence for rows nothing else can
-      // repair. A silent partial failure here is how an index rots unnoticed.
-      // The message stays fixed so every tick groups into one issue; the
-      // underlying error (a 530 from the tunnel, say) rides along as extra.
-      captureHandledException(
-        'search_drift_sweep',
-        new Error(`${failed} of ${selected} drifted messages failed to reindex`),
-        [env.HYPERDRIVE.connectionString, env.MEILISEARCH_API_KEY],
-        { selected, indexed, failed, error },
+    if (swept) {
+      const { selected, indexed, failed, error, backlog } = swept;
+      console.log(
+        JSON.stringify({ event: 'search_drift_swept', selected, indexed, failed, error, backlog }),
       );
+      setSpanAttributes({ 'cookie.search.messages.backlog': backlog });
+      const backlogMaxRows = positiveSetting(
+        env.SEARCH_BACKLOG_MAX_ROWS,
+        DEFAULT_SEARCH_BACKLOG_MAX_ROWS,
+      );
+      if (backlog > backlogMaxRows) {
+        captureSearchHealthIssue('messages-backlog', 'Search index repair is falling behind', {
+          target: 'messages',
+          backlog,
+          threshold_rows: backlogMaxRows,
+          indexed,
+          failed,
+        });
+      }
+      if (failed > 0) {
+        // The sweep is the last line of defence for rows nothing else can
+        // repair. A silent partial failure here is how an index rots unnoticed.
+        // The message stays fixed so every tick groups into one issue; the
+        // underlying error (a 530 from the tunnel, say) rides along as extra.
+        captureHandledException(
+          'search_drift_sweep',
+          new Error(`${failed} of ${selected} drifted messages failed to reindex`),
+          [env.HYPERDRIVE.connectionString, env.MEILISEARCH_API_KEY],
+          { selected, indexed, failed, error },
+        );
+      }
     }
   } catch (err) {
     console.log(
       JSON.stringify({
         event: 'search_drift_sweep_failed',
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    captureHandledException('search_drift_sweep', err, [
+      env.HYPERDRIVE.connectionString,
+      env.MEILISEARCH_API_KEY,
+    ]);
+  }
+
+  try {
+    await sweepOrphanSearchDocuments(makeSql, env, MESSAGES_INDEX, 'messages', SWEEP_LIMIT, deps);
+  } catch (err) {
+    console.log(
+      JSON.stringify({
+        event: 'search_orphans_sweep_failed',
+        target: 'messages',
         error: err instanceof Error ? err.message : String(err),
       }),
     );

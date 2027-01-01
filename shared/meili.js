@@ -348,6 +348,27 @@ export async function deleteDocuments(env, descriptor, ids, client) {
 }
 
 /**
+ * One page of document ids from an index, for the drift sweep's leftover
+ * pass. Only ids are retrieved: the sweep compares them with Postgres and
+ * never needs the indexed content.
+ *
+ * @param {any} env
+ * @param {any} descriptor
+ * @param {{offset?: number, limit: number}} page
+ * @param {any} [client]
+ * @returns {Promise<{ids: string[], total: number}>}
+ */
+export async function listDocumentIds(env, descriptor, { offset = 0, limit }, client) {
+  const result = await clientFor(env, client)
+    .index(descriptor.name)
+    .getDocuments({ fields: ['id'], offset, limit });
+  const ids = (result.results ?? [])
+    .map((doc) => (doc?.id === null || doc?.id === undefined ? '' : String(doc.id)))
+    .filter(Boolean);
+  return { ids, total: Number(result.total ?? ids.length) };
+}
+
+/**
  * Indexing tasks Meilisearch accepted and then failed since `since` — a
  * document it could not index, or an embedder call OpenAI refused. Nothing
  * else notices these: addDocuments callers that do not wait for the task, and

@@ -147,6 +147,8 @@ A message's search document is kept current by marking and sweeping. Any handler
 
 The same 15-minute cron that recovers enrichment also sweeps up to 200 such rows. Its log events are `search_drift_swept` (with `selected`, `indexed` and `failed` counts — check `failed`, not just the presence of the line), `search_drift_sweep_failed`, and `search_drift_sweep_misconfigured`. A non-zero `failed` also raises a handled exception in Sentry under the `search_drift_sweep` operation.
 
+Each tick also lists up to 200 message ids from Meilisearch (the document and task ticks list up to 25) and deletes any whose database row is already gone. Soft-deleted mail still has a row, so its search document stays. The log event is `search_orphans_swept` with `examined` and `deleted` counts; a failed pass is `search_orphans_sweep_failed`. A lookup that cannot confirm a row is gone leaves the index unchanged.
+
 Two workflows back this up: `search-drift-repair.yml` reindexes drifted rows from CI, and `search-reindex.yml` rebuilds an index from scratch. The workflow drains oldest-first while the in-Worker sweep takes newest-first, so recent mail becomes searchable quickly and a large backlog still drains from the tail.
 
 ### Search health

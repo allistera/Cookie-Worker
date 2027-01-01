@@ -117,6 +117,12 @@ row/child versions must still match. One failed target does not block the other.
 This cron has its own subrequest budget, separate from the existing inbound
 enrichment and message-search cron.
 
+After reindexing, each tick also lists a bounded page of Meilisearch ids
+(25 documents or tasks, 200 messages on the 15-minute sweep) and deletes
+documents whose database rows are already gone. A row that still exists is
+kept, including soft-deleted mail. Track `search_orphans_swept` and
+`search_orphans_sweep_failed`.
+
 While waiting for an accepted Meilisearch write, transient gateway or transport
 failures retry the status lookup for the same task within the existing
 20-second polling deadline. This includes Cloudflare's plain-text gateway
