@@ -724,6 +724,13 @@ export async function updateDocument(sql, userId, body, deps, env = {}, options 
       );
     values.tabs = tabs;
     options.onNormalizedTabs?.(tabs);
+    // `blocks` mirrors the first tab, and is worked out here rather than taken
+    // from the client. Without tabs, the blocks sent are the whole body.
+    const mainTab = primaryTab(tabs);
+    if (mainTab) {
+      values.blocks = mainTab.blocks;
+      options.onNormalizedBlocks?.(mainTab.blocks);
+    }
   }
   if (Object.hasOwn(body, 'tags')) {
     const tags = normalizeDocumentTags(body.tags);

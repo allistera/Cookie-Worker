@@ -11,6 +11,14 @@ import { date, id, nextCursor, object, timestamp } from './common.js';
 /** Editor blocks: the editor's own format, which the Worker sanitises but does not define. */
 const blocks = z.array(object({}));
 
+/**
+ * A document's tabs in order; empty for a document without tabs, whose
+ * `blocks` are its whole body. With tabs, `blocks` is the first root tab's.
+ */
+const tabs = z.array(
+  object({ id: z.string(), parentId: z.string().nullable(), title: z.string(), blocks }),
+);
+
 const property = object({
   id: z.string(),
   name: z.string(),
@@ -55,8 +63,8 @@ export const documentsWorkspace = object({
   documents: z.array(documentSummary),
 });
 
-/** GET /documents?id= — one document with its blocks. */
-export const documentDetail = object({ document: fullDocument });
+/** GET /documents?id= — one document with its blocks and tabs. */
+export const documentDetail = object({ document: object({ ...fullDocument.shape, tabs }) });
 
 /** GET /documents?view=page — newest first, 100 a page. */
 export const documentsPage = object({ documents: z.array(documentSummary), nextCursor });
@@ -96,7 +104,10 @@ export const documentUpdateRequest = object({
   emoji: z.string().optional(),
   starred: z.boolean().optional(),
   folderId: id.nullable().optional(),
+  // With tabs, the Worker works `blocks` out from them and ignores any sent.
+  // Blocks alone replace the first tab.
   blocks: blocks.optional(),
+  tabs: tabs.optional(),
   tags: z.array(z.string()).optional(),
   properties: z.array(property).optional(),
   color: color.optional(),
@@ -119,14 +130,18 @@ const versionFields = {
 /** GET /documents/versions?document= — newest first, without blocks. */
 export const documentVersionsList = object({ versions: z.array(object(versionFields)) });
 
-/** GET /documents/versions?id= — one version with its blocks. */
-export const documentVersionDetail = object({ version: object({ ...versionFields, blocks }) });
+/** GET /documents/versions?id= — one version with its blocks and tabs. */
+export const documentVersionDetail = object({
+  version: object({ ...versionFields, blocks, tabs }),
+});
 
 /** POST /documents/versions (201) and PATCH /documents/versions. */
 export const documentVersionSaved = object({ version: object(versionFields) });
 
-/** POST /documents/versions/restore — the document as restored, with its blocks. */
-export const documentVersionRestored = object({ document: fullDocument });
+/** POST /documents/versions/restore — the document as restored, with its blocks and tabs. */
+export const documentVersionRestored = object({
+  document: object({ ...fullDocument.shape, tabs }),
+});
 
 /** GET /documents/related?document= — ranked suggestions, without document bodies. */
 export const relatedDocuments = object({

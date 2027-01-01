@@ -649,6 +649,58 @@ describe('PATCH /documents', () => {
     expect(setArgument(sql).tabs).toEqual({ __json: [] });
   });
 
+  describe('works blocks out from the tabs it is sent', () => {
+    const first = [{ type: 'paragraph', data: { text: 'First tab' } }];
+    const child = { id: 'child', parentId: 'main', title: 'Child', blocks: [] };
+    const root = { id: 'main', parentId: null, title: 'Main', blocks: first };
+    const stored = { ...unchangedSession, tabs: [] };
+
+    it.each([
+      ['other blocks', { blocks: [{ type: 'paragraph', data: { text: 'Stale copy' } }] }],
+      ['no blocks', {}],
+    ])('with %s beside them', async (_name, sent) => {
+      const sql = createMockSql([[stored], [{ id: DOC_ID, title: 'Notes', folder_id: null }]]);
+      /** @type {any} */
+      let reported;
+      const response = await updateDocument(
+        sql,
+        USER_ID,
+        // The child is listed first: the root is found by its parent, not its place.
+        { id: DOC_ID, ...sent, tabs: [child, root] },
+        deps(),
+        {},
+        { onNormalizedBlocks: (blocks) => (reported = blocks) },
+      );
+
+      expect(response.status).toBe(200);
+      expect(setArgument(sql).blocks).toEqual({ __json: first });
+      expect(setArgument(sql).tabs).toEqual({ __json: [child, root] });
+      // What a version restore answers with.
+      expect(reported).toEqual(first);
+    });
+
+    it('takes the blocks as the body when the tabs are empty', async () => {
+      const sql = createMockSql([
+        [{ ...stored, tabs: [root] }],
+        [{ id: DOC_ID, title: 'Notes', folder_id: null }],
+      ]);
+      const blocks = [{ type: 'paragraph', data: { text: 'From before tabs' } }];
+      await updateDocument(sql, USER_ID, { id: DOC_ID, blocks, tabs: [] }, deps());
+      expect(setArgument(sql).blocks).toEqual({ __json: blocks });
+      expect(setArgument(sql).tabs).toEqual({ __json: [] });
+    });
+
+    it('still refuses malformed blocks', async () => {
+      const response = await updateDocument(
+        createMockSql([]),
+        USER_ID,
+        { id: DOC_ID, blocks: 'nope', tabs: [root] },
+        deps(),
+      );
+      expect(response.status).toBe(400);
+    });
+  });
+
   it('answers with the version the write replaced', async () => {
     const previous = '2026-08-10T10:00:00.123Z';
     const next = '2026-08-10T11:00:00.456Z';
