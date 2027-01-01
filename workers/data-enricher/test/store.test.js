@@ -5,6 +5,7 @@ import {
   lookupUserId,
   storeDigest,
   storeNews,
+  storePicks,
 } from '../src/store.js';
 
 function mockSql(rows = []) {
@@ -128,6 +129,23 @@ describe('storeNews', () => {
     });
     expect(sql.calls[2].text).toContain('DELETE FROM summaries');
     expect(sql.calls[2].values).toEqual(expect.arrayContaining(['user-1', 'daily_news', 'news-2']));
+  });
+});
+
+describe('storePicks', () => {
+  test('replaces the last picks', async () => {
+    const sql = mockSql([{ id: 'picks-2' }]);
+    const items = [{ title: 'T', url: 'https://a.example', description: 'D', meta: 'M' }];
+
+    await expect(storePicks(sql, 'user-1', items, 'gpt-6-luna')).resolves.toBe('picks-2');
+
+    expect(sql.calls[1].text).toContain('INSERT INTO summaries');
+    expect(sql.calls[1].values).toEqual(expect.arrayContaining(['user-1', 'news_picks']));
+    expect(sql.calls[1].values).toContainEqual({
+      __pgJson: { items, prompt_version: 'news-picks-v1' },
+    });
+    expect(sql.calls[2].text).toContain('DELETE FROM summaries');
+    expect(sql.calls[2].values).toEqual(['user-1', 'news_picks', 'picks-2']);
   });
 });
 

@@ -2,6 +2,10 @@ import { DIGEST_KIND, DIGEST_PROMPT_VERSION, TRIAGE_POLICY_SOURCE } from './dige
 import { NEWS_KIND, NEWS_PROMPT_VERSION } from './news.js';
 import { normalizeEnrichmentSettings } from '../../../shared/enrichmentSettings.js';
 
+// Shown by cookie-web-tasks' GET /tasks.
+const PICKS_KIND = 'news_picks';
+const PICKS_PROMPT_VERSION = 'news-picks-v1';
+
 /** @typedef {import('postgres').Sql | import('postgres').TransactionSql} SqlClient */
 
 // Every jsonb write below uses sql.json(value), never JSON.stringify(value)
@@ -123,6 +127,22 @@ export async function storeNews(sql, userId, news, model) {
   return replaceSingletonSummary(sql, userId, NEWS_KIND, '', model, {
     sections: news.sections,
     prompt_version: NEWS_PROMPT_VERSION,
+  });
+}
+
+/**
+ * An empty list is stored too: the day's run found nothing worth picking, and
+ * yesterday's stories must not stand in for it.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {import('./pick-sources.js').Story[]} items
+ * @param {string | null} [model]
+ */
+export async function storePicks(sql, userId, items, model) {
+  return replaceSingletonSummary(sql, userId, PICKS_KIND, '', model, {
+    items,
+    prompt_version: PICKS_PROMPT_VERSION,
   });
 }
 

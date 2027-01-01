@@ -4,6 +4,7 @@ import { DIGEST_TIMEOUT_MS } from '../../data-enricher/src/digest.js';
 import { NEWS_TIMEOUT_MS } from '../../data-enricher/src/news.js';
 import {
   EnricherNotConfiguredError,
+  postNewsPicksRefresh,
   postRefresh,
   TIMEOUT_MS,
   triggerDigestRebuild,
@@ -56,7 +57,7 @@ describe('triggerDigestRebuild', () => {
   });
 
   it('throws when the Worker rejects the trigger', async () => {
-    enricherFetch.mockResolvedValue({ ok: false, status: 401 });
+    enricherFetch.mockResolvedValue(new Response(null, { status: 401 }));
     await expect(triggerDigestRebuild(ENRICHER, TOKEN)).rejects.toThrow('Enricher responded 401');
   });
 });
@@ -77,7 +78,7 @@ describe('postRefresh', () => {
   });
 
   it('returns 502 when the Worker fails', async () => {
-    enricherFetch.mockResolvedValue({ ok: false, status: 500 });
+    enricherFetch.mockResolvedValue(new Response(null, { status: 500 }));
     const sql = createMockSql([[{ allowed: true }]]);
     const response = await postRefresh(sql, USER_ID, ENRICHER, TOKEN);
     expect(response.status).toBe(502);
@@ -96,5 +97,51 @@ describe('postRefresh', () => {
     const response = await postRefresh(sql, USER_ID, ENRICHER, TOKEN);
     expect(response.status).toBe(429);
     expect(enricherFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('postNewsPicksRefresh', () => {
+  const allowed = () => createMockSql([[{ allowed: true }]]);
+
+  it('runs the picks and reports what they found', async () => {
+    enricherFetch.mockResolvedValue(
+      Response.json({ status: 'ok', phase: 'news_picks', stories: 8, failedSources: ['LWN'] }),
+    );
+    const response = await postNewsPicksRefresh(allowed(), USER_ID, ENRICHER, TOKEN);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ stories: 8, failedSources: ['LWN'] });
+    const [url, init] = enricherFetch.mock.calls[0];
+    expect(url.toString()).toBe('https://data-enricher/run?phase=news_picks');
+    expect(init.headers.Authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it.each(['sources', 'scoring'])('passes the reason on: %s', async (reason) => {
+    enricherFetch.mockResolvedValue(Response.json({ status: 'failed', reason }, { status: 500 }));
+    const response = await postNewsPicksRefresh(allowed(), USER_ID, ENRICHER, TOKEN);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'Failed to refresh', reason });
+  });
+
+  it.each([
+    ['a page that is not JSON', () => new Response('<h1>1101</h1>', { status: 500 })],
+    ['a reason it does not know', () => Response.json({ reason: 'x' }, { status: 500 })],
+  ])('calls the reason unknown for %s', async (_label, reply) => {
+    enricherFetch.mockResolvedValue(reply());
+    const response = await postNewsPicksRefresh(allowed(), USER_ID, ENRICHER, TOKEN);
+    expect(response.status).toBe(502);
+    expect((await response.json()).reason).toBe('unknown');
+  });
+
+  it('shares the refresh rate limit', async () => {
+    const sql = createMockSql([[{ allowed: false }]]);
+    const response = await postNewsPicksRefresh(sql, USER_ID, ENRICHER, TOKEN);
+    expect(response.status).toBe(429);
+    expect(sql.calls[0].values).toEqual(expect.arrayContaining([USER_ID, 'enricher']));
+    expect(enricherFetch).not.toHaveBeenCalled();
+  });
+
+  it('returns 501 when no enricher is wired up', async () => {
+    const response = await postNewsPicksRefresh(allowed(), USER_ID, undefined, undefined);
+    expect(response.status).toBe(501);
   });
 });

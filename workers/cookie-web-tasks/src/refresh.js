@@ -22,8 +22,20 @@ export class EnricherNotConfiguredError extends Error {
   }
 }
 
-// Ask the data-enricher Worker to rebuild both AI Today cards — mail triage
-// and the news round-up — and nothing else. The call goes over a service
+// The steps of a news picks run that can fail on their own; any other failure
+// is 'unknown'.
+const PICKS_FAILURES = ['sources', 'scoring'];
+
+class EnricherError extends Error {
+  /** @param {number} status @param {unknown} reason */
+  constructor(status, reason) {
+    super(`Enricher responded ${status}`);
+    this.name = 'EnricherError';
+    this.reason = reason;
+  }
+}
+
+// Start a data-enricher run and wait for it. The call goes over a service
 // binding, so it never touches the public internet; the hostname below is
 // only an addressing formality the binding requires. The token still rides
 // along because /run also answers on data-enricher's public workers.dev URL
@@ -32,37 +44,48 @@ export class EnricherNotConfiguredError extends Error {
 /**
  * @param {Fetcher | undefined} enricher
  * @param {string | undefined} token
- * @param {{scheduled?: boolean}} [options] `scheduled` keeps a news round-up
- *   already built today instead of building another.
+ * @param {Record<string, string>} query
+ * @returns {Promise<Response>}
  */
-export async function triggerDigestRebuild(enricher, token, options = {}) {
+async function runEnricher(enricher, token, query) {
   if (!enricher || !token) throw new EnricherNotConfiguredError();
-
-  const url = new URL('https://data-enricher/run');
-  url.searchParams.set('phase', 'today');
-  if (options.scheduled) url.searchParams.set('scheduled', '1');
-  const response = await enricher.fetch(url.toString(), {
+  const response = await enricher.fetch(`https://data-enricher/run?${new URLSearchParams(query)}`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!response.ok) {
-    throw new Error(`Enricher responded ${response.status}`);
+    const body = await response.json().catch(() => null);
+    throw new EnricherError(response.status, body?.reason);
   }
+  return response;
 }
 
-// POST /tasks/refresh — rebuild AI Today's triage now instead of waiting for
-// the next scheduled run. The AI Today automation's own runs come through
-// here too, with ?scheduled=1. Returns 200 once it has been written, so the
-// caller can re-read /tasks and see the new priority groups.
 /**
+ * Rebuild both AI Today cards, mail triage and the news round-up, and nothing
+ * else.
+ *
+ * @param {Fetcher | undefined} enricher
+ * @param {string | undefined} token
+ * @param {{scheduled?: boolean}} [options] `scheduled` keeps a news round-up
+ *   already built today instead of building another.
+ */
+export async function triggerDigestRebuild(enricher, token, options = {}) {
+  await runEnricher(enricher, token, {
+    phase: 'today',
+    ...(options.scheduled && { scheduled: '1' }),
+  });
+}
+
+/**
+ * Answers a refresh request: one quota covers every kind of run.
+ *
  * @param {import('postgres').Sql} sql
  * @param {string} userId
- * @param {Fetcher | undefined} enricher
- * @param {string | undefined} triggerToken
- * @param {{scheduled?: boolean}} [options]
+ * @param {() => Promise<object>} run Resolves to the response body.
+ * @param {(error: unknown) => object} [failureDetails] Added to a failed run's body.
  */
-export async function postRefresh(sql, userId, enricher, triggerToken, options = {}) {
+async function answerRefresh(sql, userId, run, failureDetails = () => ({})) {
   let allowed;
   try {
     allowed = await allowRequest(sql, userId, 'enricher', RATE_LIMIT);
@@ -80,8 +103,7 @@ export async function postRefresh(sql, userId, enricher, triggerToken, options =
   }
 
   try {
-    await triggerDigestRebuild(enricher, triggerToken, options);
-    return Response.json({ ok: true });
+    return Response.json(await run());
   } catch (err) {
     if (err instanceof EnricherNotConfiguredError) {
       // A deployment without the Worker wired up should say so plainly rather
@@ -94,6 +116,49 @@ export async function postRefresh(sql, userId, enricher, triggerToken, options =
     console.log(
       JSON.stringify({ event: 'refresh_failed', message: /** @type {Error} */ (err).message }),
     );
-    return Response.json({ error: 'Failed to refresh' }, { status: 502 });
+    return Response.json({ error: 'Failed to refresh', ...failureDetails(err) }, { status: 502 });
   }
+}
+
+// POST /tasks/refresh — rebuild AI Today's triage now instead of waiting for
+// the next scheduled run. The AI Today automation's own runs come through
+// here too, with ?scheduled=1. Returns 200 once it has been written, so the
+// caller can re-read /tasks and see the new priority groups.
+/**
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {Fetcher | undefined} enricher
+ * @param {string | undefined} triggerToken
+ * @param {{scheduled?: boolean}} [options]
+ */
+export async function postRefresh(sql, userId, enricher, triggerToken, options = {}) {
+  return answerRefresh(sql, userId, async () => {
+    await triggerDigestRebuild(enricher, triggerToken, options);
+    return { ok: true };
+  });
+}
+
+/**
+ * POST /tasks/news-picks/refresh — build today's news picks. A failure names
+ * the step that failed, for the News Picks automation's activity.
+ *
+ * @param {import('postgres').Sql} sql
+ * @param {string} userId
+ * @param {Fetcher | undefined} enricher
+ * @param {string | undefined} triggerToken
+ */
+export async function postNewsPicksRefresh(sql, userId, enricher, triggerToken) {
+  return answerRefresh(
+    sql,
+    userId,
+    async () => {
+      const response = await runEnricher(enricher, triggerToken, { phase: 'news_picks' });
+      const { stories, failedSources } = /** @type {any} */ (await response.json());
+      return { stories, failedSources };
+    },
+    (error) => {
+      const reason = error instanceof EnricherError ? String(error.reason) : '';
+      return { reason: PICKS_FAILURES.includes(reason) ? reason : 'unknown' };
+    },
+  );
 }

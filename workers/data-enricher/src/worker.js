@@ -8,6 +8,8 @@ import { retryWithBackoff } from '../../../shared/retry.js';
 import { isTransientDbError, retryWithFreshClient } from '../../../shared/transient-db.js';
 import { buildDigest, fetchDigestMessages } from './digest.js';
 import { buildNews } from './news.js';
+import { PicksError } from './pick-sources.js';
+import { buildPicks } from './picks.js';
 import { captureHandledException, createSentryOptions, redact, tagTrigger } from './sentry.js';
 import {
   fetchEnrichmentSettings,
@@ -17,6 +19,7 @@ import {
   lookupUserId,
   storeDigest,
   storeNews,
+  storePicks,
 } from './store.js';
 
 import { scanCommitments } from '../../../shared/commitments.js';
@@ -233,6 +236,29 @@ async function runTodayRefresh(env, options = {}) {
   return runPhases(env, [buildDailyTriage, buildNewsPhase, updateCommitments], options);
 }
 
+/**
+ * Builds and stores the news picks, and nothing else. Its schedule is the News
+ * Picks automation.
+ *
+ * @param {import('./sentry.js').EnricherEnv} env
+ */
+async function runNewsPicks(env) {
+  const apiKey = env.OPENAI_API_KEY;
+  if (!apiKey) throw new Error('OPENAI_API_KEY is not configured');
+  const { userId, model, interests } = await withFreshClient(env, async (sql) => {
+    const userId = await lookupUserId(sql, env.OWNER_EMAIL);
+    const { model } = await fetchEnrichmentSettings(sql, userId, env.AI_MODEL);
+    const interests = (await fetchInterests(sql, userId)).filter((i) => typeof i === 'string');
+    return { userId, model, interests };
+  });
+  const { items, failed } = await buildPicks({ interests, apiKey, model, now: new Date() });
+  await withFreshClient(env, (sql) => storePicks(sql, userId, items, model));
+  console.log(
+    JSON.stringify({ event: 'picks_built', stories: items.length, failed_sources: failed }),
+  );
+  return { stories: items.length, failedSources: failed };
+}
+
 const worker = {
   /**
    * The one way a run starts: POST /run with
@@ -241,6 +267,7 @@ const worker = {
    * cookie-web-automations, whose runs arrive here through cookie-web-tasks
    * as `?phase=today&scheduled=1`, beside the page's own refresh button.
    * When no phase is specified, triage, news and commitment tracking all run.
+   * `?phase=news_picks` runs the news picks alone, for their own automation.
    * The today/digest aliases and response phase names remain compatible with
    * deployed callers.
    *
@@ -273,13 +300,14 @@ const worker = {
     const runners = {
       digest: runDigestOnly,
       today: () => runTodayRefresh(env, { keepTodaysNews: scheduled }),
+      news_picks: runNewsPicks,
     };
     if (phase !== null && !Object.hasOwn(runners, phase)) {
       return Response.json({ status: 'failed', error: 'unknown phase' }, { status: 400 });
     }
     try {
-      await (phase === null ? runEnrichment(env) : runners[phase](env));
-      return Response.json({ status: 'ok', phase: phase ?? 'all' });
+      const result = await (phase === null ? runEnrichment(env) : runners[phase](env));
+      return Response.json({ status: 'ok', phase: phase ?? 'all', ...result });
     } catch (error) {
       // Body stays generic: nested errors may carry connection details.
       console.log(
@@ -295,7 +323,12 @@ const worker = {
       if (!(error instanceof AggregateError)) {
         captureHandledException('http_run', error, env, { phase: phase ?? 'all' });
       }
-      return Response.json({ status: 'failed' }, { status: 500 });
+      // The automation's activity tells its owner which step failed.
+      const reason = error instanceof PicksError ? error.reason : 'unknown';
+      return Response.json(
+        { status: 'failed', ...(phase === 'news_picks' && { reason }) },
+        { status: 500 },
+      );
     }
   },
 };

@@ -28,6 +28,9 @@ vi.mock('../src/news.js', () => ({
   NEWS_KIND: 'daily_news',
   NEWS_PROMPT_VERSION: 'daily-news-v1',
 }));
+vi.mock('../src/picks.js', () => ({
+  buildPicks: vi.fn(async () => ({ items: [{ title: 'T' }], failed: ['GitHub Blog'] })),
+}));
 vi.mock('../src/store.js', () => ({
   lookupUserId: vi.fn(async () => 'user-1'),
   fetchEnrichmentSettings: vi.fn(async () => ({
@@ -43,6 +46,7 @@ vi.mock('../src/store.js', () => ({
   })),
   storeDigest: vi.fn(async () => 'digest-1'),
   storeNews: vi.fn(async () => 'news-1'),
+  storePicks: vi.fn(async () => 'picks-1'),
   fetchInterests: vi.fn(async () => []),
   fetchGithubPersonalisation: vi.fn(async () => false),
   hasNewsForUkToday: vi.fn(async () => false),
@@ -52,12 +56,15 @@ import worker, { runDigestOnly } from '../src/worker.js';
 import { scanCommitments } from '../../../shared/commitments.js';
 import { buildDigest } from '../src/digest.js';
 import { buildNews } from '../src/news.js';
+import { PicksError } from '../src/pick-sources.js';
+import { buildPicks } from '../src/picks.js';
 import {
   fetchInterests,
   hasNewsForUkToday,
   lookupUserId,
   storeDigest,
   storeNews,
+  storePicks,
 } from '../src/store.js';
 
 const TOKEN = 'test-trigger-token';
@@ -234,6 +241,68 @@ describe('POST /run phase routing', () => {
     expect(storeDigest).not.toHaveBeenCalled();
     expect(storeNews).toHaveBeenCalled();
   });
+});
+
+describe('news picks', () => {
+  test('runs news picks alone', async () => {
+    vi.mocked(fetchInterests).mockResolvedValueOnce(['Rust', /** @type {any} */ (7)]);
+
+    const response = await run('?phase=news_picks');
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      status: 'ok',
+      phase: 'news_picks',
+      stories: 1,
+      failedSources: ['GitHub Blog'],
+    });
+    expect(buildPicks).toHaveBeenCalledWith({
+      interests: ['Rust'],
+      apiKey: 'key',
+      model: 'gpt-6-luna',
+      now: expect.any(Date),
+    });
+    expect(storePicks).toHaveBeenCalledWith(
+      expect.anything(),
+      'user-1',
+      [{ title: 'T' }],
+      'gpt-6-luna',
+    );
+    expect(buildDigest).not.toHaveBeenCalled();
+    expect(buildNews).not.toHaveBeenCalled();
+    expect(scanCommitments).not.toHaveBeenCalled();
+  });
+
+  test('stores an empty list when nothing was worth picking', async () => {
+    vi.mocked(buildPicks).mockResolvedValueOnce({ items: [], failed: [] });
+
+    const response = await run('?phase=news_picks');
+
+    await expect(response.json()).resolves.toMatchObject({ status: 'ok', stories: 0 });
+    expect(storePicks).toHaveBeenCalledWith(expect.anything(), 'user-1', [], 'gpt-6-luna');
+  });
+
+  test.each([
+    [new PicksError('sources'), 'sources'],
+    [new PicksError('scoring', new Error('key sk-secret refused')), 'scoring'],
+    [new Error('postgres://user:secret@host failed'), 'unknown'],
+  ])('says which step failed without the error’s own text', async (error, reason) => {
+    vi.mocked(buildPicks).mockRejectedValueOnce(error);
+
+    const response = await run('?phase=news_picks');
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ status: 'failed', reason });
+    expect(storePicks).not.toHaveBeenCalled();
+  });
+
+  test.each(['', '?phase=today', '?phase=today&scheduled=1', '?phase=digest'])(
+    'a run of "%s" never builds picks',
+    async (query) => {
+      await run(query);
+      expect(buildPicks).not.toHaveBeenCalled();
+    },
+  );
 });
 
 // The schedule is the AI Today automation in cookie-web-automations; its
