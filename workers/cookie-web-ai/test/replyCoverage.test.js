@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { handleReplyCoverage, unansweredQuestions } from '../src/replyCoverage.js';
 
@@ -117,6 +118,7 @@ describe('handleReplyCoverage', () => {
       q('Please send the signed copy by Friday.'),
     ]);
     const response = await handleReplyCoverage(stubSql(), USER_ID, body(), ENV);
+    await expectContractResponse('ai.replyCoverage', response);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       unanswered: ['Please send the signed copy by Friday.'],

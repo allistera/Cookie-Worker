@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { encryptToken } from '../../../shared/token-crypto.js';
 import { deliverAutomationPushes, handlePushEvent, sendPushNotification } from '../src/push.js';
@@ -62,6 +63,7 @@ describe('sendPushNotification', () => {
       { ntfy: { baseUrl: 'https://ntfy.example.com', tokenKey: TOKEN_KEY }, env, fetchImpl },
     );
 
+    await expectContractResponse('push', response);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       sent: true,
@@ -180,6 +182,7 @@ describe('handlePushEvent and deliverAutomationPushes', () => {
     ]);
 
     const claimed = await handlePushEvent(sql, USER_ID, { action: 'claim', eventId: EVENT_ID });
+    await expectContractResponse('pushEvent', claimed);
     expect(claimed.status).toBe(200);
     expect(await claimed.json()).toEqual({
       eventId: EVENT_ID,

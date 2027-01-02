@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { encryptToken } from '../src/googleAuth.js';
@@ -69,6 +70,7 @@ describe('getGoogleStatus', () => {
       env,
       { fetchImpl },
     );
+    await expectContractResponse('googleCalendar.status', response);
     const body = await response.json();
     expect(body).toMatchObject({
       configured: true,
@@ -141,6 +143,7 @@ describe('authorizeGoogle', () => {
       requestUrl,
       env,
     );
+    await expectContractResponse('googleCalendar.connect', response);
     expect(response.status).toBe(200);
     const url = new URL((await response.json()).url);
     expect(url.searchParams.get('redirect_uri')).toBe(
@@ -305,6 +308,7 @@ describe('finishGoogleAuthorization', () => {
     ]);
     const fetchImpl = exchangeThenList(listOf([WORK, SHARED, PRIMARY]));
     const response = await finishGoogleAuthorization(sql, USER_ID, body, env, { fetchImpl });
+    await expectContractResponse('googleCalendar.connect', response);
     expect(await response.json()).toEqual({ connected: true, selectedAll: true });
     expect(sql.calls[3].text).toContain('selected_calendars');
     expect(sql.calls[3].values[0]).toEqual([PRIMARY, WORK, SHARED]);
@@ -366,6 +370,7 @@ describe('updateGoogleSelection', () => {
       env,
       { fetchImpl: list() },
     );
+    await expectContractResponse('googleCalendar.update', response);
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.calendars.map((calendar) => [calendar.id, calendar.selected])).toEqual([
@@ -440,6 +445,7 @@ describe('disconnectGoogle', () => {
     const sql = createMockSql([[await connectionRow()], []]);
     const fetchImpl = vi.fn(async () => new Response(null, { status: 200 }));
     const response = await disconnectGoogle(sql, USER_ID, env, { fetchImpl });
+    await expectContractResponse('googleCalendar.delete', response);
     expect(await response.json()).toEqual({ ok: true });
     expect(sql.calls[1].text).toContain('DELETE FROM google_calendar_connections');
     expect((await disconnectGoogle(createMockSql(), USER_ID, {})).status).toBe(503);
@@ -455,6 +461,7 @@ describe('updateGoogleCalendarColor', () => {
       { calendarId: WORK.id, color: '#D15C4E' },
       env,
     );
+    await expectContractResponse('googleCalendar.update', response);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       calendar: { id: WORK.id, color: '#d15c4e', googleColor: '#4285f4' },

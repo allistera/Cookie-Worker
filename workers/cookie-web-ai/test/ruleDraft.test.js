@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { afterEach, expect, test, vi } from 'vitest';
 import { handleRuleDraft } from '../src/ruleDraft.js';
 import { RULE_ACTION_TYPES } from '../../../shared/ruleActions.js';
@@ -48,6 +49,7 @@ test('returns an unsaved validated draft using only owned user labels', async ()
     { instruction: 'Tag bills Finance' },
     env,
   );
+  await expectContractResponse('ai.ruleDraft', response);
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ draft: expected, model: expect.any(String) });
   expect(sql).toHaveBeenCalledTimes(2);

@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   DOCUMENT_CHAT_MODEL,
@@ -170,6 +171,7 @@ describe('document AI handler', () => {
       },
       ENV,
     );
+    await expectContractResponse('ai.documentChat', response);
     expect(response.status).toBe(200);
     expect((await response.json()).model).toBe(DOCUMENT_CHAT_MODEL);
     const payload = JSON.parse(/** @type {string} */ (fetchMock.mock.calls[0]?.[1]?.body));

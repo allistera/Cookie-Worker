@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../../shared/test/contracts.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createMockSql } from '../helpers.js';
 import {
@@ -24,8 +25,8 @@ const ROW = {
   mime_type: 'application/pdf',
   size_bytes: 10,
   object_key: `${USER}/${FILE_ID}`,
-  created_at: 't0',
-  updated_at: 't0',
+  created_at: '2026-01-01T00:00:00.000Z',
+  updated_at: '2026-01-01T00:00:00.000Z',
 };
 const PUBLIC_ROW = (({ object_key: _key, ...rest }) => rest)(ROW);
 // What a handler answers with for PUBLIC_ROW: a file that came from no email.
@@ -249,6 +250,7 @@ describe('uploadFile', () => {
     const env = { FILES: r2() };
     const sql = createMockSql([[], [PUBLIC_ROW]]);
     const response = await uploadFile(uploadRequest(), sql, USER, env, allow);
+    await expectContractResponse('files.upload', response);
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ file: PUBLIC_FILE });
     expect(env.FILES.put).toHaveBeenCalledWith(
@@ -499,6 +501,7 @@ describe('uploadFile', () => {
 describe('getFile', () => {
   it('returns the row', async () => {
     const response = await getFile(createMockSql([[PUBLIC_ROW]]), USER, FILE_ID);
+    await expectContractResponse('files.get', response);
     expect(await response.json()).toEqual({ file: PUBLIC_FILE });
   });
   it('404s for a missing or foreign id', async () => {
@@ -657,6 +660,7 @@ describe('updateFile', () => {
     const response = await updateFile(createMockSql([[PUBLIC_ROW]]), USER, FILE_ID, {
       folder: null,
     });
+    await expectContractResponse('files.update', response);
     expect(response.status).toBe(200);
   });
   it('refuses a foreign folder', async () => {

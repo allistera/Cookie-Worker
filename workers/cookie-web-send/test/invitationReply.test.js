@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { describe, expect, it, vi } from 'vitest';
 import { DeliveryError } from '../src/deliveryLedger.js';
 import {
@@ -18,7 +19,7 @@ const NONE_WAITING = [[], []];
 /** The queries other than those. @param {any} sql */
 const asked = (sql) =>
   sql.calls.filter((/** @type {any} */ { text }) => !text.includes('outbound_deliveries'));
-const EVENT = { id: 'event-1', date: '2026-12-01' };
+const EVENT = { id: '33333333-3333-4333-8333-333333333333', date: '2026-12-01' };
 
 /** @param {Record<string, unknown>} [overrides] */
 function invitation(overrides = {}) {
@@ -291,6 +292,7 @@ describe('POST /send/invitation-reply', () => {
       now: () => NOW,
     });
 
+    await expectContractResponse('send.invitationReply', response);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       invitation: {

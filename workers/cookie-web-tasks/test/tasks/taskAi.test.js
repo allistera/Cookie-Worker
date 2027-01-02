@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../../shared/test/contracts.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { allowRequestMock } = vi.hoisted(() => ({ allowRequestMock: vi.fn() }));
@@ -154,6 +155,7 @@ describe('POST /task-items/interpret', () => {
       { generator, now: () => new Date('2026-09-05T12:00:00.000Z') },
     );
 
+    await expectContractResponse('taskItems.interpret', response);
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
       draft: {

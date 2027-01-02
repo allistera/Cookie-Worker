@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { describe, expect, test, vi } from 'vitest';
 import { decryptToken, encryptToken } from '../../../shared/token-crypto.js';
 import {
@@ -42,6 +43,7 @@ describe('getConnection', () => {
     const response = await getConnection(createMockSql([[]]), USER, 'todoist', ENV, NOW, request);
 
     expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expectContractResponse('mcpConnections.get', response);
     expect(await response.json()).toEqual({
       connection: {
         server: 'todoist',
@@ -198,6 +200,7 @@ describe('startOauth', () => {
 
     const response = await startOauth(sql, USER, { server: 'todoist' }, ENV, NOW, report, request);
 
+    await expectContractResponse('mcpConnections.oauth.start', response);
     const url = new URL((await response.json()).authorizationUrl);
     expect(url.origin + url.pathname).toBe('https://todoist.com/oauth/authorize');
     expect(url.searchParams.get('client_id')).toBe('client-1');
@@ -253,6 +256,7 @@ describe('finishOauth', () => {
 
     const response = await finishOauth(sql, USER, body, ENV, NOW, report, request);
 
+    await expectContractResponse('mcpConnections.oauth.finish', response);
     expect(await response.json()).toEqual({ server: 'todoist' });
     expect(sql.calls[0].text).toContain('FOR UPDATE');
     expect(sql.calls[0].text).toContain('SET pending = NULL, pending_state = NULL');
@@ -324,6 +328,7 @@ describe('saveToken', () => {
       request,
     );
 
+    await expectContractResponse('mcpConnections.save', response);
     const text = await response.text();
     expect(JSON.parse(text).connection).toMatchObject({
       auth: 'token',
@@ -371,6 +376,7 @@ describe('deleteConnection', () => {
     const sql = createMockSql();
     const response = await deleteConnection(sql, USER, { server: 'todoist' });
 
+    await expectContractResponse('mcpConnections.delete', response);
     expect(await response.json()).toEqual({ ok: true });
     expect(sql.calls[0].text).toContain('DELETE FROM mcp_connections');
     expect(sql.calls[0].values).toEqual([USER, 'todoist']);
@@ -483,6 +489,7 @@ describe('custom MCP servers', () => {
       request,
     );
 
+    await expectContractResponse('mcpConnections.custom.create', response);
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({
       connection: {
@@ -581,6 +588,7 @@ describe('custom MCP servers', () => {
 
     const sql = createMockSql([[], [{ id: 'mcp_12345678' }]]);
     const removed = await deleteCustomServer(sql, USER, { server: 'mcp_12345678' });
+    await expectContractResponse('mcpConnections.custom.delete', removed);
     expect(removed.status).toBe(200);
     expect(await removed.json()).toEqual({ ok: true });
     expect(sql.calls[0].text).toContain('DELETE FROM mcp_connections');

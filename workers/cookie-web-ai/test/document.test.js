@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { handleDocument, inlineHtml, markdownToBlocks } from '../src/document.js';
 
@@ -149,6 +150,7 @@ describe('handleDocument', () => {
       ENV,
     );
 
+    await expectContractResponse('ai.document', response);
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.document.title).toBe('Kitchen plan');

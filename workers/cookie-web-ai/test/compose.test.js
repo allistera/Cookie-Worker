@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { generateDraft, handleCompose } from '../src/compose.js';
 
@@ -72,6 +73,7 @@ describe('handleCompose draft', () => {
       ENV,
     );
 
+    await expectContractResponse('ai.compose', response);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       draft: { subject: 'Re: Kitchen', text: 'Sounds good.' },

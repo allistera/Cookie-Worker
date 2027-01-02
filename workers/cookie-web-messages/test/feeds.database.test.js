@@ -1,3 +1,4 @@
+import { expectContract, expectContractResponse } from '../../../shared/test/contracts.js';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMigratedDatabase, hasTestDatabase } from '../../../test/database/index.js';
@@ -8,6 +9,7 @@ import {
   listFeedItems,
   listFeeds,
   refreshDueFeeds,
+  updateFeed,
   updateFeedItem,
 } from '../src/feeds.js';
 
@@ -60,19 +62,26 @@ describe.skipIf(!hasTestDatabase())('RSS feeds on PostgreSQL', () => {
       { url: 'https://eng.example/feed.xml' },
       { fetchHttps },
     );
+    await expectContractResponse('messages.feeds.create', created);
     expect(created.status).toBe(201);
     const { feed } = await created.json();
+    await expectContractResponse(
+      'messages.feeds.update',
+      await updateFeed(sql, owner, { id: feed.id, title: 'Reading' }),
+    );
 
     expect((await (await listFeeds(sql, other)).json()).feeds).toHaveLength(0);
 
     const since = new Date(Date.now() - 3_600_000).toISOString();
     const listed = await (await listFeedItems(sql, owner, new URLSearchParams({ since }))).json();
+    expectContract('messages.feedItems', listed);
     expect(listed.items).toHaveLength(1);
     expect(listed.items[0].title).toBe("Today's post");
 
     const done = await (
       await updateFeedItem(sql, owner, { id: listed.items[0].id, isDone: true })
     ).json();
+    expectContract('messages.feedItems.update', done);
     expect(done.item.isDone).toBe(true);
     expect(done.item.isRead).toBe(true);
 

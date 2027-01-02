@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { stubPublicDns } from './helpers.js';
 
@@ -189,6 +190,7 @@ describe('routing', () => {
       env,
       ctx,
     );
+    await expectContractResponse('ntfy.update', response);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       enabled: true,
@@ -293,6 +295,7 @@ describe('routing', () => {
 
     const response = await worker.fetch(request('/ntfy/test', { method: 'POST' }), env, ctx);
 
+    await expectContractResponse('ntfy.test', response);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ sent: true });
     expect(ntfyFetch).toHaveBeenCalledWith('https://ntfy.sh/cookie-user-topic', expect.any(Object));
@@ -384,6 +387,8 @@ describe('routing', () => {
   });
 
   test('POST /ws-ticket issues a single-use hex ticket for the authenticated user', async () => {
+    const userId = crypto.randomUUID();
+    verifyAccessToken.mockResolvedValueOnce({ userId });
     const issueTicket = vi.fn(async () => true);
     const getByName = vi.fn(() => ({ issueTicket }));
     const response = await worker.fetch(
@@ -393,10 +398,10 @@ describe('routing', () => {
     );
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
-    const body = await response.json();
-    expect(body.userId).toBe('user-1');
+    const body = await expectContractResponse('wsTicket', response);
+    expect(body.userId).toBe(userId);
     expect(body.ticket).toMatch(/^[0-9a-f]{64}$/);
-    expect(getByName).toHaveBeenCalledWith('user-1');
+    expect(getByName).toHaveBeenCalledWith(userId);
     expect(issueTicket).toHaveBeenCalledWith(body.ticket);
   });
 

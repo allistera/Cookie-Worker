@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../../shared/test/contracts.js';
 import { describe, expect, it, vi } from 'vitest';
 import { encryptToken } from '../../../../shared/token-crypto.js';
 import {
@@ -164,6 +165,7 @@ describe('PUT /tasks/todoist', () => {
       fetchImpl: /** @type {any} */ (fetchImpl),
     });
 
+    await expectContractResponse('todoist.update', response);
     expect(response.status).toBe(200);
     expect(new URL(String(fetchImpl.mock.calls[0][0])).pathname).toBe('/api/v1/user');
     expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBe('Bearer abcdef123456');
@@ -267,7 +269,9 @@ describe('PUT /tasks/todoist', () => {
 describe('DELETE /tasks/todoist', () => {
   it('forgets the connection and 404s when there is none', async () => {
     const sql = createMockSql([[{ user_id: USER_ID }]]);
-    expect((await deleteTodoistSettings(sql, USER_ID)).status).toBe(200);
+    const response = await deleteTodoistSettings(sql, USER_ID);
+    expect(response.status).toBe(200);
+    await expectContractResponse('todoist.delete', response);
     expect(sql.calls[0].text).toContain('DELETE FROM todoist_connections');
     expect((await deleteTodoistSettings(createMockSql([[]]), USER_ID)).status).toBe(404);
   });
@@ -321,6 +325,7 @@ describe('POST /tasks/todoist/sync', () => {
       fetchImpl: /** @type {any} */ (fetchImpl),
     });
 
+    await expectContractResponse('todoist.sync', response);
     expect(response.status).toBe(200);
     expect((await response.json()).todoist).toMatchObject({
       lastSyncStatus: 'ok',

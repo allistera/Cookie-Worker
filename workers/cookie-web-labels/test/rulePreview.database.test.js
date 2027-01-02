@@ -1,3 +1,4 @@
+import { expectContract } from '../../../shared/test/contracts.js';
 import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { insertUser, insertThread, insertMessage } from '../../../test/database/fixtures.js';
@@ -130,6 +131,7 @@ describe.skipIf(!hasTestDatabase())('rule simulator against stored mail', () => 
     for (let i = 0; i < 21; i++)
       ids.push(await message({ sent_at: '2026-03-01T10:00:00.123456Z' }));
     const first = await read(await previewRule(sql, owner, draft));
+    expectContract('rules.preview', first);
     expect(first.total).toBe(21);
     expect(first.matches).toHaveLength(20);
     const second = await read(await previewRule(sql, owner, { ...draft, after: first.nextCursor }));
@@ -292,7 +294,9 @@ describe.skipIf(!hasTestDatabase())('rule simulator against stored mail', () => 
       });
     });
     vi.stubGlobal('fetch', fetchMock);
+    expectContract('ai.rulePreview.request', ai);
     const first = await read(await handleRulePreview(sql, owner, ai, env, quota));
+    expectContract('ai.rulePreview', first);
     expect(first.checked).toBe(5);
     expect(fetchMock).toHaveBeenCalledTimes(5);
     expect(quota).toHaveBeenCalledOnce();

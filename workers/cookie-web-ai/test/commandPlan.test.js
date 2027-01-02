@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { encryptToken } from '../../cookie-web-calendar/src/googleAuth.js';
 import {
@@ -216,7 +217,7 @@ describe('handleCommandPlan', () => {
       ENV,
     );
     expect(response.status).toBe(200);
-    const { plan } = await response.json();
+    const { plan } = await expectContractResponse('ai.commandPlan', response);
     expect(plan).toMatchObject({
       kind: 'move_tasks',
       requiresConfirmation: true,
@@ -282,7 +283,7 @@ describe('handleCommandPlan', () => {
       ENV,
     );
     expect(response.status).toBe(200);
-    const { plan } = await response.json();
+    const { plan } = await expectContractResponse('ai.commandPlan', response);
     expect(plan.kind).toBe('find_invoices');
     expect(plan.invoices).toEqual([
       {
@@ -341,7 +342,7 @@ describe('handleCommandPlan', () => {
       ENV,
     );
     expect(response.status).toBe(200);
-    const { plan } = await response.json();
+    const { plan } = await expectContractResponse('ai.commandPlan', response);
     expect(plan.kind).toBe('create_document');
     expect(plan.requiresConfirmation).toBe(true);
     expect(plan.sourceMessageCount).toBe(1);
@@ -364,7 +365,7 @@ describe('handleCommandPlan', () => {
       ENV,
     );
     expect(response.status).toBe(200);
-    const { plan } = await response.json();
+    const { plan } = await expectContractResponse('ai.commandPlan', response);
     expect(plan.kind).toBe('unsupported');
     expect(plan.error).toContain('Open an email conversation first');
   });
@@ -423,7 +424,7 @@ describe('handleCommandPlan', () => {
       ENV,
     );
     expect(response.status).toBe(200);
-    const { plan } = await response.json();
+    const { plan } = await expectContractResponse('ai.commandPlan', response);
     expect(plan.kind).toBe('schedule_event');
     expect(plan.requiresConfirmation).toBe(true);
     expect(plan.event).toEqual({
@@ -489,7 +490,7 @@ describe('handleCommandPlan', () => {
       ENV,
     );
     expect(response.status).toBe(200);
-    const { plan } = await response.json();
+    const { plan } = await expectContractResponse('ai.commandPlan', response);
     expect(plan.kind).toBe('schedule_event');
     expect(plan.event?.date).not.toBe('2027-01-04');
     expect(plan.event).toMatchObject({ date: '2027-01-05', start: '09:00' });
@@ -555,7 +556,7 @@ describe('handleCommandPlan', () => {
       GOOGLE_ENV,
     );
     expect(response.status).toBe(200);
-    const { plan } = await response.json();
+    const { plan } = await expectContractResponse('ai.commandPlan', response);
     expect(plan.kind).toBe('schedule_event');
     expect(plan.event?.date).not.toBe('2027-01-04');
     expect(plan.event).toMatchObject({ date: '2027-01-05', start: '09:00' });
@@ -626,7 +627,7 @@ describe('handleCommandPlan', () => {
       ENV,
     );
     expect(response.status).toBe(200);
-    const { plan } = await response.json();
+    const { plan } = await expectContractResponse('ai.commandPlan', response);
     expect(plan.kind).toBe('schedule_event');
     expect(plan.event).toBeNull();
     expect(plan.alternatives).toEqual([]);
@@ -648,7 +649,7 @@ describe('handleCommandPlan', () => {
       ENV,
     );
     expect(response.status).toBe(200);
-    const { plan } = await response.json();
+    const { plan } = await expectContractResponse('ai.commandPlan', response);
     expect(plan).toEqual({
       kind: 'search',
       requiresConfirmation: false,
