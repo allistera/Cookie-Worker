@@ -801,7 +801,8 @@ already show. `data-enricher` does it in `POST /run?phase=news_picks`
    that fails is left out.
 2. One model call scores each story out of 10 against the owner's interests and
    marks stories about the same event. The best are kept, one about each
-   event, leaving out those scoring under 3.
+   event, capped at 6 per source while other sources have qualifying stories
+   (backfilling up to 20), and leaving out those scoring under 3.
 3. Read the chosen articles and summarise them in a second call. A page with
    little text lends its own description too. A story whose article cannot be
    read is summarised from its feed description, and has no
