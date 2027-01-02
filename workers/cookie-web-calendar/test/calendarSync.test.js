@@ -166,12 +166,17 @@ function makeSql(queue) {
 
 describe('syncCalendarSubscription', () => {
   beforeEach(() => {
+    // Sync keeps 365 days of history, so the 2026 fixture dates drop out
+    // once the real clock moves past them.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
     vi.mocked(requestPublicHttps).mockResolvedValue(
       httpsResponse('BEGIN:VCALENDAR\nEND:VCALENDAR'),
     );
   });
   afterEach(() => {
     vi.mocked(requestPublicHttps).mockReset();
+    vi.useRealTimers();
   });
 
   it('refuses to fetch a URL that resolves to a private IP (SSRF guard)', async () => {
