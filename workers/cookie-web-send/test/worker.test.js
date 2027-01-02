@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 vi.mock('../src/deliveryLedger.js', async (importOriginal) => {
   const { ledgerFixture } = await import('./ledgerFixture.js');
@@ -246,6 +247,7 @@ describe('POST /send security boundaries', () => {
     sendEmail.mockResolvedValue({ status: 'sent', providerId: 'resend-1' });
     const response = await worker.fetch(request('/send', { body: sendBody() }), env, ctx);
 
+    await expectContractResponse('send', response);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ id: 'resend-1', messageId: expect.any(String) });
     const [binding, payload, timeoutMs] = sendEmail.mock.calls[0];
@@ -383,6 +385,7 @@ describe('agent send confirmations', () => {
   test('POST /send/confirmation gives a signed-in browser a ten-minute permit', async () => {
     responses = [[{ allowed: true }], []];
     const response = await worker.fetch(request('/send/confirmation'), env, ctx);
+    await expectContractResponse('send.confirmation', response);
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     const body = await response.json();
@@ -659,15 +662,19 @@ describe('POST /send with sendAt (schedule creation)', () => {
   });
 
   test('queues a scheduled_sends row instead of calling the provider', async () => {
+    const scheduledId = crypto.randomUUID();
     responses = [
       [{ allowed: true }], // daily cap
       [], // advisory lock (sql.begin)
       [
         {
-          id: 'sched-1',
+          id: scheduledId,
           toAddresses: 'recipient@example.com',
           subject: 'Hello',
           scheduledFor: futureIso(),
+          followUpAt: null,
+          status: 'pending',
+          lastError: null,
         },
       ],
     ];
@@ -678,7 +685,8 @@ describe('POST /send with sendAt (schedule creation)', () => {
     );
 
     expect(response.status).toBe(201);
-    expect((await response.json()).scheduledSend.id).toBe('sched-1');
+    await expectContractResponse('send.schedule', response);
+    expect((await response.json()).scheduledSend.id).toBe(scheduledId);
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
@@ -837,22 +845,26 @@ describe('GET/DELETE /send/scheduled', () => {
 
   test('cancels a pending scheduled send and returns its content for the composer', async () => {
     const row = {
-      id: 'sched-1',
+      id: crypto.randomUUID(),
+      ccAddresses: '',
+      bccAddresses: '',
+      followUpAt: null,
       toAddresses: 'a@b.com',
       subject: 'Hi',
       text: 'Body',
       html: null,
       replyToMessageId: null,
-      attachments: [{ id: 'att-1', filename: 'plan.pdf', downloadable: true }],
+      attachments: [{ id: crypto.randomUUID(), filename: 'plan.pdf', downloadable: true }],
     };
     responses = [[row], []];
     const response = await worker.fetch(
-      request('/send/scheduled', { method: 'DELETE', body: JSON.stringify({ id: USER_ID }) }),
+      request('/send/scheduled', { method: 'DELETE', body: JSON.stringify({ id: row.id }) }),
       env,
       ctx,
     );
 
     expect(response.status).toBe(200);
+    await expectContractResponse('send.cancel', response);
     expect((await response.json()).scheduledSend).toEqual(row);
     expect(mockQuery.mock.calls[0][0].join(' ')).toContain('scheduled_send_attachments');
   });

@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Ported from Cookie-Web's api/__tests__/calendars.test.js — the same scripted
@@ -620,6 +621,7 @@ describe('syncCalendar', () => {
       env,
       sync,
     );
+    await expectContractResponse('calendars.sync', response);
     expect(response.status).toBe(200);
     expect(sync).toHaveBeenCalledWith(
       expect.anything(),

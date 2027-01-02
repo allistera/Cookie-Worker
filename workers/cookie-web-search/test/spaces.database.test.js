@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { insertUser } from '../../../test/database/fixtures.js';
@@ -116,6 +117,7 @@ describe.skipIf(!hasTestDatabase())('Spaces', () => {
     expect((await call('POST', path + '/ask', question, other)).status).toBe(404);
     expect(fetch).not.toHaveBeenCalled();
     const answer = await call('POST', path + '/ask', question);
+    await expectContractResponse('spaces.ask', answer);
     expect(await answer.json()).toEqual({
       answer: 'Gate 24 [2]',
       sources: items.filter((item) => item.kind !== 'document'),

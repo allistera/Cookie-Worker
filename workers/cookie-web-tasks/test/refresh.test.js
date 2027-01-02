@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FETCH_TIMEOUT_MS } from '../../../shared/fetch.js';
 import { DIGEST_TIMEOUT_MS } from '../../data-enricher/src/digest.js';
@@ -67,6 +68,7 @@ describe('postRefresh', () => {
     const sql = createMockSql([[{ allowed: true }]]);
     const response = await postRefresh(sql, USER_ID, ENRICHER, TOKEN);
     expect(response.status).toBe(200);
+    await expectContractResponse('tasks.refresh', response);
     expect(await response.json()).toEqual({ ok: true });
   });
 
@@ -115,6 +117,7 @@ describe('postNewsPicksRefresh', () => {
     );
     const response = await postNewsPicksRefresh(allowed(), USER_ID, ENRICHER, TOKEN);
     expect(response.status).toBe(200);
+    await expectContractResponse('tasks.newsRefresh', response);
     expect(await response.json()).toEqual({
       stories: 8,
       failedSources: ['LWN'],

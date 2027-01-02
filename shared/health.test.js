@@ -1,3 +1,4 @@
+import { expectContractResponse } from './test/contracts.js';
 import { describe, expect, test, vi } from 'vitest';
 import { withHealthCheck } from './health.js';
 
@@ -9,7 +10,7 @@ describe('worker liveness', () => {
     const worker = withHealthCheck({ fetch });
     const response = await worker.fetch(new Request('https://worker.test/health'), {}, {});
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: 'ok' });
+    expect(await expectContractResponse('health', response)).toEqual({ status: 'ok' });
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -20,7 +21,10 @@ describe('worker liveness', () => {
       { DEPLOYED_COMMIT: 'abc123' },
       {},
     );
-    expect(await response.json()).toEqual({ status: 'ok', commit: 'abc123' });
+    expect(await expectContractResponse('health', response)).toEqual({
+      status: 'ok',
+      commit: 'abc123',
+    });
   });
   test('supports HEAD and rejects writes', async () => {
     const fetch = vi.fn();

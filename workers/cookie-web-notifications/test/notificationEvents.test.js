@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { beforeEach, describe, expect, test } from 'vitest';
 import { handleNotificationEvent } from '../src/notificationEvents.js';
 import { createMockSql } from './helpers.js';
@@ -49,6 +50,7 @@ describe('claim', () => {
       eventId: EVENT_ID,
     });
 
+    await expectContractResponse('notificationEvent', response);
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(await response.json()).toEqual({

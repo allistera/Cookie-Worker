@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { describe, expect, test, vi } from 'vitest';
 import {
   createAutomation,
@@ -577,6 +578,7 @@ describe('runAutomationNow', () => {
     expect(sql.calls[1].text).toContain("status = 'running'");
   });
   test('runs the automation’s AI Task, records it as a manual run and answers with the outcome', async () => {
+    const runId = crypto.randomUUID();
     const sql = createMockSql([
       [
         {
@@ -589,7 +591,7 @@ describe('runAutomationNow', () => {
           trigger: TRIGGER,
         },
       ],
-      [{ id: 'run-1', startedAt: '2026-11-28T15:00:00.000Z' }],
+      [{ id: runId, startedAt: '2026-11-28T15:00:00.000Z' }],
       // The tool the model calls reads the overdue tasks.
       [{ mirrored: 0, own: 1 }],
       [{ id: 'task-1', dueDate: '2026-11-20' }],
@@ -610,9 +612,10 @@ describe('runAutomationNow', () => {
       vi.fn(),
     );
 
+    await expectContractResponse('automations.run', response);
     expect(await response.json()).toEqual({
       run: {
-        id: 'run-1',
+        id: runId,
         automationId: ID,
         automationName: 'Clean slate',
         trigger: 'manual',
@@ -679,6 +682,7 @@ describe('dryRunAutomation', () => {
       vi.fn(),
     );
 
+    await expectContractResponse('automations.dryRun', response);
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(await response.json()).toMatchObject({
@@ -732,6 +736,7 @@ describe('dryRunAutomation', () => {
       vi.fn(),
     );
 
+    await expectContractResponse('automations.dryRun', response);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       run: {

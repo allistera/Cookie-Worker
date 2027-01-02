@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { describe, expect, it } from 'vitest';
 import { handleFollowUp } from '../src/followUp.js';
 import { createMockSql } from '../../cookie-web-tasks/test/helpers.js';
@@ -16,6 +17,7 @@ describe('follow-up updates', () => {
       'owner',
       request({ messageId: ID, followUpAt: null }),
     );
+    await expectContractResponse('send.followUp', response);
     expect(response.status).toBe(200);
     expect(sql.calls[0].text).toContain('m.user_id = ? AND m.is_sent AND NOT m.is_deleted');
     expect(sql.calls[0].values).toContain('owner');

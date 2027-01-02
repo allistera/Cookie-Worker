@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import {
@@ -17,7 +18,7 @@ function messages() {
   return [
     {
       id: 'message-1',
-      thread_id: 'thread-1',
+      thread_id: '11111111-1111-4111-8111-111111111111',
       from_name: 'Builder Ltd',
       from_address: 'builder@example.com',
       recipients: { to: [{ name: 'Allister', address: 'allister@example.com' }] },
@@ -27,8 +28,8 @@ function messages() {
       is_sent: false,
     },
     {
-      id: 'message-2',
-      thread_id: 'thread-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      thread_id: '11111111-1111-4111-8111-111111111111',
       from_name: 'Allister',
       from_address: 'allister@example.com',
       recipients: { to: [{ address: 'builder@example.com' }] },
@@ -48,7 +49,7 @@ afterEach(() => {
 describe('summary request handling', () => {
   const id = '11111111-1111-4111-8111-111111111111';
   const env = { OPENAI_API_KEY: 'test-key' };
-  function database(rows = messages(), saved = [{ id: 'thread-1' }]) {
+  function database(rows = messages(), saved = [{ id: '11111111-1111-4111-8111-111111111111' }]) {
     /** @type {any} */
     const sql = vi.fn().mockResolvedValueOnce(rows).mockResolvedValueOnce(saved);
     return sql;
@@ -70,10 +71,11 @@ describe('summary request handling', () => {
       { id },
       { ...env, OPENAI_SUMMARY_MODEL: 'custom' },
     );
+    await expectContractResponse('ai.summarize', response);
     expect(await response.json()).toEqual({
       summary: 'Cabinets arrive Tuesday.',
-      threadId: 'thread-1',
-      latestMessageId: 'message-2',
+      threadId: '11111111-1111-4111-8111-111111111111',
+      latestMessageId: '22222222-2222-4222-8222-222222222222',
       messageCount: 2,
       model: 'custom',
     });

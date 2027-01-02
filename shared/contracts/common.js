@@ -38,3 +38,9 @@ export const smartSnooze = z.union([
     title: z.string().optional(),
   }),
 ]);
+
+/** A write that only acknowledges success. */
+export const ok = object({ ok: z.literal(true) });
+
+/** Shared liveness response. Local development has no deployed commit. */
+export const health = object({ status: z.literal('ok'), commit: z.string().optional() });

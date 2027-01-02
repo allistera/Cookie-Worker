@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   handleMeetingFollowThrough,
@@ -193,6 +194,7 @@ describe('handleMeetingFollowThrough', () => {
     const fetchMock = stubModel(OUTPUT);
     const sql = stubSql([[{ name: 'Sam Lee' }], [{ content: 'Draft the launch plan' }]]);
     const response = await handleMeetingFollowThrough(sql, USER_ID, body(), ENV);
+    await expectContractResponse('ai.meetingFollowThrough', response);
     expect(response.status).toBe(200);
     const result = await response.json();
     expect(result.tasks).toEqual([

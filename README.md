@@ -500,13 +500,14 @@ Each is on its own custom domain under `infinitywave.online` (see each `wrangler
 
 ### API contracts
 
-What the Cookie Web API Workers return on their busiest routes (mail lists
-and search rows, message detail and PATCH, drafts, task items, documents with
-their versions and links, calendar events) is written down as zod schemas in
-[`shared/contracts/`](shared/contracts/index.js), with the request bodies the
-Workers validate. They are used in tests only: each Worker's tests, and the
-database suites (`*/test/contracts.database.test.js`) that build responses
-from real rows, check handler output with `expectContract(name, body)` from
+The Cookie Web API Workers' JSON responses and validated JSON request bodies
+are described by zod schemas in
+[`shared/contracts/`](shared/contracts/index.js). A method and path can have
+separate entries for requests, statuses, actions and query views. Downloads,
+streams and empty responses have no JSON response schema. The schemas are used
+in tests only. Handler tests and the database suites
+(`test/database/contracts.database.test.js` and `*/test/contracts.database.test.js`)
+check handler output with `expectContract(name, body)` from
 [`shared/test/contracts.js`](shared/test/contracts.js). Objects accept keys a
 schema does not name, so only the fields a client reads are pinned down.
 

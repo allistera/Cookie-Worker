@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../../shared/test/contracts.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   getDocumentImageContent,
@@ -44,6 +45,7 @@ describe('postImageUpload', () => {
     const sql = createMockSql();
     const response = await postImageUpload(uploadRequest(), { userId: 'user-1', sql }, bucket(put));
 
+    await expectContractResponse('tasks.imageUpload', response);
     expect(response.status).toBe(200);
     // The shape Cookie-Web and document_image_paths both recognise.
     expect(await response.json()).toEqual({

@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 // Routing/CORS/auth wiring is what this file tests — the business logic
@@ -185,6 +186,7 @@ describe('status path', () => {
       ctx,
     );
     expect(response.status).toBe(200);
+    await expectContractResponse('receipts.list', response);
     expect(await response.json()).toEqual({ receipts: [] });
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe(PRODUCTION);
   });

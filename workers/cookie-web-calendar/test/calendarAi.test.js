@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { describe, expect, it, vi } from 'vitest';
 
 // Ported from Cookie-Web's api/__tests__/calendar-ai.test.js. The model
@@ -189,6 +190,7 @@ describe('calendar event AI parsing', () => {
       expect.anything(),
       expect.anything(),
     );
+    await expectContractResponse('calendarEvents.interpret', response);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ draft, model: 'test-model' });
   });

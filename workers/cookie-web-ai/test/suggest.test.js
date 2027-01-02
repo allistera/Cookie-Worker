@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { cleanSuggestion, handleComposeSuggest } from '../src/suggest.js';
 
@@ -114,6 +115,7 @@ describe('handleComposeSuggest', () => {
     );
 
     expect(response.status).toBe(200);
+    await expectContractResponse('ai.composeSuggest', response);
     expect(await response.json()).toEqual({ suggestion: ' your email.' });
     const payload = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(payload.model).toBe('gpt-6-luna');

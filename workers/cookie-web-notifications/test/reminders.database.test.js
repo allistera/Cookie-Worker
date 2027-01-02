@@ -1,3 +1,4 @@
+import { expectContract } from '../../../shared/test/contracts.js';
 import postgres from 'postgres';
 import { expect, test, vi } from 'vitest';
 import { insertUser } from '../../../test/database/fixtures.js';
@@ -103,6 +104,7 @@ test.skipIf(!hasTestDatabase())(
         browserReminder(sql, owner, { action: 'claim', eventId: row.event_id });
       expect((await claim(task, other)).status).toBe(204);
       const claimed = /** @type {any} */ (await (await claim(task)).json());
+      expectContract('reminderEvent', claimed);
       expect(claimed.reminder).toMatchObject({ title: 'Task due', body: 'Review' });
       expect((await claim(task)).status).toBe(204);
       await browserReminder(sql, user, {

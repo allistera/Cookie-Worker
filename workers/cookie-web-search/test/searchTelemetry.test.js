@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 // What a search tells Honeycomb, Server-Timing and Sentry: the shape and the
 // outcome of the request, never its text. The handlers' behaviour itself is
 // covered in search.test.js; this file only reads what they record.
@@ -255,6 +256,7 @@ describe('what the assistant records about retrieval', () => {
       hybridSearch: vi.fn(async () => []),
     });
 
+    await expectContractResponse('ask', response);
     expect(response.status).toBe(200);
     expect(attributes()).toEqual({
       'cookie.search.scope': 'ask',

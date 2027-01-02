@@ -1,3 +1,4 @@
+import { expectContractResponse } from '../../../shared/test/contracts.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   attachmentPathname,
@@ -173,6 +174,7 @@ describe('POST /send/attachments', () => {
       USER_ID,
       deps,
     );
+    await expectContractResponse('send.attachment', response);
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({ attachment: storedRow[0] });
 
