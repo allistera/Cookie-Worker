@@ -9,7 +9,8 @@ const HACKER_NEWS = 'Hacker News';
 const HACKER_NEWS_URL = 'https://hn.algolia.com/api/v1/search';
 export const DISCUSSION_URL = 'https://news.ycombinator.com/item';
 const HACKER_NEWS_MIN_POINTS = 100;
-const HACKER_NEWS_COUNT = 40;
+const HACKER_NEWS_COUNT = 25;
+const MAX_STORIES_PER_FEED = 8;
 const FEEDS = [
   { name: 'Simon Willison', url: 'https://simonwillison.net/atom/everything/' },
   { name: 'Sean Goedecke', url: 'https://www.seangoedecke.com/rss.xml' },
@@ -17,7 +18,20 @@ const FEEDS = [
   { name: 'Cloudflare Blog', url: 'https://blog.cloudflare.com/rss/' },
   { name: 'Hugging Face', url: 'https://huggingface.co/blog/feed.xml' },
   { name: 'MIT Technology Review', url: 'https://www.technologyreview.com/feed/' },
-  { name: 'Ars Technica', url: 'https://feeds.arstechnica.com/arstechnica/technology-lab' },
+  { name: 'Ars Technica', url: 'https://feeds.arstechnica.com/arstechnica/index' },
+  { name: 'Lobsters', url: 'https://lobste.rs/rss' },
+  { name: 'The Verge', url: 'https://www.theverge.com/rss/index.xml' },
+  { name: 'TechCrunch', url: 'https://techcrunch.com/feed/' },
+  { name: 'The Register', url: 'https://www.theregister.com/headlines.atom' },
+  { name: '404 Media', url: 'https://www.404media.co/rss/' },
+  { name: 'IEEE Spectrum', url: 'https://spectrum.ieee.org/feeds/feed.rss' },
+  { name: 'LWN', url: 'https://lwn.net/headlines/rss' },
+  { name: 'The New Stack', url: 'https://thenewstack.io/feed/' },
+  { name: 'InfoQ', url: 'https://feed.infoq.com/' },
+  { name: 'BleepingComputer', url: 'https://www.bleepingcomputer.com/feed/' },
+  { name: 'BBC Technology', url: 'https://feeds.bbci.co.uk/news/technology/rss.xml' },
+  { name: 'OpenAI', url: 'https://openai.com/news/rss.xml' },
+  { name: 'Google DeepMind', url: 'https://deepmind.google/blog/rss.xml' },
 ];
 const WINDOW_MS = 24 * 3_600_000;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
@@ -79,11 +93,15 @@ async function fetchFeed({ name, url }, since, until) {
       const published = publishedAt?.getTime() ?? 0;
       return published >= since && published <= until;
     })
+    .sort((a, b) => (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0))
+    .slice(0, MAX_STORIES_PER_FEED)
     .map((item) => ({ title: item.title, url: item.url, description: item.summary, meta: name }));
 }
 
 /**
  * The last day's stories from every source that answered, each address once.
+ * Direct feeds run before Hacker News so a story published by one of them
+ * keeps its original publication name and summary when it also hits HN.
  *
  * @param {Date} now
  * @returns {Promise<{stories: Story[], failed: string[]}>}
@@ -92,8 +110,8 @@ export async function fetchStories(now) {
   const until = now.getTime();
   const since = until - WINDOW_MS;
   const sources = [
-    { name: HACKER_NEWS, load: () => fetchHackerNews(since) },
     ...FEEDS.map((feed) => ({ name: feed.name, load: () => fetchFeed(feed, since, until) })),
+    { name: HACKER_NEWS, load: () => fetchHackerNews(since) },
   ];
   const settled = await Promise.allSettled(sources.map((source) => source.load()));
   /** @type {Map<string, Story>} */
@@ -113,7 +131,8 @@ export async function fetchStories(now) {
       continue;
     }
     for (const story of result.value) {
-      if (!stories.has(story.url)) stories.set(story.url, story);
+      const key = story.url.replace(/\/$/u, '');
+      if (!stories.has(key)) stories.set(key, story);
     }
   }
   if (failed.length === sources.length) throw new PicksError('sources');

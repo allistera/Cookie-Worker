@@ -89,6 +89,33 @@ describe('applyScores', () => {
     ]);
     expect(applyScores(null, makeStories(2))).toEqual([]);
   });
+
+  test('balances picks across sources so Hacker News does not crowd out feeds', () => {
+    const hn = Array.from({ length: 15 }, (_, index) => ({
+      title: `HN ${index}`,
+      url: `https://hn.example/${index}`,
+      description: '',
+      meta: `Hacker News · ▲ ${200 + index}`,
+    }));
+    const otherSources = ['Ars Technica', 'The Verge', 'Lobsters'];
+    const feeds = Array.from({ length: 14 }, (_, index) => ({
+      title: `Feed ${index}`,
+      url: `https://feed.example/${index}`,
+      description: '',
+      meta: otherSources[index % otherSources.length],
+    }));
+    const stories = [...hn, ...feeds];
+    const scores = [
+      ...hn.map((_, index) => score(index, 8.5)),
+      ...feeds.map((_, index) => score(hn.length + index, 7.5)),
+    ];
+    const picked = applyScores({ scores }, stories);
+    expect(picked).toHaveLength(20);
+    const hnCount = picked.filter((story) => story.meta.startsWith('Hacker News')).length;
+    expect(hnCount).toBe(6);
+    expect(picked.filter((story) => !story.meta.startsWith('Hacker News'))).toHaveLength(14);
+    expect(picked[0].title).toBe('HN 0');
+  });
 });
 
 describe('chooseStories', () => {

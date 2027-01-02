@@ -32,6 +32,9 @@ import { DISCUSSION_URL, fetchStories, PicksError } from './pick-sources.js';
 /** @typedef {import('./pick-sources.js').Story} Story */
 
 const MAX_PICKS = 20;
+// No single source takes over the section when other sources have stories worth
+// showing; extra slots still backfill if fewer than MAX_PICKS pass the cap.
+const MAX_PICKS_PER_SOURCE = 6;
 // Scores for the same stories vary from run to run, so this drops only noise:
 // the order decides what is shown.
 const MIN_SCORE = 3;
@@ -43,6 +46,8 @@ const MODEL_TIMEOUT_MS = 60_000;
 
 /** @param {string} url */
 const withoutTrailingSlash = (url) => url.replace(/\/$/u, '');
+/** @param {Story} story */
+const sourceOf = (story) => story.meta.split(' · ')[0];
 
 const SCORES_SCHEMA = {
   type: 'object',
@@ -131,15 +136,38 @@ export function applyScores(output, stories) {
     }
   }
   const shown = new Set();
-  const picked = [];
+  /** @type {{story: Story, score: number}[]} */
+  const unique = [];
   for (const [index, score] of [...scores].sort((a, b) => b[1] - a[1])) {
-    if (score < MIN_SCORE || picked.length === MAX_PICKS) break;
+    if (score < MIN_SCORE) break;
     const group = groupOf(index);
     if (shown.has(group)) continue;
     shown.add(group);
-    picked.push(stories[index]);
+    unique.push({ story: stories[index], score });
   }
-  return picked;
+  /** @type {Map<string, number>} */
+  const perSource = new Map();
+  /** @type {{story: Story, score: number}[]} */
+  const chosen = [];
+  /** @type {{story: Story, score: number}[]} */
+  const overflow = [];
+  for (const entry of unique) {
+    const source = sourceOf(entry.story);
+    const count = perSource.get(source) ?? 0;
+    if (count < MAX_PICKS_PER_SOURCE) {
+      perSource.set(source, count + 1);
+      chosen.push(entry);
+      if (chosen.length === MAX_PICKS) break;
+    } else {
+      overflow.push(entry);
+    }
+  }
+  for (const entry of overflow) {
+    if (chosen.length === MAX_PICKS) break;
+    chosen.push(entry);
+  }
+  chosen.sort((a, b) => b.score - a.score);
+  return chosen.map((entry) => entry.story);
 }
 
 /**

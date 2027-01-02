@@ -95,24 +95,48 @@ describe('fetchStories', () => {
     const { stories } = await fetchStories(NOW);
     expect(stories).toEqual([
       {
-        title: 'A new database',
-        url: 'https://db.example/post',
-        description: '',
-        meta: 'Hacker News · ▲ 250',
-      },
-      {
         title: 'Notes',
         url: 'https://simonwillison.net/1',
         description: 'About models',
         meta: 'Simon Willison',
       },
+      {
+        title: 'A new database',
+        url: 'https://db.example/post',
+        description: '',
+        meta: 'Hacker News · ▲ 250',
+      },
     ]);
   });
 
-  test('lists an address found in two sources once', async () => {
+  test('prefers the direct feed source and summary when a story also appears on Hacker News', async () => {
     replies['hn.algolia.com'] = { hits: [hit({ url: 'https://github.blog/new' })] };
-    replies['github.blog'] = rss([{ title: 'New', link: 'https://github.blog/new' }]);
-    expect((await fetchStories(NOW)).stories).toHaveLength(1);
+    replies['github.blog'] = rss([
+      { title: 'New', link: 'https://github.blog/new/', description: 'Release details' },
+    ]);
+    const { stories } = await fetchStories(NOW);
+    expect(stories).toEqual([
+      {
+        title: 'New',
+        url: 'https://github.blog/new/',
+        description: 'Release details',
+        meta: 'GitHub Blog',
+      },
+    ]);
+  });
+
+  test('caps each feed to the newest 8 stories in the last 24 hours', async () => {
+    replies['www.theverge.com'] = rss(
+      Array.from({ length: 12 }, (_, index) => ({
+        title: `Post ${index}`,
+        link: `https://www.theverge.com/post-${index}`,
+        date: new Date(Date.parse('2027-01-01T12:00:00Z') + index * 3_600_000).toISOString(),
+      })),
+    );
+    const { stories } = await fetchStories(NOW);
+    expect(stories).toHaveLength(8);
+    expect(stories[0].title).toBe('Post 11');
+    expect(stories[7].title).toBe('Post 4');
   });
 
   test('keeps the other sources when one fails', async () => {
